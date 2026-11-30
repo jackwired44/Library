@@ -167,6 +167,15 @@
     return "";
   }
   const EMAIL_TYPES = new Set(["auto_email", "manual_email"]);
+  // Live call sequences for a product: the ones picked in Settings, or else every active, unarchived
+  // sequence with a call step whose name matches the product (never the sequence being checked).
+  const hasCallStep = (seq) => (seq.steps || []).some((s) => /call/i.test(s.type || ""));
+  function callSequencesFor(product, targetId) {
+    const picked = (S.cfg.callSequences[product] || []).filter((id) => id !== targetId);
+    if (picked.length) return { ids: picked, auto: false };
+    const ids = Object.values(S.sequences || {}).filter((s) => s.id !== targetId && s.active && !s.archived && hasCallStep(s) && guessProduct(s.name) === product).map((s) => s.id);
+    return { ids, auto: true };
+  }
   const isEmailOnly = (seq) => seq && seq.steps && seq.steps.length > 0 && seq.steps.every((s) => EMAIL_TYPES.has(s.type));
   const seqName = (id) => (S.sequences && S.sequences[id] ? S.sequences[id].name : (S.data && S.data.sequences && S.data.sequences[id] ? S.data.sequences[id].name : id));
 
@@ -185,15 +194,63 @@
     render();
   }
 
+  // ---------- saved across checks: bulk reads (6 hours) and each person's call result ----------
+  const BULK_TTL = 6 * 3600000;
+  async function saveList(prefix, items, per) {
+    const n = Math.ceil(items.length / per);
+    for (let i = 0; i < n; i++) await S.store.set(`${prefix}__${i}`, { kind: prefix, items: items.slice(i * per, (i + 1) * per) });
+    return n;
+  }
+  async function loadList(prefix, n) {
+    const out = [];
+    for (let i = 0; i < n; i++) { const doc = await S.store.get(`${prefix}__${i}`); if (doc && doc.items) out.push(...doc.items); }
+    return out;
+  }
+  async function loadCallCache() {
+    if (S.callCache) return S.callCache;
+    const meta = await S.store.get("callcache");
+    const items = meta ? await loadList("cc", meta.n || 0) : [];
+    S.callCache = new Map(items.map((x) => [x.id, x]));
+    return S.callCache;
+  }
+  async function saveCallCache(fresh) {
+    if (!fresh || !fresh.size) return;
+    const cache = await loadCallCache();
+    for (const [id, v] of fresh) cache.set(id, { ...v, id });
+    fresh.clear();
+    // Keep the most recent 3,000 people so the saved data stays small.
+    const items = [...cache.values()].sort((x, y) => (y.at || 0) - (x.at || 0)).slice(0, 3000);
+    const n = await saveList("cc", items, 80);
+    await S.store.set("callcache", { kind: "callcache", n, at: Date.now() });
+  }
+
   // ---------- bulk reads shared by every person and company in a check ----------
   async function readBulk(col, d, markDown) {
+    const saved = await S.store.get("bulkcache");
+    if (saved && Date.now() - (saved.at || 0) < BULK_TTL) {
+      d.bulkCalls = C.bulkCallsFromItems(await loadList("bulkc", saved.nCalls || 0));
+      d.flags = new Map();
+      for (const it of await loadList("bulkf", saved.nFlags || 0)) { if (!d.flags.has(it.cid)) d.flags.set(it.cid, []); d.flags.get(it.cid).push(it.email); }
+      d.bulkRead = true;
+      logLine(`Using call summaries and email replies read ${Math.round((Date.now() - saved.at) / 60000)} min ago`);
+      return;
+    }
     const lbl1 = "Reading Apollo calls where someone was reached (dispositions and Trellus summaries)";
-    try { setProgress(lbl1, 0, 1); d.bulkCalls = await C.bulkCalls(col, S.cfg, (n) => setProgress(lbl1, n, n)); }
+    let okCalls = false, okFlags = false;
+    try { setProgress(lbl1, 0, 1); d.bulkCalls = await C.bulkCalls(col, S.cfg, (n) => setProgress(lbl1, n, n)); okCalls = true; }
     catch (e) { if (e instanceof C.BudgetHit || e instanceof C.Stopped) throw e; if (!markDown(e)) logLine(`Call summaries couldn't be read in bulk: ${e.message}`); }
     const lbl2 = "Reading email replies, bounces and unsubscribes across your sequences";
-    try { setProgress(lbl2, 0, 1); d.flags = await C.bulkMessageFlags(col, Object.keys(d.sequences || {}), (n) => setProgress(lbl2, n, n)); }
+    try { setProgress(lbl2, 0, 1); d.flags = await C.bulkMessageFlags(col, Object.keys(d.sequences || {}), (n) => setProgress(lbl2, n, n)); okFlags = true; }
     catch (e) { if (e instanceof C.BudgetHit || e instanceof C.Stopped) throw e; if (!markDown(e)) logLine(`Email replies couldn't be read in bulk: ${e.message}`); }
     d.bulkRead = true;
+    if (okCalls && okFlags) {
+      try {
+        const nCalls = await saveList("bulkc", d.bulkCalls.items || [], 50);
+        const fl = []; for (const [cid, arr] of d.flags) for (const email of arr) fl.push({ cid, email });
+        const nFlags = await saveList("bulkf", fl, 200);
+        await S.store.set("bulkcache", { kind: "bulkcache", at: Date.now(), nCalls, nFlags });
+      } catch (e) { logLine(`Couldn't save the bulk reads for reuse: ${e.message}`); }
+    }
   }
 
   // ---------- run pipeline ----------
@@ -216,7 +273,7 @@
       kind: "run", id, createdAt: new Date().toISOString(), targetId: seq.id, targetName: seq.name,
       product, targetEmailOnly: isEmailOnly(seq), targetEverSent: (seq.delivered || 0) > 0,
       phase: "sequences", cursor: 0, status: "running", notChecked: [], counts: {}, chunks: {},
-      callSequences: (S.cfg.callSequences[product] || []).slice(),
+      callSequences: callSequencesFor(product, seq.id).ids,
     };
     await S.store.set(`run__${id}`, meta);
     S.data = { meta, sequences: S.sequences, people: [], colleagues: [], companyFound: {} };
@@ -342,7 +399,9 @@
       }
       if (meta.phase === "people") {
         const ppl = d.people;
-        const personOpts = { fast: true, dupLookup: ppl.length <= (S.cfg.dupLookupMax ?? 150), notes: d.bulkCalls && d.bulkCalls.byContact, flags: d.flags };
+        const callCacheOut = new Map();
+        const personOpts = { fast: true, dupLookup: ppl.length <= (S.cfg.dupLookupMax ?? 150), notes: d.bulkCalls && d.bulkCalls.byContact, flags: d.flags, callCache: await loadCallCache(), callCacheOut };
+        d.callCacheOut = callCacheOut;
         const checkPerson = async (p) => {
           p.sourceChecks = p.sourceChecks || {};
           // Apollo and HubSpot for one person run side by side.
@@ -362,9 +421,11 @@
           const failed = results.find((r) => r.status === "rejected");
           if (failed) throw failed.reason;
           for (const c of new Set(idxs.map((k) => Math.floor(k / CHUNK)))) await saveChunk("p", meta.id, ppl, c);
+          if (callCacheOut.size >= 40) await saveCallCache(callCacheOut);
           meta.cursor = Math.min(i + PARALLEL, order.length);
           await S.store.set(`run__${meta.id}`, meta); await col.saveBudget();
         }
+        await saveCallCache(callCacheOut);
         if (meta.retryList) { meta.retryList = null; meta.phase = "done"; }
         else { meta.phase = "companies"; meta.cursor = 0; }
         await S.store.set(`run__${meta.id}`, meta);
@@ -447,7 +508,7 @@
       if (e instanceof C.BudgetHit) { meta.status = "paused"; meta.resumeAt = new Date(e.resumeAt).toISOString(); logLine(`Paused at Apollo's limit. Resume after ${new Date(e.resumeAt).toLocaleTimeString()}.`); }
       else if (e instanceof C.Stopped) { meta.status = "paused"; logLine("Stopped. Progress is saved; resume any time."); }
       else { meta.status = "error"; meta.error = e.message || String(e); logLine(`Stopped on an error: ${meta.error}`); }
-      try { await S.store.set(`run__${meta.id}`, meta); await col.saveBudget(); } catch { /* keep going */ }
+      try { await S.store.set(`run__${meta.id}`, meta); await col.saveBudget(); if (d.callCacheOut) await saveCallCache(d.callCacheOut); } catch { /* keep going */ }
     }
     clearInterval(beat);
     S.collector = null;
@@ -849,14 +910,15 @@
     const seqs = S.sequences ? Object.values(S.sequences).filter((s) => !s.archived).sort((a, b) => a.name.localeCompare(b.name)) : [];
     const pick = S.sequences && S.sequences[S.newRun.seqId];
     const product = S.newRun.product || (pick ? guessProduct(pick.name) : "");
-    const callSeqs = (S.cfg.callSequences[product] || []).map(seqName);
+    const callPick = pick ? callSequencesFor(product, pick.id) : { ids: [], auto: false };
+    const callSeqs = callPick.ids.map(seqName);
     const running = S.collector != null;
     const conns = C.MANIFEST.map((m) => connState(m.server));
     const notReady = conns.filter((c) => c.key !== "ok").length;
     const unfinished = pick ? S.runs.find((r) => r.targetId === pick.id && r.status !== "done" && !r.demo) : null;
     const checklist = pick ? [
       [true, "Sequence", `${pick.numSteps} steps · ${isEmailOnly(pick) ? "email only" : "mixed channels"} · ${pick.delivered ? "has sent, so removals stop people and keep their history" : "never sent, so removals take people out cleanly"}`, ""],
-      [callSeqs.length > 0, "Live call sequence", callSeqs.length ? callSeqs.join(", ") : "None picked for this product, so rules 13 and 14 are skipped.", callSeqs.length ? "" : `<button class="link" data-act="view" data-v="settings">Pick in Settings</button>`],
+      [callSeqs.length > 0, "Live call sequence", callSeqs.length ? `${callSeqs.join(", ")}${callPick.auto ? " (found automatically; pick your own in Settings)" : ""}` : "None found for this product, so rules 13 and 14 are skipped.", callSeqs.length ? "" : `<button class="link" data-act="view" data-v="settings">Pick in Settings</button>`],
       [notReady === 0, "Sources", notReady === 0 ? "All allowed" : `${plural(notReady, "source")} not allowed yet`, notReady === 0 ? "" : `<button class="link" data-act="allow-all">Allow all</button>`],
     ] : [];
     return `<div class="grid-2">

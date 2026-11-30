@@ -146,6 +146,14 @@
           }
           if (/RATE_LIMIT|maximum number of api calls/i.test(text)) {
             const m = text.match(/retry_after_seconds\\?"?\s*:\s*(\d+)/) || text.match(/Wait (\d+) seconds/i);
+            // A per-minute limit asks for a few seconds: wait that out and carry on instead of pausing the check.
+            const secs = m ? Number(m[1]) : null;
+            if (secs != null && secs <= 90 && throttled < 6) {
+              throttled += 1; attempt -= 1;
+              if (this.onWait) this.onWait(`Apollo asked to slow down; waiting ${secs}s`);
+              await sleep((secs + 1) * 1000 + Math.random() * 1000);
+              continue;
+            }
             throw new BudgetHit(tool, Date.now() + ((m ? Number(m[1]) : 3600) + 30) * 1000);
           }
           if (!write && e && (e.retryable || code === "cancelled") && attempt === 0) { await sleep(Math.min(e.retryAfterMs || 1500, 60000) + Math.random() * 800); continue; }
@@ -222,11 +230,27 @@
     p.calls = []; p.rejected = (p.rejected || 0);
     if (o.fast) {
       for (const id of ids) {
-        const { payload } = await col.call("apollo", "apollo_phone_calls_search", { contact_id: id, per_page: 1, sort_by_field: "duration" });
-        const lo = payload && payload.phone_calls && payload.phone_calls[0];
-        if (lo && lo.contact_id && lo.contact_id !== id) p.rejected += 1;
-        const facets = ((payload && payload.faceting && payload.faceting.phone_call_stats_facets) || []).filter((f) => f.count > 0);
-        p.calls.push(...R.callsFromSummary(id, { longest: lo && (!lo.contact_id || lo.contact_id === id) ? lo : null, facets }, col.cfg).map(trimCall));
+        let summary;
+        const lastAct = id === p.apolloId ? (p.lastActivity || null) : undefined;
+        const cached = o.callCache && o.callCache.get(id);
+        if (lastAct === null && !(o.notes && o.notes.get(id))) {
+          // Apollo records no activity at all for this contact: no calls to look up.
+          summary = { longest: null, facets: [] }; p.callsFrom = "no activity on record";
+        } else if (cached && lastAct !== undefined && cached.lastActivity === lastAct) {
+          summary = cached; p.callsFrom = "saved from an earlier check (no new activity since)";
+        } else {
+          const { payload } = await col.call("apollo", "apollo_phone_calls_search", { contact_id: id, per_page: 1, sort_by_field: "duration" });
+          const lo = payload && payload.phone_calls && payload.phone_calls[0];
+          if (lo && lo.contact_id && lo.contact_id !== id) p.rejected += 1;
+          const keep = lo && (!lo.contact_id || lo.contact_id === id) ? lo : null;
+          summary = {
+            longest: keep && { id: keep.id, contact_id: keep.contact_id, phone_call_outcome_id: keep.phone_call_outcome_id, duration: keep.duration, start_time: keep.start_time, end_time: keep.end_time,
+              caller_name: keep.caller_name, user_id: keep.user_id, emailer_campaign_id: keep.emailer_campaign_id, campaign_name: keep.campaign_name, inbound: keep.inbound, note_text: (keep.note_text || keep.note || "").slice(0, 1500) },
+            facets: ((payload && payload.faceting && payload.faceting.phone_call_stats_facets) || []).filter((f) => f.count > 0).map((f) => ({ value: f.value, count: f.count })),
+          };
+          if (o.callCacheOut && lastAct !== undefined) o.callCacheOut.set(id, { ...summary, lastActivity: lastAct, at: Date.now() });
+        }
+        p.calls.push(...R.callsFromSummary(id, summary, col.cfg).map(trimCall));
         for (const n of (o.notes && o.notes.get(id)) || []) if (!p.calls.some((x) => x.id === n.id)) p.calls.push(trimCall(n));
       }
       p.emails = [];
@@ -428,7 +452,7 @@
   // searching call notes. Reading all calls (tens of thousands, mostly No Answer) would use Apollo's
   // whole hourly allowance; the note search returns only calls that have something written.
   async function bulkCalls(col, cfg, onProgress) {
-    const byKey = new Map(), byDomain = new Map(), byContact = new Map(), seen = new Set();
+    const byKey = new Map(), byDomain = new Map(), byContact = new Map(), seen = new Set(), items = [];
     let read = 0;
     const add = (map, k, e) => { if (!k) return; if (!map.has(k)) map.set(k, []); map.get(k).push(e); };
     for (const kw of cfg.callKeywords || []) {
@@ -448,13 +472,21 @@
           add(byKey, R.companyKey(c.organization_name || acc.name || ""), e);
           add(byDomain, R.normDomain(acc.domain || "") || R.emailDomain(c.email || ""), e);
           add(byContact, raw.contact_id, r.call);
+          items.push({ k: R.companyKey(c.organization_name || acc.name || ""), d: R.normDomain(acc.domain || "") || R.emailDomain(c.email || ""), e, call: { ...r.call, summary: (r.call.summary || "").slice(0, 1500) } });
         }
         if (onProgress) onProgress(read);
         const pg = payload && payload.pagination;
         if (!pg || page >= pg.total_pages || !calls.length) break;
       }
     }
-    return { byKey, byDomain, byContact };
+    return { byKey, byDomain, byContact, items };
+  }
+  // Rebuild the bulk call index from saved items (so a resume or a re-check doesn't read it again).
+  function bulkCallsFromItems(items) {
+    const byKey = new Map(), byDomain = new Map(), byContact = new Map();
+    const add = (map, k, e) => { if (!k) return; if (!map.has(k)) map.set(k, []); map.get(k).push(e); };
+    for (const it of items || []) { add(byKey, it.k, it.e); add(byDomain, it.d, it.e); add(byContact, it.e.fromPersonId, it.call); }
+    return { byKey, byDomain, byContact, items: items || [] };
   }
   // Replies, bounces, unsubscribes and spam blocks, read once per sequence instead of once per person.
   async function bulkMessageFlags(col, seqIds, onProgress) {
@@ -589,6 +621,6 @@
 
   root.SH_COLLECT = {
     SERVERS, MANIFEST, ALWAYS_UNAVAILABLE, OWN_DOMAINS, Collector, pool, SourceDown, BudgetHit, Stopped, blocks,
-    listSequences, sequenceContacts, apolloPerson, companySources, bulkEcho, bulkHubspot, bulkCalls, bulkMessageFlags, bulkStageContacts, hubspotPerson, calendarIndex, removeOrStop, addToSequence, sequenceTasks, skipTask,
+    listSequences, sequenceContacts, apolloPerson, companySources, bulkEcho, bulkHubspot, bulkCalls, bulkCallsFromItems, bulkMessageFlags, bulkStageContacts, hubspotPerson, calendarIndex, removeOrStop, addToSequence, sequenceTasks, skipTask,
   };
 })(typeof window !== "undefined" ? window : globalThis);
