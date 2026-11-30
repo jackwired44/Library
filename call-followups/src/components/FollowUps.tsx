@@ -684,7 +684,7 @@ function DraftPanel({
             )}
           </div>
           {row.summary ? <p>{row.summary}</p> : <p className="fu-muted">Trellus didn't leave a summary on this call.</p>}
-          {row.leadNote && <p className="fu-muted"><strong>Lead note:</strong> {row.leadNote}</p>}
+          {row.leadNote && <p className="fu-muted"><strong>Apollo lead note</strong> (for you only, never used in the draft): {row.leadNote}</p>}
           <label className="fu-label" style={{ display: "block" }}>
             Paste the Trellus transcript or your own notes
             <span className="fu-muted" style={{ fontWeight: 400 }}>

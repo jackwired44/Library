@@ -446,6 +446,8 @@ const META_RES: RegExp[] = [
   /\b(?:couldn'?t|could not|can'?t|cannot) (?:pull|find|access|see|open|get|load|tell)\b/i,
   /\bdon'?t have (?:the |all the |much )?(?:details|specifics|info)/i,
   /\bpull up the details\b/i,
+  /\bapollo\b/i,
+  /\b(?:lead|crm|contact) (?:notes?|record)\b/i,
 ];
 
 export const wordCount = (s: string) => (s.trim().match(/\S+/g) || []).length;
@@ -524,6 +526,7 @@ export function buildDraftPrompt(f: FollowUp, senderFirstName: string, now: Date
     `- Never use these words or phrases: ${BANNED_PHRASES.join(", ")}.`,
     `- No fear or urgency language. No made-up pain points, numbers, or claims about competitors.`,
     `- If the notes are thin, write a shorter email using only what's there. Don't pad.`,
+    `- Use ONLY what came from this call. Never mention Apollo, CRM records or lead notes.`,
     `- NEVER mention the notes, the recording, a transcript, a link, or anything you couldn't find or don't know. Never say you don't want to put words in their mouth. The prospect must not be able to tell what you were working from. Just write the email from what you have.`,
     ...(transcript
       ? [
@@ -543,7 +546,6 @@ export function buildDraftPrompt(f: FollowUp, senderFirstName: string, now: Date
     `Jack`,
     ``,
     ...source,
-    f.leadNote ? `BACKGROUND ON THE LEAD (secondary, use only if it fits):\n${f.leadNote}\n` : "",
     `THEM: ${f.name || "unknown"}${f.title ? `, ${f.title}` : ""}${f.company ? ` at ${f.company}` : ""}.`,
     ``,
     `Respond with ONLY a JSON object: {"subject": "...", "body": "..."} where body uses \\n\\n between paragraphs.`,
@@ -628,7 +630,7 @@ export function templateDraft(f: FollowUp, senderFirstName: string, now: Date = 
   // A raw transcript can't be turned into prose by a rewrite rule. Without
   // Claude, fall back to Trellus's summary, which is already prose.
   const src = draftBasis(f) === "transcript" ? f.summary.trim() : draftSource(f);
-  const product = PRODUCT_SUBJECTS.find(([re]) => re.test(`${src} ${f.leadNote}`));
+  const product = PRODUCT_SUBJECTS.find(([re]) => re.test(src));
   const subject = `${product ? product[1] : "quick"} follow-up`;
   const sentences = toSecondPerson(src, f, senderFirstName)
     .split(/(?<=[.?!])\s+/)
