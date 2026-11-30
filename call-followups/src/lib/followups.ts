@@ -507,8 +507,8 @@ export function buildDraftPrompt(f: FollowUp, senderFirstName: string, now: Date
     `STRUCTURE (plain text):`,
     `1. Greeting on its own line, exactly: "${greetingLine(greetingName)}"`,
     `2. A paragraph that starts exactly "${thanksSentence(when)}" and then, in two or three sentences, says back what you heard: their main frustration or goal in their own words ("It sounded like the biggest frustration with…"), and the concrete detail behind it. Pick the one thing that mattered most to them; don't list everything.`,
-    `3. One or two sentences on why it fits. The ONLY general claim you may make that isn't in the notes is that Dynamics works well with Microsoft's other products and the wider Microsoft ecosystem (Outlook, Teams, Excel, Microsoft 365, Power BI, Azure), e.g. "That's where Dynamics tends to do well, since it works with the Microsoft tools your team already uses." Anything more specific (what it can do for them, how their team would use it, how involved we'd be) must come straight from the notes; if the notes don't support it, leave it out. No feature list, no numbers.`,
-    `4. The next step. If the notes mention a date, deadline or event (a decision date, a demo, a board meeting), compare it to today: if it has passed, ask plainly how it went ("Where did the comparison land?"); if it is still ahead, reference it. If they agreed to something specific, restate it. End with one low-key, specific offer tied to their situation ("If Dynamics is still in the mix, I'm happy to set up a call to walk through how it would handle your HR workflows."). Never invent a date, meeting, price or commitment.`,
+    `3. OPTIONAL, usually skip it. Only include a "why it fits" sentence when the notes give a real reason: they named a specific problem and you can say plainly where Dynamics does well for that exact problem, or they brought up integration, other Microsoft tools (Outlook, Teams, Excel, Microsoft 365, Power BI, Azure) or the Microsoft ecosystem themselves. Only in that second case may you say "That's where Dynamics tends to do well, since it works with the Microsoft tools your team already uses." Never add that line just because the call was about Dynamics. Never write vague callbacks like "it lines up with the budget and integration reasons you mentioned"; either name the specific thing or leave it out. If there's no real reason in the notes, skip this paragraph entirely and go straight to the next step.`,
+    `4. The next step (its own paragraph). If the notes mention a date, deadline or event (a decision date, a demo, a board meeting), compare it to today: if it has passed, ask plainly how it went ("Where did the comparison land?"); if it is still ahead, reference it. If they agreed to something specific, restate it. End with one low-key, specific offer tied to their situation ("If Dynamics is still in the mix, I'm happy to set up a call to walk through how it would handle your HR workflows."). Never invent a date, meeting, price or commitment.`,
     `5. Sign off with just your first name on its own line: "${senderFirstName || "Jack"}"`,
     ``,
     `RULES:`,
@@ -516,6 +516,7 @@ export function buildDraftPrompt(f: FollowUp, senderFirstName: string, now: Date
     `- Do not name Wired CIO or reintroduce yourself. Say "we".`,
     `- No title or company under your name. No links. No bullets. No em dashes. No exclamation points.`,
     `- Do not reintroduce yourself or the company. Do not say "I hope this finds you well".`,
+    `- Never pad with summary-of-a-summary lines ("it lines up with what you mentioned", "that fits what you're looking for"). Every sentence says something specific.`,
     `- Never use these words or phrases: ${BANNED_PHRASES.join(", ")}.`,
     `- No fear or urgency language. No made-up pain points, numbers, or claims about competitors.`,
     `- If the notes are thin, write a shorter email using only what's there. Don't pad.`,
@@ -625,7 +626,6 @@ const PRODUCT_HELP: [RegExp, string][] = [
   [/microsoft 365|\bm365\b|office 365|\bo365\b|licens/i, "That's something we take off people's plates often, from licensing to setup and day to day support, so there's one team to call for all of it."],
   [/backup|disaster recovery/i, "That's where we can help, setting up and watching backup and recovery so you know exactly what's covered."],
 ];
-const DEFAULT_HELP = "That's the kind of thing we help with day to day. We work with small and midsize teams on their Microsoft systems and day to day IT, so you'd have one partner for the whole picture.";
 
 export function templateDraft(f: FollowUp, senderFirstName: string, now: Date = new Date()): { subject: string; body: string } {
   // A raw transcript can't be turned into prose by a rewrite rule. Without
@@ -640,11 +640,18 @@ export function templateDraft(f: FollowUp, senderFirstName: string, now: Date = 
   const isNextStep = (x: string) => /follow[- ]?up|next step|reconnect|send|demo|call back|meeting|schedule|after/i.test(x);
   const recap = sentences.filter((x) => !isNextStep(x)).slice(0, 3).join(" ");
   const steps = sentences.filter(isNextStep).slice(0, 2).join(" ");
-  const help = PRODUCT_HELP.find(([re]) => re.test(`${src} ${f.leadNote}`));
+  // The "why it fits" line only goes in when the call gave a reason for it.
+  // For Dynamics that means they brought up integration or other Microsoft
+  // tools; Jack: "only say this if … they mention it playing well with the
+  // ecosystem, don't just say it".
+  const ecosystem = /outlook|\bteams\b|excel|microsoft 365|\bm365\b|office 365|power ?bi|azure|sharepoint|integrat|ecosystem|work(?:s|ing)? (?:together|with)|connect(?:s|ed)? (?:to|with)/i.test(src);
+  const helpMatch = PRODUCT_HELP.find(([re]) => re.test(`${src} ${f.leadNote}`));
+  const isDynamics = !!helpMatch && helpMatch === PRODUCT_HELP[0];
+  const help = helpMatch && (!isDynamics || ecosystem) ? helpMatch : null;
   const paras = [
     greetingLine(f.firstName),
     [thanksSentence(callWhenPhrase(f.callAt, now)), recap ? `It sounded like ${lowerFirst(recap)}` : ""].filter(Boolean).join(" "),
-    help ? help[1] : DEFAULT_HELP,
+    help ? help[1] : "",
     `${steps ? `For next steps, ${lowerFirst(steps)} ` : ""}${CALL_OFFER_LINE}`,
     senderFirstName || "",
   ].filter(Boolean);

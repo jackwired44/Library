@@ -123,14 +123,19 @@ const paras = t.body.split("\n\n");
 chk("greeting on its own line", paras[0] === greetingLine("Dana"), paras[0]);
 chk("body opens with thanks + timing", paras[1].startsWith("Thanks for taking the time to talk yesterday. It sounded like"), paras[1]);
 chk("signed with the rep's first name", paras[paras.length - 1] === "Jack", paras[paras.length - 1]);
-chk("next-step paragraph ends with the call offer", paras[3].endsWith(CALL_OFFER_LINE), paras[3]);
-chk("five blocks (greeting, recap, help, next step, name)", paras.length === 5, String(paras.length));
-chk("help line only claims Microsoft ecosystem fit", /That's where Dynamics tends to do well, since it works with the Microsoft products/.test(paras[2]) && !/involved|full build/.test(paras[2]), paras[2]);
-chk("prompt limits general claims to the Microsoft ecosystem", /ONLY general claim you may make/.test(buildDraftPrompt(f, "Jack", NOW)));
+chk("next-step paragraph ends with the call offer", paras[2].endsWith(CALL_OFFER_LINE), paras[2]);
+chk("four blocks when no fit reason (greeting, recap, next step, name)", paras.length === 4, String(paras.length));
+chk("no ecosystem line when they never brought it up", !/works with the Microsoft/.test(t.body), t.body);
+{
+  const eco = templateDraft({ ...f, summary: f.summary + " Dana wants something that integrates with Outlook and Teams." }, "Jack", NOW);
+  const ep = eco.body.split("\n\n");
+  chk("ecosystem line appears when they mention Outlook/Teams", ep.length === 5 && /That's where Dynamics tends to do well, since it works with the Microsoft products/.test(ep[2]), eco.body);
+}
+chk("prompt makes the fit paragraph optional and ecosystem-gated", /OPTIONAL, usually skip it/.test(buildDraftPrompt(f, "Jack", NOW)) && /Never add that line just because the call was about Dynamics/.test(buildDraftPrompt(f, "Jack", NOW)));
 chk("no banned words in template", findBannedPhrases(t.subject + " " + t.body).length === 0, findBannedPhrases(t.body).join());
 chk("recap is in second person", /you're currently evaluating/i.test(t.body), t.body);
 chk("no leftover third person", !/\b(She|Dana is|Jack reached)\b/.test(t.body), t.body);
-chk("next steps mention the demo", /demo/i.test(paras[3]), paras[3]);
+chk("next steps mention the demo", /demo/i.test(paras[2]), paras[2]);
 chk("doesn't say 'you asked for a follow-up email' inside the follow-up", !/follow-up email/i.test(t.body), t.body);
 chk("subject is lowercase and specific", t.subject === "business central follow-up", t.subject);
 const tc = checkDraft(t.subject, t.body, f);
