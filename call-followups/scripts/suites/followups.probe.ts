@@ -113,7 +113,8 @@ chk("body opens with thanks + timing", paras[1].startsWith("Thanks for taking th
 chk("signed with the rep's first name", paras[paras.length - 1] === "Jack", paras[paras.length - 1]);
 chk("next-step paragraph ends with the call offer", paras[3].endsWith(CALL_OFFER_LINE), paras[3]);
 chk("five blocks (greeting, recap, help, next step, name)", paras.length === 5, String(paras.length));
-chk("help line ties to Dynamics", /That's where Dynamics tends to do well/.test(paras[2]), paras[2]);
+chk("help line only claims Microsoft ecosystem fit", /That's where Dynamics tends to do well, since it works with the Microsoft products/.test(paras[2]) && !/involved|full build/.test(paras[2]), paras[2]);
+chk("prompt limits general claims to the Microsoft ecosystem", /ONLY general claim you may make/.test(buildDraftPrompt(f, "Jack", NOW)));
 chk("no banned words in template", findBannedPhrases(t.subject + " " + t.body).length === 0, findBannedPhrases(t.body).join());
 chk("recap is in second person", /you're currently evaluating/i.test(t.body), t.body);
 chk("no leftover third person", !/\b(She|Dana is|Jack reached)\b/.test(t.body), t.body);

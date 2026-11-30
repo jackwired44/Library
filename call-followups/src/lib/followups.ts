@@ -484,7 +484,7 @@ export function buildDraftPrompt(f: FollowUp, senderFirstName: string, now: Date
     `STRUCTURE (plain text):`,
     `1. Greeting on its own line, exactly: "${greetingLine(greetingName)}"`,
     `2. A paragraph that starts exactly "${thanksSentence(when)}" and then, in two or three sentences, says back what you heard: their main frustration or goal in their own words ("It sounded like the biggest frustration with…"), and the concrete detail behind it. Pick the one thing that mattered most to them; don't list everything.`,
-    `3. One or two sentences on why what we do fits that specific problem ("That's where Dynamics tends to do well, since…"). If the notes say how they want to work (in-house team, budget, timeline, support only), reflect that and say we can be as involved as they want. No feature list, no claims or numbers that aren't in the notes.`,
+    `3. One or two sentences on why it fits. The ONLY general claim you may make that isn't in the notes is that Dynamics works well with Microsoft's other products and the wider Microsoft ecosystem (Outlook, Teams, Excel, Microsoft 365, Power BI, Azure), e.g. "That's where Dynamics tends to do well, since it works with the Microsoft tools your team already uses." Anything more specific (what it can do for them, how their team would use it, how involved we'd be) must come straight from the notes; if the notes don't support it, leave it out. No feature list, no numbers.`,
     `4. The next step. If the notes mention a date, deadline or event (a decision date, a demo, a board meeting), compare it to today: if it has passed, ask plainly how it went ("Where did the comparison land?"); if it is still ahead, reference it. If they agreed to something specific, restate it. End with one low-key, specific offer tied to their situation ("If Dynamics is still in the mix, I'm happy to set up a call to walk through how it would handle your HR workflows."). Never invent a date, meeting, price or commitment.`,
     `5. Sign off with just your first name on its own line: "${senderFirstName || "Jack"}"`,
     ``,
@@ -508,7 +508,7 @@ export function buildDraftPrompt(f: FollowUp, senderFirstName: string, now: Date
     `Subject: dynamics hr follow-up`,
     `Hi Sam,`,
     `Thanks for taking the time to talk earlier this month. It sounded like the biggest frustration with your current HR system is how locked down it is. Your team can't add or update information without waiting on the vendor.`,
-    `That's where Dynamics tends to do well, since your team can make those changes directly. And with your in-house team able to handle implementation, we can be as involved as you'd like, from a full build to support only where it helps.`,
+    `That's where Dynamics tends to do well, since it works with the Microsoft tools your team already uses. And with your in-house team able to handle implementation, we can be as involved as you'd like, from a full build to support only where it helps.`,
     `I know you were aiming to make a selection by November 12. Where did the comparison land? If Dynamics is still in the mix, I'm happy to set up a call to walk through how it would handle your HR workflows.`,
     `Jack`,
     ``,
@@ -595,7 +595,7 @@ export function toSecondPerson(summary: string, f: FollowUp, senderFirstName: st
 
 // One high-level "how we help" line per product line, for the template path.
 const PRODUCT_HELP: [RegExp, string][] = [
-  [/business central|\bbc\b|dynamics|\bd365\b|\bcrm\b|\berp\b/i, "That's where Dynamics tends to do well, since it can be set up around how your team already works. We can be as involved as you'd like, from a full build to support only where it helps."],
+  [/business central|\bbc\b|dynamics|\bd365\b|\bcrm\b|\berp\b/i, "That's where Dynamics tends to do well, since it works with the Microsoft products your team already uses, like Outlook, Teams and Excel."],
   [/azure/i, "That's the kind of move we plan and run with teams regularly, and we can stay on to manage it after it's live or hand it back to your team."],
   [/google workspace|gmail/i, "That's a move we handle often, from mail and files to getting your team comfortable on Microsoft 365 afterward."],
   [/microsoft 365|\bm365\b|office 365|\bo365\b|licens/i, "That's something we take off people's plates often, from licensing to setup and day to day support, so there's one team to call for all of it."],
