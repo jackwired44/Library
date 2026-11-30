@@ -196,9 +196,14 @@
   }
 
   // Everything Apollo holds for one person, across every contact record that shares the email.
-  async function apolloPerson(col, p) {
+  // opts.dupLookup: also look for older contact records with the same email (one contacts search each;
+  // Apollo allows 400 an hour account-wide, so this is only done for smaller lists).
+  // opts.fast: one call lookup per record (longest call + outcome counts) instead of every call page.
+  // opts.flags / opts.notes: emails and call summaries already read in bulk, keyed by Apollo contact id.
+  async function apolloPerson(col, p, opts) {
+    const o = opts || { dupLookup: true };
     const ids = new Set([p.apolloId]);
-    if (p.email) {
+    if (p.email && o.dupLookup !== false) {
       const { payload } = await col.call("apollo", "apollo_contacts_search", { q_keywords: p.email, per_page: 25, fields: CONTACT_FIELDS });
       for (const raw of (payload && payload.contacts) || []) {
         if (R.normEmail(raw.email) !== p.email || raw.id === p.apolloId) continue;
@@ -215,6 +220,19 @@
     }
     p.apolloIds = [...ids];
     p.calls = []; p.rejected = (p.rejected || 0);
+    if (o.fast) {
+      for (const id of ids) {
+        const { payload } = await col.call("apollo", "apollo_phone_calls_search", { contact_id: id, per_page: 1, sort_by_field: "duration" });
+        const lo = payload && payload.phone_calls && payload.phone_calls[0];
+        if (lo && lo.contact_id && lo.contact_id !== id) p.rejected += 1;
+        const facets = ((payload && payload.faceting && payload.faceting.phone_call_stats_facets) || []).filter((f) => f.count > 0);
+        p.calls.push(...R.callsFromSummary(id, { longest: lo && (!lo.contact_id || lo.contact_id === id) ? lo : null, facets }, col.cfg).map(trimCall));
+        for (const n of (o.notes && o.notes.get(id)) || []) if (!p.calls.some((x) => x.id === n.id)) p.calls.push(trimCall(n));
+      }
+      p.emails = [];
+      for (const id of ids) for (const e of (o.flags && o.flags.get(id)) || []) p.emails.push(e);
+      return;
+    }
     for (const id of ids) {
       for (let page = 1; page <= 4; page++) {
         const { payload } = await col.call("apollo", "apollo_phone_calls_search", { contact_id: id, per_page: 50, page });
@@ -410,7 +428,7 @@
   // searching call notes. Reading all calls (tens of thousands, mostly No Answer) would use Apollo's
   // whole hourly allowance; the note search returns only calls that have something written.
   async function bulkCalls(col, cfg, onProgress) {
-    const byKey = new Map(), byDomain = new Map(), seen = new Set();
+    const byKey = new Map(), byDomain = new Map(), byContact = new Map(), seen = new Set();
     let read = 0;
     const add = (map, k, e) => { if (!k) return; if (!map.has(k)) map.set(k, []); map.get(k).push(e); };
     for (const kw of cfg.callKeywords || []) {
@@ -429,13 +447,39 @@
             reason: `${c.name || "A colleague"} (${c.title || "contact"}): ${cls.reason}`, at: r.call.at, link: r.call.trellusUrl || r.call.link };
           add(byKey, R.companyKey(c.organization_name || acc.name || ""), e);
           add(byDomain, R.normDomain(acc.domain || "") || R.emailDomain(c.email || ""), e);
+          add(byContact, raw.contact_id, r.call);
         }
         if (onProgress) onProgress(read);
         const pg = payload && payload.pagination;
         if (!pg || page >= pg.total_pages || !calls.length) break;
       }
     }
-    return { byKey, byDomain };
+    return { byKey, byDomain, byContact };
+  }
+  // Replies, bounces, unsubscribes and spam blocks, read once per sequence instead of once per person.
+  async function bulkMessageFlags(col, seqIds, onProgress) {
+    const byContact = new Map();
+    let n = 0;
+    for (const sid of seqIds) {
+      for (const flag of ["replied", "bounced", "unsubscribed", "spam_blocked"]) {
+        for (let page = 1; page <= 20; page++) {
+          const { payload } = await col.call("apollo", "apollo_emailer_messages_search", { emailer_campaign_id: sid, emailer_message_stats: [flag], per_page: "100", page: String(page) });
+          const msgs = (payload && payload.emailer_messages) || [];
+          for (const raw of msgs) {
+            if (!raw.contact_id) continue;
+            const r = R.adaptApolloMessage({ ...raw, emailer_campaign_id: raw.emailer_campaign_id || sid, replied: raw.replied || flag === "replied", bounced: raw.bounced || flag === "bounced", unsubscribe: raw.unsubscribe || flag === "unsubscribed", spam_blocked: raw.spam_blocked || flag === "spam_blocked" }, [raw.contact_id]);
+            if (!r.ok) continue;
+            if (!byContact.has(raw.contact_id)) byContact.set(raw.contact_id, []);
+            if (!byContact.get(raw.contact_id).some((x) => x.id === r.email.id)) byContact.get(raw.contact_id).push(r.email);
+            n += 1;
+          }
+          const pg = payload && payload.pagination;
+          if (!pg || page >= pg.total_pages || !msgs.length) break;
+        }
+      }
+      if (onProgress) onProgress(n);
+    }
+    return byContact;
   }
   async function bulkStageContacts(col, cfg) {
     const byKey = new Map(), byDomain = new Map();
@@ -545,6 +589,6 @@
 
   root.SH_COLLECT = {
     SERVERS, MANIFEST, ALWAYS_UNAVAILABLE, OWN_DOMAINS, Collector, pool, SourceDown, BudgetHit, Stopped, blocks,
-    listSequences, sequenceContacts, apolloPerson, companySources, bulkEcho, bulkHubspot, bulkCalls, bulkStageContacts, hubspotPerson, calendarIndex, removeOrStop, addToSequence, sequenceTasks, skipTask,
+    listSequences, sequenceContacts, apolloPerson, companySources, bulkEcho, bulkHubspot, bulkCalls, bulkMessageFlags, bulkStageContacts, hubspotPerson, calendarIndex, removeOrStop, addToSequence, sequenceTasks, skipTask,
   };
 })(typeof window !== "undefined" ? window : globalThis);

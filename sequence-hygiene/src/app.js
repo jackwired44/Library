@@ -22,7 +22,7 @@
     CONFLICTS: { title: "Conflicts", help: "Being worked somewhere else" },
   };
   const PHASES = [
-    ["sequences", "Read your Apollo sequences"], ["snapshot", "Read everyone in the sequence"], ["colleagues", "Read your live call sequences"],
+    ["sequences", "Read your Apollo sequences"], ["snapshot", "Read everyone in the sequence"], ["colleagues", "Read your live call sequences"], ["bulk", "Read call summaries (Trellus included) and email replies, bounces and unsubscribes in bulk"],
     ["people", "Check each person: Apollo calls and dispositions, Trellus summaries, email, duplicates, HubSpot"], ["companies", "Check each company: Apollo calls and Trellus summaries for anyone there, Apollo stages, Switchboard, Echo, HubSpot, Outlook"], ["done", "Done"],
   ];
   const CONNECTOR_INFO = {
@@ -38,9 +38,9 @@
     view: "check", demo: false, mcp: null, perms: null, store: null, persistent: false, uid: null,
     servers: {}, permStates: {}, cfg: clone(D), sequences: null, seqLoading: false,
     runs: [], data: null, result: null, decisions: {}, actionLog: [],
-    filters: { bucket: "REMOVE", keep: "", q: "", status: "", rule: "", source: "", from: "", to: "", minDays: "", maxDays: "", sort: "lastTouch", dir: "desc" },
+    filters: { bucket: "REMOVE", keep: "", q: "", status: "", rule: "", source: "", step: "", from: "", to: "", minDays: "", maxDays: "", sort: "lastTouch", dir: "desc" },
     showFilters: false, selected: new Set(), detail: null, progress: null, collector: null, toast: "", confirm: null, limit: 300,
-    newRun: { seqId: "", product: "" }, applying: false, saved: "", pendingDelete: null, ruleOpen: new Set(), readd: new Set(),
+    newRun: { seqId: "", product: "" }, queue: [], applying: false, saved: "", pendingDelete: null, ruleOpen: new Set(), readd: new Set(),
     bulk: { action: "remove", moveTo: "", note: "", finishElsewhere: false },
     // Skip steps screen: open tasks of one sequence, grouped by step.
     skip: { seqId: "", loading: false, loaded: null, err: "", progress: "", overdueOnly: false, open: new Set(), sel: new Set(), note: "", running: null, log: [], takenOut: new Set() },
@@ -185,8 +185,21 @@
     render();
   }
 
+  // ---------- bulk reads shared by every person and company in a check ----------
+  async function readBulk(col, d, markDown) {
+    const lbl1 = "Reading Apollo calls where someone was reached (dispositions and Trellus summaries)";
+    try { setProgress(lbl1, 0, 1); d.bulkCalls = await C.bulkCalls(col, S.cfg, (n) => setProgress(lbl1, n, n)); }
+    catch (e) { if (e instanceof C.BudgetHit || e instanceof C.Stopped) throw e; if (!markDown(e)) logLine(`Call summaries couldn't be read in bulk: ${e.message}`); }
+    const lbl2 = "Reading email replies, bounces and unsubscribes across your sequences";
+    try { setProgress(lbl2, 0, 1); d.flags = await C.bulkMessageFlags(col, Object.keys(d.sequences || {}), (n) => setProgress(lbl2, n, n)); }
+    catch (e) { if (e instanceof C.BudgetHit || e instanceof C.Stopped) throw e; if (!markDown(e)) logLine(`Email replies couldn't be read in bulk: ${e.message}`); }
+    d.bulkRead = true;
+  }
+
   // ---------- run pipeline ----------
   async function startRun() {
+    // Starting the picked sequence removes it from the queue if it was waiting there.
+    S.queue = S.queue.filter((q) => q.seqId !== S.newRun.seqId);
     const seq = S.sequences && S.sequences[S.newRun.seqId];
     if (!seq || S.starting || S.collector) return;
     S.starting = true; render();
@@ -296,7 +309,13 @@
         for (const p of people) {
           const st = p.enrollments.find((e) => e.sequenceId === meta.targetId) || {};
           p.targetContactId = p.apolloId; p.targetMailbox = st.mailbox || null; p.targetStatus = st.status || ""; p.addedAt = st.addedAt || null;
+          p.targetStep = st.step ?? null;
         }
+        // Anyone already finished, failed or removed in this sequence is out of it already: nothing to clean.
+        const live = people.filter((p) => !p.targetStatus || ["active", "paused"].includes(p.targetStatus));
+        meta.counts.alreadyOut = people.length - live.length;
+        if (meta.counts.alreadyOut) logLine(`${plural(meta.counts.alreadyOut, "contact")} already finished or out of the sequence, not checked again`);
+        people.length = 0; people.push(...live);
         d.people = people;
         meta.counts.people = people.length;
         meta.chunks.p = await saveChunks("p", meta.id, people);
@@ -305,7 +324,7 @@
       }
       if (meta.phase === "colleagues") {
         const all = [];
-        for (const sid of meta.callSequences || []) {
+        for (const sid of (meta.callSequences || []).filter((x) => x !== meta.targetId)) {
           const label = `Reading the call sequence “${seqName(sid)}”`;
           setProgress(label, 0, 1);
           const ppl = await C.sequenceContacts(col, sid, (n, t) => setProgress(label, n, t));
@@ -313,16 +332,22 @@
         }
         d.colleagues = all;
         meta.chunks.c = await saveChunks("c", meta.id, all);
-        meta.phase = "people"; meta.cursor = 0; await S.store.set(`run__${meta.id}`, meta);
+        meta.phase = "bulk"; meta.cursor = 0; await S.store.set(`run__${meta.id}`, meta);
         if (!(meta.callSequences || []).length) logLine("No live call sequence picked for this product, so rules 13 and 14 were skipped");
+      }
+      if (meta.phase === "bulk" || (meta.phase === "people" && !d.bulkRead)) {
+        // Read once, then every person's check looks things up here instead of asking Apollo again.
+        await readBulk(col, d, markDown);
+        if (meta.phase === "bulk") { meta.phase = "people"; meta.cursor = 0; await S.store.set(`run__${meta.id}`, meta); }
       }
       if (meta.phase === "people") {
         const ppl = d.people;
+        const personOpts = { fast: true, dupLookup: ppl.length <= (S.cfg.dupLookupMax ?? 150), notes: d.bulkCalls && d.bulkCalls.byContact, flags: d.flags };
         const checkPerson = async (p) => {
           p.sourceChecks = p.sourceChecks || {};
           // Apollo and HubSpot for one person run side by side.
           await Promise.all([
-            C.apolloPerson(col, p).then(() => { p.sourceChecks.Apollo = { state: "checked" }; }, (e) => { if (e instanceof C.BudgetHit || e instanceof C.Stopped) throw e; if (!markDown(e)) p.sourceChecks.Apollo = { state: "error", reason: e.message }; }),
+            C.apolloPerson(col, p, personOpts).then(() => { p.sourceChecks.Apollo = { state: "checked" }; }, (e) => { if (e instanceof C.BudgetHit || e instanceof C.Stopped) throw e; if (!markDown(e)) p.sourceChecks.Apollo = { state: "error", reason: e.message }; }),
             C.hubspotPerson(col, p).then(() => { p.sourceChecks["HubSpot contact"] = { state: "checked" }; }, (e) => { if (e instanceof C.BudgetHit || e instanceof C.Stopped) throw e; if (!markDown(e)) p.sourceChecks["HubSpot contact"] = { state: "error", reason: e.message }; }),
           ]);
         };
@@ -361,8 +386,9 @@
         catch (e) { if (e instanceof C.BudgetHit || e instanceof C.Stopped) throw e; if (!markDown(e)) logLine(`Echo bulk read failed, checking company by company: ${e.message}`); }
         try { setProgress("Reading HubSpot clients and deal companies", 0, 1); bulk.hubspot = await C.bulkHubspot(col); }
         catch (e) { if (e instanceof C.BudgetHit || e instanceof C.Stopped) throw e; if (!markDown(e)) logLine(`HubSpot bulk read failed, checking company by company: ${e.message}`); }
-        try { setProgress("Reading Apollo calls where someone was reached (dispositions and Trellus summaries)", 0, 1); bulk.calls = await C.bulkCalls(col, S.cfg, (n) => setProgress("Reading Apollo calls where someone was reached (dispositions and Trellus summaries)", n, n)); }
-        catch (e) { if (e instanceof C.BudgetHit || e instanceof C.Stopped) throw e; if (!markDown(e)) meta.notChecked.push({ source: "Apollo calls (company)", reason: e.message }); }
+        if (!d.bulkRead) await readBulk(col, d, markDown);
+        bulk.calls = d.bulkCalls || null;
+        if (!bulk.calls && !meta.notChecked.some((x) => x.source === "Apollo calls (company)")) meta.notChecked.push({ source: "Apollo calls (company)", reason: "Couldn't read call summaries in bulk" });
         try { setProgress("Reading Apollo contacts in contact-made stages", 0, 1); bulk.stages = await C.bulkStageContacts(col, S.cfg); }
         catch (e) { if (e instanceof C.BudgetHit || e instanceof C.Stopped) throw e; if (!markDown(e)) meta.notChecked.push({ source: "Apollo stages (company)", reason: e.message }); }
         const coItems = await loadChunks("co", meta.id, (meta.chunks && meta.chunks.co) || 0);
@@ -416,6 +442,7 @@
       await S.store.set(`run__${meta.id}`, meta); await col.saveBudget();
       logLine("Check finished");
       evaluate(); S.view = "review";
+
     } catch (e) {
       if (e instanceof C.BudgetHit) { meta.status = "paused"; meta.resumeAt = new Date(e.resumeAt).toISOString(); logLine(`Paused at Apollo's limit. Resume after ${new Date(e.resumeAt).toLocaleTimeString()}.`); }
       else if (e instanceof C.Stopped) { meta.status = "paused"; logLine("Stopped. Progress is saved; resume any time."); }
@@ -528,6 +555,7 @@
     if (f.status) list = list.filter((p) => p.status === f.status);
     if (f.rule) list = list.filter((p) => p.findings.some((x) => String(x.rule) === f.rule));
     if (f.source) list = list.filter((p) => p.findings.some((x) => x.source === f.source));
+    if (f.step !== "") list = list.filter((p) => String(p.targetStep ?? "") === f.step);
     if (fromT) list = list.filter((p) => R.toMs(p.totals.lastTouch) >= fromT);
     if (toT) list = list.filter((p) => R.toMs(p.totals.lastTouch) && R.toMs(p.totals.lastTouch) <= toT);
     if (f.minDays !== "") list = list.filter((p) => p.totals.daysSince != null && p.totals.daysSince >= Number(f.minDays));
@@ -536,7 +564,7 @@
       step: (p) => (p.totals.furthest ? p.totals.furthest.step : -1), touches: (p) => p.totals.touchpoints, lastTouch: (p) => R.toMs(p.totals.lastTouch) || 0 }[f.sort] || (() => 0);
     return list.slice().sort((a, b) => { const x = key(a), y = key(b); return (x < y ? -1 : x > y ? 1 : 0) * (f.dir === "asc" ? 1 : -1); });
   }
-  const activeFilterCount = () => ["status", "rule", "source", "from", "to", "minDays", "maxDays"].filter((k) => S.filters[k] !== "").length;
+  const activeFilterCount = () => ["status", "rule", "source", "step", "from", "to", "minDays", "maxDays"].filter((k) => S.filters[k] !== "").length;
 
   // ---------- CSV ----------
   async function download(filename, text) {
@@ -835,7 +863,9 @@
           : `<div class="input xl ghosted">${S.seqLoading ? "Loading your sequences…" : `<button class="link" data-act="load-seqs">Load my sequences</button>`}</div>`}
         ${pick ? `<div class="row-gap mt"><span class="lbl inline-lbl">Product</span><div class="seg" role="radiogroup" aria-label="Product">${[["dynamics", "Dynamics 365"], ["m365", "M365 / Azure"]].map(([v, l]) => `<button class="seg-btn ${product === v ? "on" : ""}" data-act="pick-product" data-v="${v}" role="radio" aria-checked="${product === v}">${l}</button>`).join("")}</div></div>
           <ul class="checklist">${checklist.map(([ok, k, v, act]) => `<li class="${ok ? "ok" : "warn"}">${icon(ok ? "check" : "alert")}<div><strong>${k}</strong><span>${esc(v)}</span>${act}</div></li>`).join("")}</ul>
-          <p class="note">Each person takes about three Apollo calls, and Apollo allows about 400 an hour. A big sequence pauses at that limit and picks up where it stopped.</p>` : ""}
+          <p class="note">Only people still active or paused in the sequence are checked. Each takes about one Apollo call, plus a few shared bulk reads per check. Apollo allows about 400 calls an hour, so a big sequence may pause at that limit and pick up on its own where it stopped.</p>` : ""}
+        ${pick || S.queue.length ? `<div class="queue"><div class="queue-head"><span class="lbl inline-lbl">Queue</span>${pick && !S.queue.some((q) => q.seqId === pick.id) && !(running && S.data && S.data.meta.targetId === pick.id) ? `<button class="btn sm" data-act="queue-add">${running ? "Check this one next" : "＋ Add to queue"}</button>` : ""}</div>
+          ${S.queue.length ? `<ol class="queue-list">${S.queue.map((q, i) => `<li><span>${esc(seqName(q.seqId))}</span><span class="muted small">${q.product === "m365" ? "M365 / Azure" : "Dynamics 365"}</span><button class="icon-btn" data-act="queue-del" data-i="${i}" aria-label="Remove ${esc(seqName(q.seqId))} from the queue">${icon("x")}</button></li>`).join("")}</ol><p class="muted small">Each one opens in Review when it's done, so you can approve Remove or Keep. Then "Check next" starts the next.</p>` : `<p class="muted small">Add sequences here to check them one after another.</p>`}</div>` : ""}
         ${unfinished ? `<div class="resume-box">${icon("play")}<div><strong>This sequence has a check in progress.</strong><span>${esc(phaseLabel(unfinished))}. Resuming keeps everything already checked, so it's much faster than starting over.</span></div></div>` : ""}
         <div class="card-foot">${unfinished ? `<button class="btn ghost" data-act="start-run" ${running || !product ? "disabled" : ""}>Start over</button><button class="btn primary lg" data-act="resume-run" data-id="${esc(unfinished.id)}" ${running ? "disabled" : ""}>${icon("play")}Resume check</button>`
           : `<button class="btn primary lg" data-act="start-run" ${!pick || running || !product || S.starting ? "disabled" : ""}>${icon("play")}${S.starting ? "Starting…" : "Start check"}</button>`}</div>`}
@@ -884,8 +914,11 @@
     const sources = [...new Set(all.flatMap((p) => p.findings.map((x) => x.source)))].sort();
     const rulesUsed = [...new Set(all.flatMap((p) => p.findings.map((x) => x.rule)))].sort((a, b) => a - b);
     const nf = activeFilterCount();
+    const inBucket = all.filter((p) => p.bucket === f.bucket);
+    const steps = [...inBucket.reduce((m, p) => m.set(String(p.targetStep ?? ""), (m.get(String(p.targetStep ?? "")) || 0) + 1), new Map()).entries()].sort((a, b) => (a[0] === "" ? -1 : Number(a[0])) - (b[0] === "" ? -1 : Number(b[0])));
     const failedN = S.data.people.filter(personFailed).length;
     return `${failedN && !S.demo ? `<div class="alert">${icon("alert")}<div><strong>${plural(failedN, "person")} couldn't be checked in Apollo</strong><span>Apollo's hourly limit was reached during this check, so their calls, emails and other sequences weren't read. They're in Review until they're rechecked.</span><div class="row-gap mt"><button class="btn primary" data-act="recheck-failed" ${S.collector ? "disabled" : ""}>Recheck ${plural(failedN, "person")}</button></div></div></div>` : ""}${S.result.unavailable.length ? `<details class="notice">${icon("alert")}<summary>${plural(S.result.unavailable.length, "source")} not checked on this run</summary><ul>${S.result.unavailable.map((u) => `<li><strong>${esc(u.source)}</strong> ${esc(u.reason)}</li>`).join("")}</ul></details>` : ""}
+${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play")}<div><strong>Next in the queue: ${esc(seqName(S.queue[0].seqId))}</strong><span>When you've decided Remove or Keep here (and applied it), check the next one. This check stays saved under Past checks.</span></div><button class="btn primary" data-act="queue-next">Check next</button></div>` : ""}
       <div class="buckets" role="tablist" aria-label="Buckets">${BUCKETS.map((b) => `<button role="tab" class="bucket b-${b} ${f.bucket === b ? "on" : ""}" data-act="bucket" data-b="${b}" aria-selected="${f.bucket === b}"><span class="b-count">${counts[b]}</span><span class="b-name">${BUCKET_INFO[b].title}</span><span class="b-help">${BUCKET_INFO[b].help}</span></button>`).join("")}</div>
       <div class="toolbar">
         <label class="search">${icon("search")}<input id="f-q" data-act="filter" data-k="q" value="${esc(f.q)}" placeholder="Search name, company, email or title" aria-label="Search"></label>
@@ -895,6 +928,7 @@
       ${S.showFilters ? `<div class="filters">
         <label class="field"><span>Status</span><select id="f-status" class="input" data-act="filter" data-k="status"><option value="">Any</option>${Object.entries(R.STATUS_LABEL).map(([k, l]) => `<option value="${k}" ${f.status === k ? "selected" : ""}>${l}</option>`).join("")}</select></label>
         <label class="field"><span>Reason</span><select id="f-rule" class="input" data-act="filter" data-k="rule"><option value="">Any</option>${rulesUsed.map((r) => `<option value="${r}" ${f.rule === String(r) ? "selected" : ""}>${r}. ${esc(R.RULE_LABEL[r])}</option>`).join("")}</select></label>
+        ${steps.length ? `<label class="field narrow"><span>Step in this sequence</span><select id="f-step" class="input" data-act="filter" data-k="step"><option value="">Any</option>${steps.map(([st, n]) => `<option value="${esc(st)}" ${f.step === st ? "selected" : ""}>${st === "" ? "Not started" : `Step ${esc(st)}`} (${n})</option>`).join("")}</select></label>` : ""}
         <label class="field"><span>Source</span><select id="f-source" class="input" data-act="filter" data-k="source"><option value="">Any</option>${sources.map((s) => `<option ${f.source === s ? "selected" : ""}>${esc(s)}</option>`).join("")}</select></label>
         <label class="field"><span>Last touch from</span><input class="input" type="date" id="f-from" data-act="filter" data-k="from" value="${esc(f.from)}"></label>
         <label class="field"><span>Last touch to</span><input class="input" type="date" id="f-to" data-act="filter" data-k="to" value="${esc(f.to)}"></label>
@@ -1161,6 +1195,14 @@
       case "load-seqs": await loadSequences(); return;
       case "pick-product": S.newRun.product = t.dataset.v; break;
       case "start-run": await startRun(); return;
+      case "queue-add": {
+        const pick = S.sequences && S.sequences[S.newRun.seqId];
+        if (pick && !S.queue.some((q) => q.seqId === pick.id)) S.queue.push({ seqId: pick.id, product: S.newRun.product || guessProduct(pick.name) });
+        if (!S.collector && !S.starting && S.queue.length && !S.newRun.seqId) { const n = S.queue.shift(); S.newRun = { seqId: n.seqId, product: n.product }; }
+        break;
+      }
+      case "queue-del": S.queue.splice(Number(t.dataset.i), 1); break;
+      case "queue-next": { const n = S.queue.shift(); if (!n) break; S.newRun = { seqId: n.seqId, product: n.product }; S.view = "check"; render(); await startRun(); return; }
       case "open-run": await openRun(t.dataset.id); return;
       case "resume-run": {
         await refreshRuns();
@@ -1184,7 +1226,7 @@
       case "keep-group": S.filters.keep = t.dataset.v; break;
       case "toggle-filters": S.showFilters = !S.showFilters; break;
       case "sort": { const k = t.dataset.k; S.filters.dir = S.filters.sort === k && S.filters.dir === "desc" ? "asc" : "desc"; S.filters.sort = k; break; }
-      case "clear-filters": Object.assign(S.filters, { q: "", status: "", rule: "", source: "", from: "", to: "", minDays: "", maxDays: "" }); break;
+      case "clear-filters": Object.assign(S.filters, { q: "", status: "", rule: "", source: "", step: "", from: "", to: "", minDays: "", maxDays: "" }); break;
       case "sel": if (S.selected.has(t.dataset.uid)) S.selected.delete(t.dataset.uid); else S.selected.add(t.dataset.uid); break;
       case "sel-page": { const shown = rows().slice(0, S.limit); const all = shown.every((p) => S.selected.has(p.uid)); shown.forEach((p) => (all ? S.selected.delete(p.uid) : S.selected.add(p.uid))); break; }
       case "select-filter": rows().forEach((p) => S.selected.add(p.uid)); break;

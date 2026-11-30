@@ -388,3 +388,17 @@ test("tasks: grouped by step then type, overdue counted, overdue-only filter", (
   assert.equal(g[0].earliest, "2026-11-12");
   assert.equal(R.groupTasksByStep(tasks, { overdueOnly: true }).reduce((n, x) => n + x.tasks.length, 0), 3);
 });
+
+// ---------- fast per-person call check ----------
+test("calls: longest call plus outcome counts become scoreable calls", () => {
+  const facets = [{ value: O.noAnswer, count: 6 }, { value: O.meetingBooked, count: 1 }, { value: O.notInterested, count: 2 }, { value: "other", count: 3 }];
+  const longest = { id: "L1", contact_id: "c1", phone_call_outcome_id: O.notInterested, duration: 0, note_text: "" };
+  const calls = R.callsFromSummary("c1", { longest, facets }, cfg);
+  // longest (not interested) + 1 meeting booked + 1 more not interested; No Answer and No Disposition counts add nothing
+  assert.equal(calls.length, 3);
+  assert.equal(calls.filter((c) => c.outcomeId === O.notInterested).length, 2);
+  assert.ok(calls.every((c) => c.contactId === "c1"));
+  const p = one(person({ calls }));
+  assert.equal(p.bucket, "REMOVE");
+  assert.equal(R.callsFromSummary("c1", { longest: null, facets: [{ value: O.noAnswer, count: 9 }] }, cfg).length, 0);
+});

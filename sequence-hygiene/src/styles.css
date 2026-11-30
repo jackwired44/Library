@@ -365,3 +365,10 @@ table { border-collapse: collapse; width: 100%; }
 .skip-names li { justify-content: space-between; flex-wrap: wrap; }
 .skip-names .sub { color: var(--muted); font-size: 12px; }
 .skip-act .field { margin-top: 4px; }
+
+/* Queue on Run a check */
+.queue { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 12px; }
+.queue-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.queue-list { margin: 8px 0 4px; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; }
+.queue-list li { display: flex; gap: 10px; align-items: center; }
+.queue-list li > span:first-child { flex: 1; }

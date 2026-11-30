@@ -678,6 +678,26 @@
     { label: "Note", get: "note" }, { label: "Source", get: "source" }, { label: "Link", get: "link" },
   ];
 
+  // One Apollo lookup per person returns their longest call plus a count of every outcome.
+  // Turn that into call records the rules can score: the longest call as-is, plus one record per
+  // other outcome that isn't a plain No Answer. "No Disposition" counts carry no outcome to score.
+  function callsFromSummary(contactId, summary, cfg) {
+    const out = [];
+    if (!summary) return out;
+    const lo = summary.longest || null;
+    if (lo) { const r = adaptApolloCall({ ...lo, contact_id: lo.contact_id || contactId }, [contactId]); if (r.ok) out.push(r.call); }
+    const loOutcome = lo && lo.phone_call_outcome_id;
+    for (const f of summary.facets || []) {
+      if (!/^[a-f0-9]{24}$/.test(f.value || "") || f.value === cfg.outcomes.noAnswer) continue;
+      const n = (Number(f.count) || 0) - (f.value === loOutcome ? 1 : 0);
+      for (let i = 0; i < n; i++) {
+        const r = adaptApolloCall({ id: `outcome-${contactId}-${f.value}-${i}`, contact_id: contactId, phone_call_outcome_id: f.value, duration: 0, note_text: "" }, [contactId]);
+        if (r.ok) out.push(r.call);
+      }
+    }
+    return out;
+  }
+
   // ---------- open sequence tasks (Skip steps screen) ----------
   const TASK_TYPE_LABEL = {
     phone_call: "Call", outreach_manual_email: "Manual email", action_item: "Action item",
@@ -718,7 +738,7 @@
     adaptApolloContact, adaptApolloCall, adaptApolloMessage, adaptOutlookMail, adaptCalendarEvent, adaptEchoMeeting,
     adaptSwitchboardCompany, adaptHubspotCompany, adaptHubspotDeal, adaptHubspotContact, splitCallNote,
     analyzeCallSummary, classifyCall, productFit, hasKeyword, evaluateRun, touchpoints, planActions, toCsv,
-    adaptApolloTask, groupTasksByStep, TASK_TYPE_LABEL,
+    adaptApolloTask, groupTasksByStep, callsFromSummary, TASK_TYPE_LABEL,
     CONTACT_COLS, TOUCH_COLS, STATUS_LABEL, STATUS_RANK, RULE_LABEL, RULES, isContactMade,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
