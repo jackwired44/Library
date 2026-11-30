@@ -362,7 +362,36 @@ export const MAX_TRANSCRIPT_CHARS = 40000;
 // what we agreed to for next steps, and to reach out if there are any
 // questions — use first name as a hi {{first name}}, following up after
 // our call."
-export const openerLine = (first: string) => `Hi ${first || "there"}, following up after our call.`;
+export const openerLine = (first: string, when = "") =>
+  `Hi ${first || "there"}, thanks for the call${when ? ` ${when}` : ""}.`;
+
+// Local calendar day key, never UTC.
+const dayKey = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const mondayOf = (d: Date) => {
+  const m = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 12);
+  m.setDate(m.getDate() - ((m.getDay() + 6) % 7));
+  return m;
+};
+
+// How long ago the call was, said the way a person would say it, measured
+// against today's local date: "today", "yesterday", "a few days ago",
+// "earlier this week", "last week", "a couple of weeks ago", "last month".
+export function callWhenPhrase(callAt: string, now: Date = new Date()): string {
+  const t = new Date(callAt);
+  if (!callAt || isNaN(t.getTime())) return "";
+  const a = new Date(t.getFullYear(), t.getMonth(), t.getDate(), 12);
+  const b = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12);
+  const days = Math.round((b.getTime() - a.getTime()) / 86400000);
+  if (days <= 0) return "today";
+  if (days === 1) return "yesterday";
+  const sameWeek = dayKey(mondayOf(a)) === dayKey(mondayOf(b));
+  if (days <= 3) return "a few days ago";
+  if (sameWeek) return "earlier this week";
+  const lastMon = mondayOf(b); lastMon.setDate(lastMon.getDate() - 7);
+  if (dayKey(mondayOf(a)) === dayKey(lastMon)) return "last week";
+  if (days <= 27) return "a couple of weeks ago";
+  return "last month";
+}
 export const CLOSER_LINE = "If any questions come up in the meantime, feel free to reach out.";
 
 export const BANNED_PHRASES = [
@@ -395,8 +424,8 @@ export interface DraftCheck {
   problems: string[];
 }
 
-export const MIN_WORDS = 50;
-export const MAX_WORDS = 140;
+export const MIN_WORDS = 70;
+export const MAX_WORDS = 170;
 
 export function checkDraft(subject: string, body: string, f: FollowUp): DraftCheck {
   const problems: string[] = [];
@@ -425,8 +454,9 @@ export function normalizeBody(body: string): string {
 /* The AI prompt                                                       */
 /* ------------------------------------------------------------------ */
 
-export function buildDraftPrompt(f: FollowUp, senderFirstName: string): string {
+export function buildDraftPrompt(f: FollowUp, senderFirstName: string, now: Date = new Date()): string {
   const greetingName = f.firstName;
+  const when = callWhenPhrase(f.callAt, now);
   const basis = draftBasis(f);
   const transcript = basis === "transcript";
   const source = transcript
@@ -441,14 +471,15 @@ export function buildDraftPrompt(f: FollowUp, senderFirstName: string): string {
     `You are ${senderFirstName || "the rep"}, a salesperson at Wired CIO, an IT company that does Microsoft Dynamics 365 / Business Central implementations, custom CRM/ERP builds and integrations, Microsoft 365 and Azure, managed IT, backup, and compliance support for small and midsize businesses.`,
     `You just got off a phone call. Write the follow-up email you would type yourself right after hanging up.`,
     ``,
-    `EXACT STRUCTURE (four short paragraphs, plain text):`,
-    `1. First paragraph is exactly this one line: "${openerLine(greetingName)}"`,
-    `2. A high-level recap of what you talked about, in one or two sentences, written to them ("you mentioned…", "sounds like…"). Use their own words from the call where you can.`,
-    `3. What you agreed to as next steps, in one or two sentences. Only steps that are actually in the call notes. If the notes give timing ("after the NetSuite demo"), use it. Never invent a date, meeting, price, or commitment that isn't in the notes.`,
-    `4. Last line is exactly: "${CLOSER_LINE}"`,
+    `EXACT STRUCTURE (five short paragraphs, plain text):`,
+    `1. First paragraph is exactly this one line: "${openerLine(greetingName, when)}"`,
+    `2. A high-level recap in two or three sentences, written to them ("you mentioned…", "sounds like…"): where they are today (current systems, team, setup), what they're trying to fix or improve, and what they asked about. Use their own words and specifics from the call (a system name, a number, a timeline) where you can.`,
+    `3. One or two sentences on how Wired CIO can help with exactly what they described. High level and tied to their situation, no feature list, no claims or numbers that aren't in the notes.`,
+    `4. Next steps, the most important paragraph: say plainly what each side agreed to do and when, in one or two sentences ("I'll send over…", "you're going to…", "we'll reconnect after…"). Only steps that are actually in the call notes. Use timing from the notes if given. Never invent a date, meeting, price, or commitment.`,
+    `5. Last line is exactly: "${CLOSER_LINE}"`,
     ``,
     `RULES:`,
-    `- 60 to 120 words total. Short sentences. Sounds like a real person, not marketing.`,
+    `- 90 to 150 words total. Short sentences. Sounds like a real person, not marketing.`,
     `- No signature, no sign-off name (Outlook adds it). No links. No bullets. No em dashes. No exclamation points.`,
     `- Do not reintroduce yourself or the company. Do not say "I hope this finds you well".`,
     `- Never use these words or phrases: ${BANNED_PHRASES.join(", ")}.`,
@@ -543,7 +574,17 @@ export function toSecondPerson(summary: string, f: FollowUp, senderFirstName: st
   return s;
 }
 
-export function templateDraft(f: FollowUp, senderFirstName: string): { subject: string; body: string } {
+// One high-level "how we help" line per product line, for the template path.
+const PRODUCT_HELP: [RegExp, string][] = [
+  [/business central|\bbc\b|dynamics|\bd365\b|\bcrm\b|\berp\b/i, "We implement Business Central and Dynamics 365 and build the integrations around it, so it fits how your team already works instead of the other way around."],
+  [/azure/i, "We plan and run the move to Azure with you, and keep it managed and tuned once it's live."],
+  [/google workspace|gmail/i, "We handle the move from Google to Microsoft 365 end to end, including mail, files and getting your team comfortable on the new setup."],
+  [/microsoft 365|\bm365\b|office 365|\bo365\b|licens/i, "We handle Microsoft 365 licensing, setup and day to day support, so you have one team to call for all of it."],
+  [/backup|disaster recovery/i, "We set up and monitor backup and recovery so you know exactly what's covered and how fast you'd be back up."],
+];
+const DEFAULT_HELP = "We work with small and midsize teams on their Microsoft systems and day to day IT, so you'd have one partner for the whole picture.";
+
+export function templateDraft(f: FollowUp, senderFirstName: string, now: Date = new Date()): { subject: string; body: string } {
   // A raw transcript can't be turned into prose by a rewrite rule. Without
   // Claude, fall back to Trellus's summary, which is already prose.
   const src = draftBasis(f) === "transcript" ? f.summary.trim() : draftSource(f);
@@ -554,12 +595,14 @@ export function templateDraft(f: FollowUp, senderFirstName: string): { subject: 
     .map((x) => x.trim())
     .filter(Boolean);
   const isNextStep = (x: string) => /follow[- ]?up|next step|reconnect|send|demo|call back|meeting|schedule|after/i.test(x);
-  const recap = sentences.filter((x) => !isNextStep(x)).slice(0, 2).join(" ");
+  const recap = sentences.filter((x) => !isNextStep(x)).slice(0, 3).join(" ");
   const steps = sentences.filter(isNextStep).slice(0, 2).join(" ");
+  const help = PRODUCT_HELP.find(([re]) => re.test(`${src} ${f.leadNote}`));
   const paras = [
-    openerLine(f.firstName),
+    openerLine(f.firstName, callWhenPhrase(f.callAt, now)),
     recap ? `Quick recap of what we covered: ${lowerFirst(recap)}` : "",
-    steps ? `For next steps, ${lowerFirst(steps)}` : "As discussed, I'll send over what you asked for and we can pick it up from there.",
+    help ? help[1] : DEFAULT_HELP,
+    steps ? `For next steps, ${lowerFirst(steps)}` : "For next steps, I'll send over what you asked for and we can pick it up from there.",
     CLOSER_LINE,
   ].filter(Boolean);
   return { subject, body: paras.join("\n\n") };

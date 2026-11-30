@@ -1,7 +1,7 @@
 import {
   parseTrellusNote, resolveRange, filterCalls, latestCallPerContact, toFollowUp, mergeFollowUp,
   findBannedPhrases, checkDraft, templateDraft, buildDraftPrompt, parseDraftJson, findOutcomeByName,
-  hasDraftSource, openerLine, CLOSER_LINE, groupOutcomes, NO_OUTCOME, looksLikeTranscript, draftBasis, type ApolloCall, type CallOutcomeFacet,
+  hasDraftSource, openerLine, callWhenPhrase, CLOSER_LINE, groupOutcomes, NO_OUTCOME, looksLikeTranscript, draftBasis, type ApolloCall, type CallOutcomeFacet,
 } from "../../src/lib/followups";
 
 let bad = 0;
@@ -88,15 +88,33 @@ chk("catches em dash and !", findBannedPhrases("Great — thanks!").includes("em
 chk("whole words only (no hit inside 'gapsmith')", findBannedPhrases("the gapsmith family").length === 0);
 chk("clean text passes", findBannedPhrases("Thanks for the time today. Sounds like reporting is the sticking point.").length === 0);
 
+console.log("\nCall timing phrase");
+{
+  const now = new Date(2026, 10, 30, 10); // Mon Nov 30 2026
+  const at = (y: number, m: number, d: number, h = 14) => new Date(y, m, d, h).toISOString();
+  const cases: [string, string][] = [
+    [at(2026, 10, 30, 8), "today"], [at(2026, 10, 29), "yesterday"], [at(2026, 10, 27), "a few days ago"],
+    [at(2026, 10, 24), "last week"], [at(2026, 10, 15), "a couple of weeks ago"], [at(2026, 9, 20), "last month"],
+  ];
+  for (const [c, want] of cases) chk(`${c.slice(0, 10)} -> ${want}`, callWhenPhrase(c, now) === want, callWhenPhrase(c, now));
+  const wed = new Date(2026, 11, 3, 10);
+  chk("Mon call seen Thu reads 'a few days ago'", callWhenPhrase(at(2026, 10, 30), wed) === "a few days ago");
+  chk("Mon call seen Fri reads 'earlier this week'", callWhenPhrase(at(2026, 10, 30), new Date(2026, 11, 4, 10)) === "earlier this week");
+  chk("bad date gives no phrase", callWhenPhrase("", now) === "" && openerLine("Dana", "") === "Hi Dana, thanks for the call.");
+}
+
 console.log("\nTemplate draft (Jack's structure)");
-const t = templateDraft(f, "Jack");
+const NOW = new Date(f.callAt); NOW.setDate(NOW.getDate() + 1);
+const t = templateDraft(f, "Jack", NOW);
 const paras = t.body.split("\n\n");
-chk("opens with 'Hi Dana, following up after our call.'", paras[0] === openerLine("Dana"), paras[0]);
+chk("opens with 'Hi Dana, thanks for the call yesterday.'", paras[0] === "Hi Dana, thanks for the call yesterday.", paras[0]);
 chk("closes with the reach-out line", paras[paras.length - 1] === CLOSER_LINE, paras[paras.length - 1]);
-chk("four paragraphs", paras.length === 4, String(paras.length));
+chk("five paragraphs", paras.length === 5, String(paras.length));
+chk("how-we-help line for Business Central", /Business Central and Dynamics 365/.test(paras[2]), paras[2]);
+chk("no banned words in template", findBannedPhrases(t.subject + " " + t.body).length === 0, findBannedPhrases(t.body).join());
 chk("recap is in second person", /you're currently evaluating/i.test(t.body), t.body);
 chk("no leftover third person", !/\b(She|Dana is|Jack reached)\b/.test(t.body), t.body);
-chk("next steps mention the demo", /demo/i.test(paras[2]), paras[2]);
+chk("next steps mention the demo", /demo/i.test(paras[3]), paras[3]);
 chk("doesn't say 'you asked for a follow-up email' inside the follow-up", !/follow-up email/i.test(t.body), t.body);
 chk("subject is lowercase and specific", t.subject === "business central next steps", t.subject);
 const tc = checkDraft(t.subject, t.body, f);
@@ -104,8 +122,8 @@ chk("template passes the checker", tc.problems.length === 0 && !tc.hasUrl, tc.pr
 console.log("\n--- template output ---\nSubject: " + t.subject + "\n\n" + t.body + "\n-----------------------");
 
 console.log("\nAI prompt + parsing");
-const prompt = buildDraftPrompt(f, "Jack");
-chk("prompt carries the exact opener", prompt.includes("Hi Dana, following up after our call."));
+const prompt = buildDraftPrompt(f, "Jack", NOW);
+chk("prompt carries the exact opener", prompt.includes("Hi Dana, thanks for the call yesterday."));
 chk("prompt carries the exact closer", prompt.includes(CLOSER_LINE));
 chk("prompt carries the call notes", prompt.includes("Dynamics SL 2018"));
 chk("prompt asks for JSON", /ONLY a JSON object/.test(prompt));
@@ -131,11 +149,11 @@ const withT = { ...f, pastedNotes: TRANSCRIPT };
 chk("basis is transcript when one is pasted", draftBasis(withT) === "transcript");
 chk("basis is notes for short notes", draftBasis({ ...f, pastedNotes: "Wants BC pricing" }) === "notes");
 chk("basis is summary with nothing pasted", draftBasis(f) === "summary");
-const tp = buildDraftPrompt(withT, "Jack");
+const tp = buildDraftPrompt(withT, "Jack", NOW);
 chk("prompt hands Claude the transcript as a transcript", tp.includes("CALL TRANSCRIPT") && tp.includes("three warehouses"));
 chk("prompt keeps the Trellus summary as orientation only", /TRELLUS SUMMARY \(orientation only/.test(tp) && tp.includes("Dynamics SL 2018"));
 chk("prompt says only agreed next steps count", /only counts as a next step if the prospect agreed/.test(tp));
-chk("prompt still fixes Jack's opener and closer", tp.includes(openerLine("Dana")) && tp.includes(CLOSER_LINE));
+chk("prompt still fixes Jack's opener and closer", tp.includes(openerLine("Dana", "yesterday")) && /how Wired CIO can help/.test(tp) && tp.includes(CLOSER_LINE));
 const tt = templateDraft(withT, "Jack");
 chk("template never dumps raw transcript lines into the email", !/\d{1,2}:\d{2}/.test(tt.body) && !/Jack:/.test(tt.body), tt.body);
 chk("template falls back to the summary for a transcript", /evaluating NetSuite/.test(tt.body), tt.body);
