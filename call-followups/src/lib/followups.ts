@@ -358,12 +358,15 @@ export const MAX_TRANSCRIPT_CHARS = 40000;
 /* Drafting rules                                                      */
 /* ------------------------------------------------------------------ */
 
-// Jack's structure, verbatim intent: "high level what we talked about,
-// what we agreed to for next steps, and to reach out if there are any
-// questions — use first name as a hi {{first name}}, following up after
-// our call."
-export const openerLine = (first: string, when = "") =>
-  `Hi ${first || "there"}, thanks for the call${when ? ` ${when}` : ""}.`;
+// Jack's structure, tuned to the example he called "decent" (the HR
+// email): greeting on its own line, then a body paragraph that opens with
+// the thanks and runs straight into what they said, a paragraph tying our
+// help to that specific problem, and a next step that checks in on any date
+// they gave (asking where it landed if that date has passed). Signed with
+// the rep's first name.
+export const greetingLine = (first: string) => `Hi ${first || "there"},`;
+export const thanksSentence = (when = "") => `Thanks for taking the time to talk${when ? ` ${when}` : ""}.`;
+export const CALL_OFFER_LINE = "If it would help, I'm happy to set up a call to walk through it.";
 
 // Local calendar day key, never UTC.
 const dayKey = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -375,7 +378,8 @@ const mondayOf = (d: Date) => {
 
 // How long ago the call was, said the way a person would say it, measured
 // against today's local date: "today", "yesterday", "a few days ago",
-// "earlier this week", "last week", "a couple of weeks ago", "last month".
+// "earlier this week", "last week", "earlier this month", "a couple of
+// weeks ago", "last month", "a while back".
 export function callWhenPhrase(callAt: string, now: Date = new Date()): string {
   const t = new Date(callAt);
   if (!callAt || isNaN(t.getTime())) return "";
@@ -389,10 +393,14 @@ export function callWhenPhrase(callAt: string, now: Date = new Date()): string {
   if (sameWeek) return "earlier this week";
   const lastMon = mondayOf(b); lastMon.setDate(lastMon.getDate() - 7);
   if (dayKey(mondayOf(a)) === dayKey(lastMon)) return "last week";
+  if (a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth()) return "earlier this month";
   if (days <= 27) return "a couple of weeks ago";
-  return "last month";
+  const prevMonth = new Date(b.getFullYear(), b.getMonth() - 1, 1);
+  if (a.getFullYear() === prevMonth.getFullYear() && a.getMonth() === prevMonth.getMonth()) return "last month";
+  return "a while back";
 }
-export const CLOSER_LINE = "If any questions come up in the meantime, feel free to reach out.";
+
+const longDate = (d: Date) => d.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" });
 
 export const BANNED_PHRASES = [
   "streamline", "streamlining", "synergy", "value proposition", "touch base", "circle back",
@@ -424,8 +432,8 @@ export interface DraftCheck {
   problems: string[];
 }
 
-export const MIN_WORDS = 70;
-export const MAX_WORDS = 170;
+export const MIN_WORDS = 60;
+export const MAX_WORDS = 150;
 
 export function checkDraft(subject: string, body: string, f: FollowUp): DraftCheck {
   const problems: string[] = [];
@@ -471,16 +479,19 @@ export function buildDraftPrompt(f: FollowUp, senderFirstName: string, now: Date
     `You are ${senderFirstName || "the rep"}, a salesperson at Wired CIO, an IT company that does Microsoft Dynamics 365 / Business Central implementations, custom CRM/ERP builds and integrations, Microsoft 365 and Azure, managed IT, backup, and compliance support for small and midsize businesses.`,
     `You just got off a phone call. Write the follow-up email you would type yourself right after hanging up.`,
     ``,
-    `EXACT STRUCTURE (five short paragraphs, plain text):`,
-    `1. First paragraph is exactly this one line: "${openerLine(greetingName, when)}"`,
-    `2. A high-level recap in two or three sentences, written to them ("you mentioned…", "sounds like…"): where they are today (current systems, team, setup), what they're trying to fix or improve, and what they asked about. Use their own words and specifics from the call (a system name, a number, a timeline) where you can.`,
-    `3. One or two sentences on how Wired CIO can help with exactly what they described. High level and tied to their situation, no feature list, no claims or numbers that aren't in the notes.`,
-    `4. Next steps, the most important paragraph: say plainly what each side agreed to do and when, in one or two sentences ("I'll send over…", "you're going to…", "we'll reconnect after…"). Only steps that are actually in the call notes. Use timing from the notes if given. Never invent a date, meeting, price, or commitment.`,
-    `5. Last line is exactly: "${CLOSER_LINE}"`,
+    `TODAY IS ${longDate(now)}. The call was ${f.callAt && !isNaN(new Date(f.callAt).getTime()) ? longDate(new Date(f.callAt)) : "recently"} ("${when || "recently"}").`,
+    ``,
+    `STRUCTURE (plain text):`,
+    `1. Greeting on its own line, exactly: "${greetingLine(greetingName)}"`,
+    `2. A paragraph that starts exactly "${thanksSentence(when)}" and then, in two or three sentences, says back what you heard: their main frustration or goal in their own words ("It sounded like the biggest frustration with…"), and the concrete detail behind it. Pick the one thing that mattered most to them; don't list everything.`,
+    `3. One or two sentences on why what we do fits that specific problem ("That's where Dynamics tends to do well, since…"). If the notes say how they want to work (in-house team, budget, timeline, support only), reflect that and say we can be as involved as they want. No feature list, no claims or numbers that aren't in the notes.`,
+    `4. The next step. If the notes mention a date, deadline or event (a decision date, a demo, a board meeting), compare it to today: if it has passed, ask plainly how it went ("Where did the comparison land?"); if it is still ahead, reference it. If they agreed to something specific, restate it. End with one low-key, specific offer tied to their situation ("If Dynamics is still in the mix, I'm happy to set up a call to walk through how it would handle your HR workflows."). Never invent a date, meeting, price or commitment.`,
+    `5. Sign off with just your first name on its own line: "${senderFirstName || "Jack"}"`,
     ``,
     `RULES:`,
-    `- 90 to 150 words total. Short sentences. Sounds like a real person, not marketing.`,
-    `- No signature, no sign-off name (Outlook adds it). No links. No bullets. No em dashes. No exclamation points.`,
+    `- 80 to 130 words in the body. Short, plain sentences. Sounds like a real person typing, not marketing.`,
+    `- Do not name Wired CIO or reintroduce yourself. Say "we".`,
+    `- No title or company under your name. No links. No bullets. No em dashes. No exclamation points.`,
     `- Do not reintroduce yourself or the company. Do not say "I hope this finds you well".`,
     `- Never use these words or phrases: ${BANNED_PHRASES.join(", ")}.`,
     `- No fear or urgency language. No made-up pain points, numbers, or claims about competitors.`,
@@ -491,7 +502,15 @@ export function buildDraftPrompt(f: FollowUp, senderFirstName: string, now: Date
           `- Ignore greetings, small talk, voicemail, hold music and transcription glitches. Something the rep proposed only counts as a next step if the prospect agreed to it on the call.`,
         ]
       : []),
-    `- Subject: 2 to 5 words, all lowercase, specific to this call (e.g. "business central next steps"), never salesy.`,
+    `- Subject: 2 to 5 words, all lowercase, the product and what it's about plus "follow-up" (e.g. "dynamics hr follow-up", "business central follow-up"), never salesy.`,
+    ``,
+    `STYLE REFERENCE (an email the rep liked; match its tone, shape and length, never its facts):`,
+    `Subject: dynamics hr follow-up`,
+    `Hi Sam,`,
+    `Thanks for taking the time to talk earlier this month. It sounded like the biggest frustration with your current HR system is how locked down it is. Your team can't add or update information without waiting on the vendor.`,
+    `That's where Dynamics tends to do well, since your team can make those changes directly. And with your in-house team able to handle implementation, we can be as involved as you'd like, from a full build to support only where it helps.`,
+    `I know you were aiming to make a selection by November 12. Where did the comparison land? If Dynamics is still in the mix, I'm happy to set up a call to walk through how it would handle your HR workflows.`,
+    `Jack`,
     ``,
     ...source,
     f.leadNote ? `BACKGROUND ON THE LEAD (secondary, use only if it fits):\n${f.leadNote}\n` : "",
@@ -576,20 +595,20 @@ export function toSecondPerson(summary: string, f: FollowUp, senderFirstName: st
 
 // One high-level "how we help" line per product line, for the template path.
 const PRODUCT_HELP: [RegExp, string][] = [
-  [/business central|\bbc\b|dynamics|\bd365\b|\bcrm\b|\berp\b/i, "We implement Business Central and Dynamics 365 and build the integrations around it, so it fits how your team already works instead of the other way around."],
-  [/azure/i, "We plan and run the move to Azure with you, and keep it managed and tuned once it's live."],
-  [/google workspace|gmail/i, "We handle the move from Google to Microsoft 365 end to end, including mail, files and getting your team comfortable on the new setup."],
-  [/microsoft 365|\bm365\b|office 365|\bo365\b|licens/i, "We handle Microsoft 365 licensing, setup and day to day support, so you have one team to call for all of it."],
-  [/backup|disaster recovery/i, "We set up and monitor backup and recovery so you know exactly what's covered and how fast you'd be back up."],
+  [/business central|\bbc\b|dynamics|\bd365\b|\bcrm\b|\berp\b/i, "That's where Dynamics tends to do well, since it can be set up around how your team already works. We can be as involved as you'd like, from a full build to support only where it helps."],
+  [/azure/i, "That's the kind of move we plan and run with teams regularly, and we can stay on to manage it after it's live or hand it back to your team."],
+  [/google workspace|gmail/i, "That's a move we handle often, from mail and files to getting your team comfortable on Microsoft 365 afterward."],
+  [/microsoft 365|\bm365\b|office 365|\bo365\b|licens/i, "That's something we take off people's plates often, from licensing to setup and day to day support, so there's one team to call for all of it."],
+  [/backup|disaster recovery/i, "That's where we can help, setting up and watching backup and recovery so you know exactly what's covered."],
 ];
-const DEFAULT_HELP = "We work with small and midsize teams on their Microsoft systems and day to day IT, so you'd have one partner for the whole picture.";
+const DEFAULT_HELP = "That's the kind of thing we help with day to day. We work with small and midsize teams on their Microsoft systems and day to day IT, so you'd have one partner for the whole picture.";
 
 export function templateDraft(f: FollowUp, senderFirstName: string, now: Date = new Date()): { subject: string; body: string } {
   // A raw transcript can't be turned into prose by a rewrite rule. Without
   // Claude, fall back to Trellus's summary, which is already prose.
   const src = draftBasis(f) === "transcript" ? f.summary.trim() : draftSource(f);
   const product = PRODUCT_SUBJECTS.find(([re]) => re.test(`${src} ${f.leadNote}`));
-  const subject = `${product ? product[1] : "our call"} next steps`;
+  const subject = `${product ? product[1] : "quick"} follow-up`;
   const sentences = toSecondPerson(src, f, senderFirstName)
     .split(/(?<=[.?!])\s+/)
     .map((x) => x.trim())
@@ -599,11 +618,11 @@ export function templateDraft(f: FollowUp, senderFirstName: string, now: Date = 
   const steps = sentences.filter(isNextStep).slice(0, 2).join(" ");
   const help = PRODUCT_HELP.find(([re]) => re.test(`${src} ${f.leadNote}`));
   const paras = [
-    openerLine(f.firstName, callWhenPhrase(f.callAt, now)),
-    recap ? `Quick recap of what we covered: ${lowerFirst(recap)}` : "",
+    greetingLine(f.firstName),
+    [thanksSentence(callWhenPhrase(f.callAt, now)), recap ? `It sounded like ${lowerFirst(recap)}` : ""].filter(Boolean).join(" "),
     help ? help[1] : DEFAULT_HELP,
-    steps ? `For next steps, ${lowerFirst(steps)}` : "For next steps, I'll send over what you asked for and we can pick it up from there.",
-    CLOSER_LINE,
+    `${steps ? `For next steps, ${lowerFirst(steps)} ` : ""}${CALL_OFFER_LINE}`,
+    senderFirstName || "",
   ].filter(Boolean);
   return { subject, body: paras.join("\n\n") };
 }

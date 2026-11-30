@@ -58,7 +58,7 @@ const MOCK = () => {
   const sample = async () => ({ text: '', truncated: false });
   sample.json = async (prompt) => {
     window.__prompt = prompt;
-    return { subject: 'Business Central Next Steps', body: 'Hi Dana, thanks for the call yesterday.\n\nSounds like SL is what makes inventory reporting harder than it needs to be, and you are comparing NetSuite and Business Central.\n\nFor next steps, we agreed to reconnect once your NetSuite demo wraps so we can compare notes.\n\nIf any questions come up in the meantime, feel free to reach out.' };
+    return { subject: 'Business Central Next Steps', body: 'Hi Dana,\n\nThanks for taking the time to talk yesterday. It sounded like SL is what makes inventory reporting harder than it needs to be, and you are comparing NetSuite and Business Central.\n\nFor next steps, we agreed to reconnect once your NetSuite demo wraps so we can compare notes.\n\nJack' };
   };
   window.claude = { use: async (name) => (name === 'mcp' ? mcp : name === 'sample' ? sample : null) };
 };
@@ -133,8 +133,8 @@ const MOCK = () => {
   await page.locator('tr', { hasText: 'Dana Reed' }).locator('button:has-text("Draft")').click(); await sleep(1200);
   const body = await page.locator('textarea[aria-label="Body"]').inputValue();
   const subj = await page.locator('input[aria-label="Subject"]').inputValue();
-  ok('draft opens with Jack\'s greeting', body.startsWith('Hi Dana, thanks for the call yesterday.'), body.slice(0, 80));
-  ok('draft ends with the reach-out line', /feel free to reach out\.$/.test(body));
+  ok('draft opens with Jack\'s greeting', body.startsWith('Hi Dana,\n\nThanks for taking the time to talk'), body.slice(0, 80));
+  ok('draft is signed with the rep first name', /\n\nJack$/.test(body), body.slice(-40));
   ok('subject lowercased', subj === 'business central next steps', subj);
   const prompt = await page.evaluate(() => window.__prompt || '');
   ok('prompt sent the call summary, not the AI research blobs', /Dynamics SL/.test(prompt) && !/SECTION 1/.test(prompt));
@@ -170,7 +170,7 @@ const MOCK = () => {
   await page.locator('.fu-source textarea').fill('Priya wants pricing for Business Central for 25 users. She asked us to send a quote next week.');
   await page.click('.fu-drawer button:has-text("Template")'); await sleep(500);
   const tb = await page.locator('textarea[aria-label="Body"]').inputValue();
-  ok('template drafts from pasted notes', /^Hi Priya, thanks for the call( [a-z ]+)?\./.test(tb) && /quote/.test(tb), tb);
+  ok('template drafts from pasted notes', /^Hi Priya,\n\nThanks for taking the time to talk/.test(tb) && /quote/.test(tb), tb);
   ok('labeled Template draft', /Template draft/.test(await page.locator('.fu-drawer').innerText()));
   await page.click('.fu-drawer button:has-text("Mark sent")'); await sleep(500);
   t = await page.locator('main').innerText();
