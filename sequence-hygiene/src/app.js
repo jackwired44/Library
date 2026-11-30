@@ -38,7 +38,7 @@
     view: "check", demo: false, mcp: null, perms: null, store: null, persistent: false, uid: null,
     servers: {}, permStates: {}, cfg: clone(D), sequences: null, seqLoading: false,
     runs: [], data: null, result: null, decisions: {}, actionLog: [],
-    filters: { bucket: "REMOVE", keep: "", q: "", status: "", rule: "", source: "", step: "", from: "", to: "", minDays: "", maxDays: "", sort: "lastTouch", dir: "desc" },
+    filters: { bucket: "REMOVE", keep: "", q: "", status: "", rule: "", source: "", step: "", other: "", from: "", to: "", minDays: "", maxDays: "", sort: "lastTouch", dir: "desc" },
     showFilters: false, selected: new Set(), detail: null, progress: null, collector: null, toast: "", confirm: null, limit: 300,
     newRun: { seqId: "", product: "" }, queue: [], applying: false, saved: "", pendingDelete: null, ruleOpen: new Set(), readd: new Set(),
     bulk: { action: "remove", moveTo: "", note: "", finishElsewhere: false },
@@ -556,6 +556,10 @@
     if (f.rule) list = list.filter((p) => p.findings.some((x) => String(x.rule) === f.rule));
     if (f.source) list = list.filter((p) => p.findings.some((x) => x.source === f.source));
     if (f.step !== "") list = list.filter((p) => String(p.targetStep ?? "") === f.step);
+    if (f.other === "active") list = list.filter((p) => (p.totals.activeElsewhere || []).length);
+    if (f.other === "past") list = list.filter((p) => (p.totals.pastSequences || []).length);
+    if (f.other === "any") list = list.filter((p) => (p.totals.activeElsewhere || []).length || (p.totals.pastSequences || []).length);
+    if (f.other === "none") list = list.filter((p) => !(p.totals.activeElsewhere || []).length && !(p.totals.pastSequences || []).length);
     if (fromT) list = list.filter((p) => R.toMs(p.totals.lastTouch) >= fromT);
     if (toT) list = list.filter((p) => R.toMs(p.totals.lastTouch) && R.toMs(p.totals.lastTouch) <= toT);
     if (f.minDays !== "") list = list.filter((p) => p.totals.daysSince != null && p.totals.daysSince >= Number(f.minDays));
@@ -564,7 +568,7 @@
       step: (p) => (p.totals.furthest ? p.totals.furthest.step : -1), touches: (p) => p.totals.touchpoints, lastTouch: (p) => R.toMs(p.totals.lastTouch) || 0 }[f.sort] || (() => 0);
     return list.slice().sort((a, b) => { const x = key(a), y = key(b); return (x < y ? -1 : x > y ? 1 : 0) * (f.dir === "asc" ? 1 : -1); });
   }
-  const activeFilterCount = () => ["status", "rule", "source", "step", "from", "to", "minDays", "maxDays"].filter((k) => S.filters[k] !== "").length;
+  const activeFilterCount = () => ["status", "rule", "source", "step", "other", "from", "to", "minDays", "maxDays"].filter((k) => S.filters[k] !== "").length;
 
   // ---------- CSV ----------
   async function download(filename, text) {
@@ -904,6 +908,15 @@
       ${!S.persistent && !S.demo ? `<p class="warn small">Checks aren't being saved in this view. They'll be lost when the page closes.</p>` : ""}</section>`;
   }
 
+  // Badges for other sequences: active now is a warning, past ones are listed on hover.
+  function otherSeqTags(p) {
+    const act = (p.totals && p.totals.activeElsewhere) || [], past = (p.totals && p.totals.pastSequences) || [];
+    let out = "";
+    for (const e of act) out += ` <span class="tag warn" title="${esc(`${e.status === "active" ? "Active" : "Paused"} in ${e.name}${e.step ? `, step ${e.step}` : ""}`)}">${e.status === "active" ? "Active" : "Paused"} in ${esc(e.name)}</span>`;
+    if (past.length) out += ` <span class="tag" title="${esc(past.map((e) => `${e.name}: ${e.reason || e.status}${e.finishedAt ? ` (${fmtDate(e.finishedAt)})` : ""}`).join("\n"))}">Been in ${past.length === 1 ? esc(past[0].name) : `${past.length} other sequences`}</span>`;
+    return out;
+  }
+
   // ----- Review -----
   function viewReview() {
     if (!S.result) return `<div class="empty-state">${icon("review")}<p>Run a check first.</p></div>`;
@@ -915,6 +928,8 @@
     const rulesUsed = [...new Set(all.flatMap((p) => p.findings.map((x) => x.rule)))].sort((a, b) => a - b);
     const nf = activeFilterCount();
     const inBucket = all.filter((p) => p.bucket === f.bucket);
+    const otherCounts = { active: 0, past: 0, any: 0, none: 0 };
+    for (const p of inBucket) { const a2 = (p.totals.activeElsewhere || []).length, b2 = (p.totals.pastSequences || []).length; if (a2) otherCounts.active++; if (b2) otherCounts.past++; if (a2 || b2) otherCounts.any++; else otherCounts.none++; }
     const steps = [...inBucket.reduce((m, p) => m.set(String(p.targetStep ?? ""), (m.get(String(p.targetStep ?? "")) || 0) + 1), new Map()).entries()].sort((a, b) => (a[0] === "" ? -1 : Number(a[0])) - (b[0] === "" ? -1 : Number(b[0])));
     const failedN = S.data.people.filter(personFailed).length;
     return `${failedN && !S.demo ? `<div class="alert">${icon("alert")}<div><strong>${plural(failedN, "person")} couldn't be checked in Apollo</strong><span>Apollo's hourly limit was reached during this check, so their calls, emails and other sequences weren't read. They're in Review until they're rechecked.</span><div class="row-gap mt"><button class="btn primary" data-act="recheck-failed" ${S.collector ? "disabled" : ""}>Recheck ${plural(failedN, "person")}</button></div></div></div>` : ""}${S.result.unavailable.length ? `<details class="notice">${icon("alert")}<summary>${plural(S.result.unavailable.length, "source")} not checked on this run</summary><ul>${S.result.unavailable.map((u) => `<li><strong>${esc(u.source)}</strong> ${esc(u.reason)}</li>`).join("")}</ul></details>` : ""}
@@ -929,6 +944,7 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
         <label class="field"><span>Status</span><select id="f-status" class="input" data-act="filter" data-k="status"><option value="">Any</option>${Object.entries(R.STATUS_LABEL).map(([k, l]) => `<option value="${k}" ${f.status === k ? "selected" : ""}>${l}</option>`).join("")}</select></label>
         <label class="field"><span>Reason</span><select id="f-rule" class="input" data-act="filter" data-k="rule"><option value="">Any</option>${rulesUsed.map((r) => `<option value="${r}" ${f.rule === String(r) ? "selected" : ""}>${r}. ${esc(R.RULE_LABEL[r])}</option>`).join("")}</select></label>
         ${steps.length ? `<label class="field narrow"><span>Step in this sequence</span><select id="f-step" class="input" data-act="filter" data-k="step"><option value="">Any</option>${steps.map(([st, n]) => `<option value="${esc(st)}" ${f.step === st ? "selected" : ""}>${st === "" ? "Not started" : `Step ${esc(st)}`} (${n})</option>`).join("")}</select></label>` : ""}
+        <label class="field"><span>Other sequences</span><select id="f-other" class="input" data-act="filter" data-k="other">${[["", "Any"], ["active", `Active in another now (${otherCounts.active})`], ["past", `Been in another before (${otherCounts.past})`], ["any", `Either (${otherCounts.any})`], ["none", `Never in another (${otherCounts.none})`]].map(([v, l]) => `<option value="${v}" ${f.other === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>
         <label class="field"><span>Source</span><select id="f-source" class="input" data-act="filter" data-k="source"><option value="">Any</option>${sources.map((s) => `<option ${f.source === s ? "selected" : ""}>${esc(s)}</option>`).join("")}</select></label>
         <label class="field"><span>Last touch from</span><input class="input" type="date" id="f-from" data-act="filter" data-k="from" value="${esc(f.from)}"></label>
         <label class="field"><span>Last touch to</span><input class="input" type="date" id="f-to" data-act="filter" data-k="to" value="${esc(f.to)}"></label>
@@ -956,7 +972,7 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
     const other = d.action && d.action !== "remove" && d.action !== "keep";
     return `<tr class="${S.selected.has(p.uid) ? "sel" : ""}">
       <td class="cb"><input type="checkbox" data-act="sel" data-uid="${esc(p.uid)}" aria-label="Select ${esc(p.name)}" ${S.selected.has(p.uid) ? "checked" : ""}></td>
-      <td><div class="who"><span class="avatar">${esc(initials(p.name || p.email))}</span><div><button class="person" data-act="open" data-uid="${esc(p.uid)}">${esc(p.name || p.email)}</button><div class="sub">${esc(p.title)}${p.title && p.company ? " · " : ""}${esc(p.company)}</div>${p.companyPick ? `<span class="tag ok">Best at company</span>` : ""}</div></div></td>
+      <td><div class="who"><span class="avatar">${esc(initials(p.name || p.email))}</span><div><button class="person" data-act="open" data-uid="${esc(p.uid)}">${esc(p.name || p.email)}</button><div class="sub">${esc(p.title)}${p.title && p.company ? " · " : ""}${esc(p.company)}</div>${p.companyPick ? `<span class="tag ok">Best at company</span>` : ""}${otherSeqTags(p)}</div></div></td>
       <td><span class="status s-${p.status}">${esc(R.STATUS_LABEL[p.status])}</span></td>
       <td class="why">${f0 ? `<span class="rule-chip" title="${esc(R.RULE_LABEL[f0.rule])}">${f0.rule}</span>` : ""}${esc(why)}${more > 0 ? ` <button class="link small" data-act="open" data-uid="${esc(p.uid)}">+${more} more</button>` : ""}</td>
       <td class="num">${p.totals.touchpoints}<div class="sub">${p.totals.sequences ? plural(p.totals.sequences, "seq") : ""}${p.totals.furthestLabel ? ` · ${esc(p.totals.furthestLabel)}` : ""}</div></td>
@@ -1226,7 +1242,7 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
       case "keep-group": S.filters.keep = t.dataset.v; break;
       case "toggle-filters": S.showFilters = !S.showFilters; break;
       case "sort": { const k = t.dataset.k; S.filters.dir = S.filters.sort === k && S.filters.dir === "desc" ? "asc" : "desc"; S.filters.sort = k; break; }
-      case "clear-filters": Object.assign(S.filters, { q: "", status: "", rule: "", source: "", step: "", from: "", to: "", minDays: "", maxDays: "" }); break;
+      case "clear-filters": Object.assign(S.filters, { q: "", status: "", rule: "", source: "", step: "", other: "", from: "", to: "", minDays: "", maxDays: "" }); break;
       case "sel": if (S.selected.has(t.dataset.uid)) S.selected.delete(t.dataset.uid); else S.selected.add(t.dataset.uid); break;
       case "sel-page": { const shown = rows().slice(0, S.limit); const all = shown.every((p) => S.selected.has(p.uid)); shown.forEach((p) => (all ? S.selected.delete(p.uid) : S.selected.add(p.uid))); break; }
       case "select-filter": rows().forEach((p) => S.selected.add(p.uid)); break;

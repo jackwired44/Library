@@ -526,7 +526,12 @@
       const total = seq && seq.numSteps ? seq.numSteps : null;
       if (!furthest || e.step > furthest.step) furthest = { step: e.step, total, sequenceName: e.sequenceName };
     }
+    // Every other sequence the person is in now (active or paused) or has been in before.
+    const nameOf = (e) => e.sequenceName || (ctx.sequences[e.sequenceId] || {}).name || e.sequenceId;
+    const activeElsewhere = others.filter((e) => ["active", "paused"].includes(e.status)).map((e) => ({ sequenceId: e.sequenceId, name: nameOf(e), status: e.status, step: e.step ?? null }));
+    const pastSequences = others.filter((e) => !["active", "paused"].includes(e.status)).map((e) => ({ sequenceId: e.sequenceId, name: nameOf(e), status: e.status, reason: e.reason || "", finishedAt: e.finishedAt || null }));
     return {
+      activeElsewhere, pastSequences,
       sequences: new Set(others.map((e) => e.sequenceId)).size,
       calls: calls.length, callsConnected: calls.filter((c) => c.cls.connected).length,
       emailsSent: sent, emailsOpened: emails.filter((e) => e.opened).length, emailsReplied: emails.filter((e) => e.replied).length,

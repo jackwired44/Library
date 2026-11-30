@@ -402,3 +402,15 @@ test("calls: longest call plus outcome counts become scoreable calls", () => {
   assert.equal(p.bucket, "REMOVE");
   assert.equal(R.callsFromSummary("c1", { longest: null, facets: [{ value: O.noAnswer, count: 9 }] }, cfg).length, 0);
 });
+
+// ---------- other sequences, now and before ----------
+test("totals: active elsewhere and past sequences are listed separately", () => {
+  const p = one(person({ enrollments: [
+    { sequenceId: "seqTarget", status: "paused" },
+    { sequenceId: "seqOld", sequenceName: "Old Sequence", status: "finished", reason: "Completed last step", finishedAt: "2026-06-01T00:00:00Z" },
+    { sequenceId: "seqMisc", sequenceName: "Misc Sequence", status: "active", step: 2 },
+  ] }));
+  assert.deepEqual(p.totals.activeElsewhere.map((e) => [e.name, e.status, e.step]), [["Misc Sequence", "active", 2]]);
+  assert.deepEqual(p.totals.pastSequences.map((e) => [e.name, e.reason]), [["Old Sequence", "Completed last step"]]);
+  assert.equal(p.bucket, "CONFLICTS");
+});
