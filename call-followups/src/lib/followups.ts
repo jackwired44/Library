@@ -319,8 +319,16 @@ export function mergeFollowUp(existing: FollowUp | undefined, fresh: FollowUp): 
 
 // What a draft is written from: Jack's pasted notes win (he pasted them
 // because the summary was missing or wrong), else the Trellus summary.
+// A link (the Trellus recording URL, a notes link) carries nothing a draft
+// can use. Text that is only links counts as no source at all, so the UI
+// asks for notes instead of letting a draft write around the gap.
+export const stripLinks = (t: string) =>
+  (t || "").replace(/\b(?:recording|transcript|notes?)\s*:\s*/gi, " ").replace(/(?:https?:\/\/|www\.)\S+/gi, " ").replace(/\s+/g, " ").trim();
+
 export function draftSource(f: FollowUp): string {
-  return (f.pastedNotes || "").trim() || f.summary.trim();
+  const pasted = (f.pastedNotes || "").trim();
+  if (stripLinks(pasted).length >= 15) return pasted;
+  return stripLinks(f.summary).length >= 15 ? f.summary.trim() : "";
 }
 
 export const hasDraftSource = (f: FollowUp) => draftSource(f).length > 0;
@@ -418,10 +426,25 @@ export function findBannedPhrases(text: string): string[] {
     const re = new RegExp(`(^|[^a-z])${p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^a-z]|$)`, "i");
     return re.test(lower);
   });
+  // A draft must never talk about its own sources or what it couldn't find.
+  // Jack, on a draft that did: "never say this".
+  if (META_RES.some((re) => re.test(text))) hits.push("talks about the notes/recording");
   if (/[—–]/.test(text)) hits.push("em dash");
   if (text.includes("!")) hits.push("exclamation point");
   return hits;
 }
+
+const META_RES: RegExp[] = [
+  /\b(?:the|my|our|call|meeting|these|those) notes?\b/i,
+  /\bnotes? link\b/i,
+  /\brecording\b/i,
+  /\btranscript\b/i,
+  /\bput words in your mouth\b/i,
+  /\b(?:wasn'?t|was not|weren'?t) able to\b/i,
+  /\b(?:couldn'?t|could not|can'?t|cannot) (?:pull|find|access|see|open|get|load|tell)\b/i,
+  /\bdon'?t have (?:the |all the |much )?(?:details|specifics|info)/i,
+  /\bpull up the details\b/i,
+];
 
 export const wordCount = (s: string) => (s.trim().match(/\S+/g) || []).length;
 
@@ -495,7 +518,8 @@ export function buildDraftPrompt(f: FollowUp, senderFirstName: string, now: Date
     `- Do not reintroduce yourself or the company. Do not say "I hope this finds you well".`,
     `- Never use these words or phrases: ${BANNED_PHRASES.join(", ")}.`,
     `- No fear or urgency language. No made-up pain points, numbers, or claims about competitors.`,
-    `- If the notes are thin, write a shorter email. Don't pad.`,
+    `- If the notes are thin, write a shorter email using only what's there. Don't pad.`,
+    `- NEVER mention the notes, the recording, a transcript, a link, or anything you couldn't find or don't know. Never say you don't want to put words in their mouth. The prospect must not be able to tell what you were working from. Just write the email from what you have.`,
     ...(transcript
       ? [
           `- This is a raw transcript. Build the recap and next steps from what ${greetingName || "the prospect"} actually said, in their phrasing. A detail they cared about (a system, a date, a number, a problem in their words) is worth more than a general summary.`,

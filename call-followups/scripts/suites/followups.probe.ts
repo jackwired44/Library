@@ -104,6 +104,18 @@ console.log("\nCall timing phrase");
   chk("bad date gives no phrase", callWhenPhrase("", now) === "" && thanksSentence("") === "Thanks for taking the time to talk.");
 }
 
+console.log("\nNever talk about the notes");
+{
+  const bad = "Thanks for taking the time to talk last week. I wasn't able to pull up the details of our call from the notes link, so I don't want to put words in your mouth about your biggest frustration.";
+  chk("Jack's bad example is flagged", findBannedPhrases(bad).includes("talks about the notes/recording"), findBannedPhrases(bad).join());
+  chk("'compare notes' is fine", !findBannedPhrases("We can compare notes after your demo.").includes("talks about the notes/recording"));
+  chk("prompt forbids mentioning notes or missing info", /NEVER mention the notes/.test(buildDraftPrompt(f, "Jack")));
+  const linkOnly = { ...f, summary: "Recording: https://app.trellus.ai/transcripts?id=abc123", pastedNotes: "" };
+  chk("a link-only summary is not a draft source", !hasDraftSource(linkOnly));
+  chk("a pasted link alone is not a draft source", !hasDraftSource({ ...linkOnly, pastedNotes: "https://app.trellus.ai/transcripts?id=abc" }));
+  chk("real summary still counts", hasDraftSource(f));
+}
+
 console.log("\nTemplate draft (Jack's structure)");
 const NOW = new Date(f.callAt); NOW.setDate(NOW.getDate() + 1);
 const t = templateDraft(f, "Jack", NOW);

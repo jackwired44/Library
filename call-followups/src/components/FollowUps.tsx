@@ -588,7 +588,14 @@ function DraftPanel({
               );
               if (retry) out = retry;
             }
-            used = "ai";
+            // A draft that still talks about its own notes/recording never
+            // reaches the editor. Jack: "never say this".
+            if (findBannedPhrases(`${out.subject}\n${out.body}`).includes("talks about the notes/recording")) {
+              out = null;
+              setMsg("Claude's draft talked about the call notes instead of the call, so this is the template draft. Paste the transcript and redraft for a better one.");
+            } else {
+              used = "ai";
+            }
           } else {
             setMsg("Claude's reply couldn't be read, so this is the template draft.");
           }
