@@ -35,8 +35,22 @@ ok("a stored row with the whole name in First Name downloads split", out[0][0] =
 out = names(toCSV([row("Mary Anne Van Der Berg", "")], EXPORT_LABELS));
 ok("everything after the first word is the last name", out[0][0] === "Mary" && out[0][1] === "Anne Van Der Berg", JSON.stringify(out[0]));
 
-out = names(toCSV([row("Lee, Mary", "")], EXPORT_LABELS));
-ok("the comma form reads last, first", out[0][0] === "Mary" && out[0][1] === "Lee", JSON.stringify(out[0]));
+// 2026-11-30, same day: re-pointed from "the comma form reads last, first".
+// That was my own assumption, not a decision of Jack's, and it is wrong for
+// his data. Of the 22 distinct comma names across his two real November
+// files, 8 are "First, Last" — every one confirmed against the email
+// address — 13 are a professional credential, and NOT ONE is "Last, First".
+out = names(toCSV([row("Rocky, Wall", "")], EXPORT_LABELS));
+ok("the comma form reads first, last", out[0][0] === "Rocky" && out[0][1] === "Wall", JSON.stringify(out[0]));
+
+out = names(toCSV([row("Melanie Hicks, RN", "")], EXPORT_LABELS));
+ok("a professional credential is dropped, not made the surname", out[0][0] === "Melanie" && out[0][1] === "Hicks", JSON.stringify(out[0]));
+
+out = names(toCSV([row("Mohammad Tariq Fareed, MD, FAAFP", "")], EXPORT_LABELS));
+ok("two credentials are both dropped", out[0][0] === "Mohammad" && out[0][1] === "Tariq Fareed", JSON.stringify(out[0]));
+
+out = names(toCSV([row("Mike Mays,", "")], EXPORT_LABELS));
+ok("a trailing bare comma is dropped", out[0][0] === "Mike" && out[0][1] === "Mays", JSON.stringify(out[0]));
 
 out = names(toCSV([row("Dana Lee, Jr.", "")], EXPORT_LABELS));
 ok("a suffix stays with the last name", out[0][0] === "Dana" && out[0][1] === "Lee Jr.", JSON.stringify(out[0]));
@@ -58,7 +72,7 @@ const csvOther = toCSV([{ "Company Name": "Acme", "First Name": "Dana Lee", Note
 ok("a sheet with no Last Name column is untouched", csvOther.includes("Dana Lee"), csvOther);
 
 // --- it agrees with the live path -----------------------------------------
-for (const whole of ["Adriana Urista-Firsich", "Lee, Mary", "Dana Lee, Jr.", "Mary Anne Van Der Berg", "Vinod"]) {
+for (const whole of ["Adriana Urista-Firsich", "Rocky, Wall", "Dana Lee, Jr.", "Melanie Hicks, RN", "Mary Anne Van Der Berg", "Vinod"]) {
   const [f, l] = splitFullName(whole);
   const got = names(toCSV([row(whole, "")], EXPORT_LABELS))[0];
   ok(`"${whole}" splits the same way a live scan does`, got[0] === f && got[1] === l, `${JSON.stringify(got)} vs ${JSON.stringify([f, l])}`);

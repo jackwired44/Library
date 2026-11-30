@@ -4876,12 +4876,40 @@ export interface ResultRow {
   __sourceRowId?: string;
 }
 
+// A generational suffix belongs to the person's name and stays attached to
+// the last name ("Dana Lee, Jr." → Dana / Lee Jr.).
+const NAME_SUFFIX_RE = /^(?:jr|sr|i{1,3}|iv|v)\.?\*?$/i;
+// A professional credential is not part of the name and is dropped. Jack's
+// Dynamics export is full of them — "Melanie Hicks, RN", "Brady Beecham,
+// MD", "Mohammad Tariq Fareed, MD, FAAFP" — and reading one as a surname
+// put "RN" in Apollo's First Name field.
+const NAME_CREDENTIAL_RE = /^(?:m\.?d|d\.?o|r\.?n|l\.?p\.?n|l\.?v\.?n|n\.?p|p\.?a(?:-c)?|aprn|crna|cnm|r\.?ph|pharm\.?d|d\.?d\.?s|d\.?m\.?d|d\.?v\.?m|o\.?d|d\.?c|ph\.?d|ed\.?d|psy\.?d|j\.?d|esq|m\.?b\.?a|m\.?p\.?h|m\.?s\.?n|b\.?s\.?n|m\.?s|m\.?a|b\.?a|b\.?s|c\.?p\.?a|c\.?f\.?a|p\.?e|p\.?m\.?p|cissp|fac[ps]|faafp|m\.?h\.?a|chcio|rhia|cphimss?)\.?\*?$/i;
+
+// Per Jack's real November exports (2026-11-30): the CRM writes a comma
+// name as "FIRST, LAST" — "Rocky, Wall" (rocky.wall@…), "Andrew, Figura"
+// (afigura@…), "Milo, Gomez" (milo@…). Of the 22 distinct comma names
+// across his two files, 8 are First, Last — every one confirmed against
+// the email address — 13 are a credential, and NOT ONE is "Last, First".
+// This function previously assumed Last, First, so it reversed all 8 and
+// made surnames of the credentials.
 export function splitFullName(full: string): [string, string] {
-  const t = String(full || "").replace(/\s+/g, " ").trim();
+  let t = String(full || "").replace(/\s+/g, " ").trim();
   if (!t) return ["", ""];
+  // Strip trailing credentials, repeatedly: "…, MD, FAAFP" carries two.
+  // A trailing bare comma ("Mike Mays,") goes the same way.
+  for (;;) {
+    const m = /^(.*?),\s*([^,]*)$/.exec(t);
+    if (!m) break;
+    const tail = m[2].trim();
+    if (tail && !NAME_CREDENTIAL_RE.test(tail)) break;
+    t = m[1].trim();
+  }
+  if (!t) return ["", ""];
+  // What is left with one comma is "First, Last" — unless the tail is a
+  // generational suffix, which belongs to the last name.
   const comma = /^([^,]+),\s*([^,]+)$/.exec(t);
-  if (comma && !/^(?:jr|sr|ii|iii|iv|phd|md|mba|cpa|esq)\.?$/i.test(comma[2].trim())) return [comma[2].trim(), comma[1].trim()];
-  const clean = t.replace(/,\s*(?:jr|sr|ii|iii|iv|phd|md|mba|cpa|esq)\.?$/i, (m) => m.replace(",", ""));
+  if (comma && !NAME_SUFFIX_RE.test(comma[2].trim())) return [comma[1].trim(), comma[2].trim()];
+  const clean = t.replace(/,\s*(?=\S)/, " ");
   const at = clean.indexOf(" ");
   return at < 0 ? [clean, ""] : [clean.slice(0, at), clean.slice(at + 1).trim()];
 }

@@ -20,9 +20,19 @@ const one = (r: Row) => scan([r]).results[0] as any;
 const ex = buildExportRow(one({ name: "Adriana Urista-Firsich", notes: "Wants Microsoft 365 E3 for 40 users." }));
 ok("full name splits: first", ex["First Name"] === "Adriana", ex["First Name"]);
 ok("full name splits: last", ex["Last Name"] === "Urista-Firsich", ex["Last Name"]);
-ok("'Lee, Mary' is last, first", splitFullName("Lee, Mary").join("|") === "Mary|Lee");
+// 2026-11-30: both comma assertions below were mine from 2026-11-09 and
+// both were wrong, which is how "Wall" and "RN" reached Apollo's First
+// Name field. Measured on Jack's two real November exports: of the 22
+// distinct comma names, 8 are "First, Last" — every one confirmed against
+// the email address, e.g. "Rocky, Wall" / rocky.wall@mcairlaids.com — 13
+// are a professional credential ("Melanie Hicks, RN"), and NOT ONE is
+// "Last, First". A credential is not part of the name, so it is dropped; a
+// GENERATIONAL suffix still stays with the last name, unchanged.
+ok("the comma form is first, last", splitFullName("Rocky, Wall").join("|") === "Rocky|Wall");
 ok("a one-word name stays in First Name", splitFullName("Cher").join("|") === "Cher|");
-ok("'John Smith, MBA' keeps the suffix with the last name", splitFullName("John Smith, MBA").join("|") === "John|Smith MBA");
+ok("a credential is dropped, never made the surname", splitFullName("John Smith, MBA").join("|") === "John|Smith");
+ok("'Melanie Hicks, RN' keeps the real surname", splitFullName("Melanie Hicks, RN").join("|") === "Melanie|Hicks");
+ok("a generational suffix still stays with the last name", splitFullName("Dana Lee, Jr.").join("|") === "Dana|Lee Jr.");
 {
   // A list row saved before the split still matches the split form.
   let lists = createLeadList([], "L").lists;

@@ -9161,3 +9161,49 @@ repaired. Rewriting the saved rows in place is Jack's call.
 
 Suite `last-names` (16) — confirmed to fail 10 of 16 on the unfixed code
 before being kept.
+
+### 2026-11-30: the comma in a name is "First, Last" — and a credential is not a surname
+
+Found hours after the last-names fix above, while checking what Jack's
+Apollo contacts actually hold. **The fix shipped that morning was
+reversing names**, because `splitFullName` read a comma as "Last, First".
+
+**Measured on his two real November exports, and it is unanimous.** Of the
+22 distinct comma names across `Book11-8.csv` and `Book11-17.csv`:
+
+| shape | count | evidence |
+|---|---|---|
+| `First, Last` | 8 | every one confirmed by the email address — `Rocky, Wall` / rocky.wall@mcairlaids.com, `Andrew, Figura` / afigura@, `Milo, Gomez` / milo@, `Leland , Albro` / leland.albro@ |
+| `Name, CREDENTIAL` | 13 | `Melanie Hicks, RN`, `Brady Beecham, MD`, `David Wiley, LPN`, `Mohammad Tariq Fareed, MD, FAAFP` |
+| trailing bare comma | 2 | `Colleen Bennett,`, `Mike Mays,` |
+| **`Last, First`** | **0** | — |
+
+So the old rule got all 8 backwards AND made surnames of the 13
+credentials. That is how **"Wall"** and **"RN"** ended up in Apollo's First
+Name field.
+
+`splitFullName` (`lib/detection.ts`) now:
+- strips trailing credentials, repeatedly (`…, MD, FAAFP` carries two) and a
+  trailing bare comma — `NAME_CREDENTIAL_RE`, ~40 forms with or without
+  periods and a trailing `*`;
+- keeps a GENERATIONAL suffix attached to the last name, unchanged
+  (`Dana Lee, Jr.` → Dana / Lee Jr.) — `NAME_SUFFIX_RE`;
+- reads what is left with one comma as **First, Last**.
+
+**No grading impact, by construction**: `splitFullName` has exactly two
+callers, `buildExportRow` and `toCSV`'s legacy repair — nothing in
+detection. `isolation` 26/26 and `qualification` 72/72 confirm it.
+On the two real files, download rows with no last name are now **2 of
+1,016**, both genuinely one-word names in the source.
+
+**Three assertions re-pointed, all mine from 2026-11-09, none loosened** —
+each encoded the assumption his data disproves: `audit-rules`' "'Lee, Mary'
+is last, first" and "'John Smith, MBA' keeps the suffix with the last name"
+(MBA is a credential, so the expectation is now `John|Smith`, plus two new
+cases pinning the credential and the generational suffix apart), and
+`last-names`' own comma case. `last-names` 16 → 20, `audit-rules` 41 → 43.
+
+**Still open:** Apollo already holds contacts imported from the broken
+downloads. Apollo splits a multi-word First Name itself on import, so the
+damage there is a reversed name or a credential as the surname, not a blank
+field — correcting it needs the source CSV, not Apollo's own value.
