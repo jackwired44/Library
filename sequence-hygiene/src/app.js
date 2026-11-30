@@ -224,6 +224,9 @@
     await S.store.set("callcache", { kind: "callcache", n, at: Date.now() });
   }
 
+  // Apollo's hourly limit: remember when it resets so the waiting people are rechecked then.
+  function noteWait(meta, e) { meta.recheckAt = new Date(Math.max(R.toMs(meta.recheckAt) || 0, e.resumeAt)).toISOString(); }
+
   // ---------- bulk reads shared by every person and company in a check ----------
   async function readBulk(col, d, markDown) {
     const saved = await S.store.get("bulkcache");
@@ -231,18 +234,27 @@
       d.bulkCalls = C.bulkCallsFromItems(await loadList("bulkc", saved.nCalls || 0));
       d.flags = new Map();
       for (const it of await loadList("bulkf", saved.nFlags || 0)) { if (!d.flags.has(it.cid)) d.flags.set(it.cid, []); d.flags.get(it.cid).push(it.email); }
-      d.bulkRead = true;
+      d.bulkRead = true; d.meta.bulkMissing = false;
       logLine(`Using call summaries and email replies read ${Math.round((Date.now() - saved.at) / 60000)} min ago`);
       return;
     }
     const lbl1 = "Reading Apollo calls where someone was reached (dispositions and Trellus summaries)";
     let okCalls = false, okFlags = false;
     try { setProgress(lbl1, 0, 1); d.bulkCalls = await C.bulkCalls(col, S.cfg, (n) => setProgress(lbl1, n, n)); okCalls = true; }
-    catch (e) { if (e instanceof C.BudgetHit || e instanceof C.Stopped) throw e; if (!markDown(e)) logLine(`Call summaries couldn't be read in bulk: ${e.message}`); }
+    catch (e) {
+      if (e instanceof C.Stopped) throw e;
+      if (e instanceof C.BudgetHit) { noteWait(d.meta, e); logLine(`Call summaries wait for Apollo's hourly limit; everything else carries on`); }
+      else if (!markDown(e)) logLine(`Call summaries couldn't be read in bulk: ${e.message}`);
+    }
     const lbl2 = "Reading email replies, bounces and unsubscribes across your sequences";
     try { setProgress(lbl2, 0, 1); d.flags = await C.bulkMessageFlags(col, Object.keys(d.sequences || {}), (n) => setProgress(lbl2, n, n)); okFlags = true; }
-    catch (e) { if (e instanceof C.BudgetHit || e instanceof C.Stopped) throw e; if (!markDown(e)) logLine(`Email replies couldn't be read in bulk: ${e.message}`); }
+    catch (e) {
+      if (e instanceof C.Stopped) throw e;
+      if (e instanceof C.BudgetHit) { noteWait(d.meta, e); logLine(`Email replies wait for Apollo's hourly limit; everything else carries on`); }
+      else if (!markDown(e)) logLine(`Email replies couldn't be read in bulk: ${e.message}`);
+    }
     d.bulkRead = true;
+    d.meta.bulkMissing = !(okCalls && okFlags);
     if (okCalls && okFlags) {
       try {
         const nCalls = await saveList("bulkc", d.bulkCalls.items || [], 50);
@@ -297,6 +309,7 @@
     S.selected.clear(); S.result = null; S.progress = null;
     if (meta.status === "done") { evaluate(); S.view = "review"; } else S.view = "check";
     scheduleAutoResume();
+    scheduleRecheck();
     render();
   }
   function setProgress(label, done, total) { S.progress = { ...(S.progress || {}), label, done, total, waiting: null, stepAt: (S.progress && S.progress.label === label) ? S.progress.stepAt : Date.now() }; renderProgress(); }
@@ -392,6 +405,7 @@
         meta.phase = "bulk"; meta.cursor = 0; await S.store.set(`run__${meta.id}`, meta);
         if (!(meta.callSequences || []).length) logLine("No live call sequence picked for this product, so rules 13 and 14 were skipped");
       }
+      if (meta.bulkMissing && meta.retryList) d.bulkRead = false;
       if (meta.phase === "bulk" || (meta.phase === "people" && !d.bulkRead)) {
         // Read once, then every person's check looks things up here instead of asking Apollo again.
         await readBulk(col, d, markDown);
@@ -406,7 +420,11 @@
           p.sourceChecks = p.sourceChecks || {};
           // Apollo and HubSpot for one person run side by side.
           await Promise.all([
-            C.apolloPerson(col, p, personOpts).then(() => { p.sourceChecks.Apollo = { state: "checked" }; }, (e) => { if (e instanceof C.BudgetHit || e instanceof C.Stopped) throw e; if (!markDown(e)) p.sourceChecks.Apollo = { state: "error", reason: e.message }; }),
+            C.apolloPerson(col, p, personOpts).then(() => { p.sourceChecks.Apollo = { state: "checked" }; }, (e) => {
+              if (e instanceof C.Stopped) throw e;
+              if (e instanceof C.BudgetHit) { noteWait(meta, e); p.sourceChecks.Apollo = { state: "error", pending: true, reason: `Apollo check waiting for its hourly limit (resets ${new Date(e.resumeAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })})` }; return; }
+              if (!markDown(e)) p.sourceChecks.Apollo = { state: "error", reason: e.message };
+            }),
             C.hubspotPerson(col, p).then(() => { p.sourceChecks["HubSpot contact"] = { state: "checked" }; }, (e) => { if (e instanceof C.BudgetHit || e instanceof C.Stopped) throw e; if (!markDown(e)) p.sourceChecks["HubSpot contact"] = { state: "error", reason: e.message }; }),
           ]);
         };
@@ -426,7 +444,12 @@
           await S.store.set(`run__${meta.id}`, meta); await col.saveBudget();
         }
         await saveCallCache(callCacheOut);
-        if (meta.retryList) { meta.retryList = null; meta.phase = "done"; }
+        if (meta.retryList) {
+          meta.retryList = null;
+          // Company call summaries were missing on the first pass: run the company checks again now they're read.
+          if (meta.companiesNeedBulk) { meta.companiesNeedBulk = false; meta.phase = "companies"; meta.cursor = 0; meta.chunks.co = 0; }
+          else meta.phase = "done";
+        }
         else { meta.phase = "companies"; meta.cursor = 0; }
         await S.store.set(`run__${meta.id}`, meta);
       }
@@ -449,9 +472,16 @@
         catch (e) { if (e instanceof C.BudgetHit || e instanceof C.Stopped) throw e; if (!markDown(e)) logLine(`HubSpot bulk read failed, checking company by company: ${e.message}`); }
         if (!d.bulkRead) await readBulk(col, d, markDown);
         bulk.calls = d.bulkCalls || null;
+        if (meta.bulkMissing) meta.companiesNeedBulk = true;
+        // A company pass replaces whatever the last one couldn't reach.
+        meta.notChecked = meta.notChecked.filter((x) => !["Apollo stages (company)", "Apollo calls (company)"].includes(x.source));
         if (!bulk.calls && !meta.notChecked.some((x) => x.source === "Apollo calls (company)")) meta.notChecked.push({ source: "Apollo calls (company)", reason: "Couldn't read call summaries in bulk" });
         try { setProgress("Reading Apollo contacts in contact-made stages", 0, 1); bulk.stages = await C.bulkStageContacts(col, S.cfg); }
-        catch (e) { if (e instanceof C.BudgetHit || e instanceof C.Stopped) throw e; if (!markDown(e)) meta.notChecked.push({ source: "Apollo stages (company)", reason: e.message }); }
+        catch (e) {
+          if (e instanceof C.Stopped) throw e;
+          if (e instanceof C.BudgetHit) { noteWait(meta, e); meta.companiesNeedBulk = true; meta.notChecked.push({ source: "Apollo stages (company)", reason: "Waiting for Apollo's hourly contact-search limit; rechecked automatically" }); }
+          else if (!markDown(e)) meta.notChecked.push({ source: "Apollo stages (company)", reason: e.message });
+        }
         const coItems = await loadChunks("co", meta.id, (meta.chunks && meta.chunks.co) || 0);
         coItems.length = Math.min(coItems.length, meta.cursor);
         // Companies where every person is already a remove don't need the slow lookups.
@@ -490,7 +520,9 @@
         }
         meta.phase = "done";
         const failedIdx = d.people.map((p, k) => (personFailed(p) ? k : -1)).filter((k) => k >= 0);
-        if (failedIdx.length && !meta.autoRetried) {
+        const waiting = meta.recheckAt && R.toMs(meta.recheckAt) > Date.now();
+        if (failedIdx.length && waiting) logLine(`${plural(failedIdx.length, "person")} wait for Apollo's hourly limit. Everyone else is checked; they're rechecked automatically at ${new Date(meta.recheckAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} while this page is open.`);
+        else if (failedIdx.length && !meta.autoRetried) {
           meta.autoRetried = true; meta.retryList = failedIdx; meta.phase = "people"; meta.cursor = 0;
           await S.store.set(`run__${meta.id}`, meta);
           logLine(`${plural(failedIdx.length, "person")} couldn't be checked in Apollo. Rechecking them now.`);
@@ -515,6 +547,7 @@
     await refreshConnectors();
     await refreshRuns();
     scheduleAutoResume();
+    scheduleRecheck();
     render();
   }
   // A check paused at Apollo's hourly limit picks itself back up when the limit resets.
@@ -527,6 +560,16 @@
     resumeTimer = setTimeout(() => { if (!S.collector && S.data && S.data.meta.id === meta.id && S.data.meta.status === "paused") runPipeline(); }, wait);
   }
 
+  // A finished check with people waiting on Apollo's limit rechecks just those people when it resets.
+  let recheckTimer = null;
+  function scheduleRecheck() {
+    clearTimeout(recheckTimer);
+    const meta = S.data && S.data.meta;
+    if (!meta || meta.status !== "done" || !meta.recheckAt || S.collector || S.demo) return;
+    if (!S.data.people.some(personFailed)) return;
+    const wait = Math.max(0, R.toMs(meta.recheckAt) - Date.now()) + 5000;
+    recheckTimer = setTimeout(() => { if (!S.collector && S.data && S.data.meta.id === meta.id) { meta.recheckAt = null; recheckFailed(); } }, wait);
+  }
   const personFailed = (p) => Object.entries(p.sourceChecks || {}).some(([k, v]) => (k === "Apollo" || k === "HubSpot contact") && v && v.state === "error");
   async function recheckFailed() {
     const d = S.data, meta = d.meta;
@@ -994,7 +1037,7 @@
     for (const p of inBucket) { const a2 = (p.totals.activeElsewhere || []).length, b2 = (p.totals.pastSequences || []).length; if (a2) otherCounts.active++; if (b2) otherCounts.past++; if (a2 || b2) otherCounts.any++; else otherCounts.none++; }
     const steps = [...inBucket.reduce((m, p) => m.set(String(p.targetStep ?? ""), (m.get(String(p.targetStep ?? "")) || 0) + 1), new Map()).entries()].sort((a, b) => (a[0] === "" ? -1 : Number(a[0])) - (b[0] === "" ? -1 : Number(b[0])));
     const failedN = S.data.people.filter(personFailed).length;
-    return `${failedN && !S.demo ? `<div class="alert">${icon("alert")}<div><strong>${plural(failedN, "person")} couldn't be checked in Apollo</strong><span>Apollo's hourly limit was reached during this check, so their calls, emails and other sequences weren't read. They're in Review until they're rechecked.</span><div class="row-gap mt"><button class="btn primary" data-act="recheck-failed" ${S.collector ? "disabled" : ""}>Recheck ${plural(failedN, "person")}</button></div></div></div>` : ""}${S.result.unavailable.length ? `<details class="notice">${icon("alert")}<summary>${plural(S.result.unavailable.length, "source")} not checked on this run</summary><ul>${S.result.unavailable.map((u) => `<li><strong>${esc(u.source)}</strong> ${esc(u.reason)}</li>`).join("")}</ul></details>` : ""}
+    return `${failedN && !S.demo ? `<div class="alert">${icon("alert")}<div><strong>${plural(failedN, "person")} still need their Apollo calls checked</strong><span>${S.data.meta.recheckAt && R.toMs(S.data.meta.recheckAt) > Date.now() ? `Apollo's hourly limit was reached. Everything else about them is checked. They're rechecked automatically at ${new Date(S.data.meta.recheckAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} while this page is open, and they stay in Review until then.` : "Apollo couldn't be reached for them during this check. They're in Review until they're rechecked."}</span><div class="row-gap mt"><button class="btn primary" data-act="recheck-failed" ${S.collector ? "disabled" : ""}>Recheck ${plural(failedN, "person")}</button></div></div></div>` : ""}${S.result.unavailable.length ? `<details class="notice">${icon("alert")}<summary>${plural(S.result.unavailable.length, "source")} not checked on this run</summary><ul>${S.result.unavailable.map((u) => `<li><strong>${esc(u.source)}</strong> ${esc(u.reason)}</li>`).join("")}</ul></details>` : ""}
 ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play")}<div><strong>Next in the queue: ${esc(seqName(S.queue[0].seqId))}</strong><span>When you've decided Remove or Keep here (and applied it), check the next one. This check stays saved under Past checks.</span></div><button class="btn primary" data-act="queue-next">Check next</button></div>` : ""}
       <div class="buckets" role="tablist" aria-label="Buckets">${BUCKETS.map((b) => `<button role="tab" class="bucket b-${b} ${f.bucket === b ? "on" : ""}" data-act="bucket" data-b="${b}" aria-selected="${f.bucket === b}"><span class="b-count">${counts[b]}</span><span class="b-name">${BUCKET_INFO[b].title}</span><span class="b-help">${BUCKET_INFO[b].help}</span></button>`).join("")}</div>
       <div class="toolbar">

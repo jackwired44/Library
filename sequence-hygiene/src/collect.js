@@ -88,6 +88,7 @@
       if (w) w();
     }
     stop() { this.stopFlag = true; }
+    noteLimit(e) { this.limitUntil = this.limitUntil || {}; this.limitUntil[e.tool] = Math.max(this.limitUntil[e.tool] || 0, e.resumeAt); }
 
     async loadBudget() { this.budget = (await this.store.get("budget")) || { stamps: {} }; }
     async saveBudget() { await this.store.set("budget", this.budget); }
@@ -114,9 +115,16 @@
       if (this.stopFlag) throw new Stopped();
       const server = SERVERS[key];
       if (this.down[key]) throw new SourceDown(key, "down", this.down[key]);
-      if (key === "apollo") this.spend(tool);
+      if (key === "apollo") {
+        // Once Apollo says a tool is at its hourly limit, don't ask again until it resets.
+        const until = (this.limitUntil || {})[tool];
+        if (until && until > Date.now()) throw new BudgetHit(tool, until);
+        try { this.spend(tool); } catch (e) { if (e instanceof BudgetHit) this.noteLimit(e); throw e; }
+      }
       await this.slot(key);
-      try { return await this.callInner(key, server, tool, input, write); } finally { this.free(key); }
+      try { return await this.callInner(key, server, tool, input, write); }
+      catch (e) { if (e instanceof BudgetHit) this.noteLimit(e); throw e; }
+      finally { this.free(key); }
     }
     async callInner(key, server, tool, input, write) {
       let throttled = 0;
