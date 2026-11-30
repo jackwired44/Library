@@ -431,10 +431,22 @@ export function findBannedPhrases(text: string): string[] {
   // A draft must never talk about its own sources or what it couldn't find.
   // Jack, on a draft that did: "never say this".
   if (META_RES.some((re) => re.test(text))) hits.push("talks about the notes/recording");
-  if (/[—–]/.test(text)) hits.push("em dash");
+  // Jack: "do not mention users" (no user/seat/license counts, no "users").
+  if (USERS_RE.test(text)) hits.push("mentions users");
+  // Jack: "no dashes ever" (em, en, or hyphen).
+  if (/[—–-]/.test(text)) hits.push("dash");
   if (text.includes("!")) hits.push("exclamation point");
   return hits;
 }
+
+const USERS_RE = /\busers?\b|\b\d[\d,]*\s*(?:seats?|licen[cs]es?)\b/i;
+// Strips "for 25 users" / "- 40 seats" style counts out of source text the
+// template quotes, so a count never lands in a draft.
+export const stripUserCounts = (t: string) =>
+  t
+    .replace(/\s*[-–,]?\s*(?:for|with|of|across)?\s*(?:up to|about|around|roughly|~)?\s*\d[\d,]*\+?\s*(?:users?|seats?|licen[cs]es?|employees using it)\b/gi, "")
+    .replace(/\busers?\b/gi, "people")
+    .replace(/\s+([.,;:])/g, "$1");
 
 const META_RES: RegExp[] = [
   /\b(?:the|my|our|call|meeting|these|those) notes?\b/i,
@@ -459,8 +471,8 @@ export interface DraftCheck {
   problems: string[];
 }
 
-export const MIN_WORDS = 60;
-export const MAX_WORDS = 150;
+export const MIN_WORDS = 40;
+export const MAX_WORDS = 90;
 
 export function checkDraft(subject: string, body: string, f: FollowUp): DraftCheck {
   const problems: string[] = [];
@@ -469,15 +481,27 @@ export function checkDraft(subject: string, body: string, f: FollowUp): DraftChe
   const hasUrl = /https?:\/\/|www\./i.test(body);
   if (banned.length) problems.push(`Avoid: ${banned.join(", ")}`);
   if (hasUrl) problems.push("Has a link");
-  if (words > MAX_WORDS) problems.push(`${words} words (aim under ${MAX_WORDS})`);
+  if (words > MAX_WORDS) problems.push(`${words} words (max ${MAX_WORDS})`);
+  const blocks = body.trim().split(/\n{2,}/).length;
+  if (blocks > 4) problems.push(`${blocks - 2} paragraphs (keep it to two)`);
   if (f.firstName && !body.includes(f.firstName)) problems.push(`Doesn't greet ${f.firstName} by name`);
   if (!subject.trim()) problems.push("No subject");
   return { words, banned, hasUrl, problems };
 }
 
 // Plain-text body, paragraphs separated by one blank line.
+// Jack: "no dashes ever". Dashes between clauses become commas; hyphenated
+// words ("follow-up", "in-house") become two words.
+export const stripDashes = (t: string) =>
+  t
+    .replace(/\s*[—–]\s*/g, ", ")
+    .replace(/\s+-\s+/g, ", ")
+    .replace(/(\w)-(?=\w)/g, "$1 ")
+    .replace(/(^|\n)\s*-\s*/g, "$1")
+    .replace(/,\s*,/g, ",");
+
 export function normalizeBody(body: string): string {
-  return body
+  return stripDashes(body)
     .replace(/\r\n/g, "\n")
     .split(/\n{2,}/)
     .map((p) => p.replace(/\s*\n\s*/g, " ").replace(/[ \t]+/g, " ").trim())
@@ -508,24 +532,23 @@ export function buildDraftPrompt(f: FollowUp, senderFirstName: string, now: Date
     ``,
     `TODAY IS ${longDate(now)}. The call was ${f.callAt && !isNaN(new Date(f.callAt).getTime()) ? longDate(new Date(f.callAt)) : "recently"} ("${when || "recently"}").`,
     ``,
-    `STRUCTURE (plain text, short):`,
-    `1. Greeting on its own line, exactly: "${greetingLine(greetingName)}"`,
-    `2. Thanks and high-level recap: start exactly "${thanksSentence(when)}" then one or two sentences on what the call was about at a high level (what they're looking at or working on). No detail yet.`,
-    `3. Their pains: one to three sentences recapping the specific problems or frustrations they described, in their words ("It sounded like the biggest frustration is…"). Only what's in the notes. If they described no real pain, skip this paragraph.`,
-    `4. Next steps: who does what and when. Say what they're doing (checking in with their team, finishing a demo, getting budget), what you're doing on our side (checking with our team, sending pricing, lining up a walkthrough), and any dates from the notes. If a date has already passed (compare to today), ask plainly how it went ("Where did the comparison land?"). If no step was agreed, propose one simple, specific one. Never invent a date, meeting, price or commitment.`,
-    `5. Close out on its own line, exactly: "${CLOSE_OUT_LINE}"`,
-    `6. Sign off with just your first name on its own line: "${senderFirstName || "Jack"}"`,
-    `Do not add a paragraph selling Dynamics or explaining why it fits. The only product claim ever allowed is that Dynamics works with the Microsoft tools they already use, and only inside the pains paragraph when they themselves raised integration or other Microsoft tools.`,
+    `STRUCTURE (plain text). Greeting line, then EXACTLY TWO short paragraphs that read as normal flowing prose, then your name. Do not split ideas into one-sentence paragraphs.`,
+    `- Greeting on its own line, exactly: "${greetingLine(greetingName)}"`,
+    `- Paragraph 1: start exactly "${thanksSentence(when)}" then a sentence on what the call was about at a high level, then the specific pains or frustrations they described, in their words ("It sounded like the biggest frustration is…"). Only what's in the notes.`,
+    `- Paragraph 2: next steps, who does what and when: what they're doing (checking in with their team, finishing a demo, getting budget), what you're doing on our side (checking with our team, sending pricing, lining up a walkthrough), and any dates from the notes. If a date has already passed (compare to today), ask plainly how it went ("Where did the comparison land?"). If no step was agreed, propose one simple, specific one. Never invent a date, meeting, price or commitment. End this paragraph with exactly: "${CLOSE_OUT_LINE}"`,
+    `- Sign off with just your first name on its own line: "${senderFirstName || "Jack"}"`,
+    `Do not add a paragraph selling Dynamics or explaining why it fits. The only product claim ever allowed is that Dynamics works with the Microsoft tools they already use, and only when they themselves raised integration or other Microsoft tools.`,
     ``,
     `RULES:`,
-    `- 60 to 110 words in the body. Short, plain sentences. Sounds like a real person typing, not marketing.`,
+    `- ${MAX_WORDS} words maximum for the whole email. Short, plain sentences. Sounds like a real person typing, not marketing.`,
     `- Do not name Wired CIO or reintroduce yourself. Say "we".`,
-    `- No title or company under your name. No links. No bullets. No em dashes. No exclamation points.`,
+    `- No title or company under your name. No links. No bullets. No dashes or hyphens of any kind, anywhere, including the subject (write "follow up", "in house"). No exclamation points.`,
     `- Do not reintroduce yourself or the company. Do not say "I hope this finds you well".`,
     `- Never pad with summary-of-a-summary lines ("it lines up with what you mentioned", "that fits what you're looking for"). Every sentence says something specific.`,
     `- Never use these words or phrases: ${BANNED_PHRASES.join(", ")}.`,
     `- No fear or urgency language. No made-up pain points, numbers, or claims about competitors.`,
     `- If the notes are thin, write a shorter email using only what's there. Don't pad.`,
+    `- Never mention users, user counts, seat counts or license counts, even if the call notes include them.`,
     `- Use ONLY what came from this call. Never mention Apollo, CRM records or lead notes.`,
     `- NEVER mention the notes, the recording, a transcript, a link, or anything you couldn't find or don't know. Never say you don't want to put words in their mouth. The prospect must not be able to tell what you were working from. Just write the email from what you have.`,
     ...(transcript
@@ -534,15 +557,13 @@ export function buildDraftPrompt(f: FollowUp, senderFirstName: string, now: Date
           `- Ignore greetings, small talk, voicemail, hold music and transcription glitches. Something the rep proposed only counts as a next step if the prospect agreed to it on the call.`,
         ]
       : []),
-    `- Subject: 2 to 5 words, all lowercase, the product and what it's about plus "follow-up" (e.g. "dynamics hr follow-up", "business central follow-up"), never salesy.`,
+    `- Subject: 2 to 5 words, all lowercase, the product and what it's about plus "follow up" (e.g. "dynamics hr follow up", "business central follow up"), never salesy.`,
     ``,
     `STYLE REFERENCE (shape, tone and length only; never reuse its facts):`,
-    `Subject: dynamics hr follow-up`,
+    `Subject: dynamics hr follow up`,
     `Hi Sam,`,
-    `Thanks for taking the time to talk earlier this month. We covered where you are with replacing your current HR system and where Dynamics could fit.`,
-    `It sounded like the biggest frustration is how locked down the current system is. Your team can't add or update information without waiting on the vendor.`,
-    `I know you were aiming to make a selection by November 12. Where did the comparison land? If Dynamics is still in the mix, check in with your team and I'll line up a walkthrough on our side of how it would handle your HR workflows.`,
-    `${CLOSE_OUT_LINE}`,
+    `Thanks for taking the time to talk earlier this month. We covered where you are with replacing your HR system, and it sounded like the biggest frustration is how locked down it is, since your team can't update information without waiting on the vendor.`,
+    `I know you were aiming to pick a system by November 12, so where did the comparison land? If Dynamics is still in the mix, check in with your team and I'll line up a walkthrough on our side. ${CLOSE_OUT_LINE}`,
     `Jack`,
     ``,
     ...source,
@@ -562,7 +583,7 @@ export function parseDraftJson(raw: unknown): { subject: string; body: string } 
   if (!v || typeof v !== "object") return null;
   const o = v as { subject?: unknown; body?: unknown };
   if (typeof o.subject !== "string" || typeof o.body !== "string") return null;
-  return { subject: o.subject.trim().toLowerCase(), body: normalizeBody(o.body) };
+  return { subject: stripDashes(o.subject.trim().toLowerCase()), body: normalizeBody(o.body) };
 }
 
 /* ------------------------------------------------------------------ */
@@ -631,8 +652,8 @@ export function templateDraft(f: FollowUp, senderFirstName: string, now: Date = 
   // Claude, fall back to Trellus's summary, which is already prose.
   const src = draftBasis(f) === "transcript" ? f.summary.trim() : draftSource(f);
   const product = PRODUCT_SUBJECTS.find(([re]) => re.test(src));
-  const subject = `${product ? product[1] : "quick"} follow-up`;
-  const sentences = toSecondPerson(src, f, senderFirstName)
+  const subject = `${product ? product[1] : "quick"} follow up`;
+  const sentences = stripUserCounts(toSecondPerson(src, f, senderFirstName))
     .split(/(?<=[.?!])\s+/)
     .map((x) => x.trim())
     .filter(Boolean);
@@ -642,15 +663,21 @@ export function templateDraft(f: FollowUp, senderFirstName: string, now: Date = 
   const overview = notStep.find((x) => !isPain(x)) || notStep[0] || "";
   const pains = notStep.filter((x) => x !== overview && isPain(x)).slice(0, 2).join(" ");
   const steps = sentences.filter(isNextStep).slice(0, 2).join(" ");
-  const paras = [
-    greetingLine(f.firstName),
-    [thanksSentence(callWhenPhrase(f.callAt, now)), overview ? `We talked about how ${lowerFirst(overview)}` : ""].filter(Boolean).join(" "),
-    pains ? `It sounded like ${lowerFirst(pains)}` : "",
-    steps ? `For next steps, ${lowerFirst(steps)} I'll check in with our team on my end and follow up.` : `For next steps, I'll check in with our team on my end. ${CALL_OFFER_LINE}`,
-    CLOSE_OUT_LINE,
-    senderFirstName || "",
-  ].filter(Boolean);
-  return { subject, body: paras.join("\n\n") };
+  // Two short paragraphs, 90 words max (Jack). Shed detail until it fits:
+  // second pain sentence, then second next-step sentence, then the pains.
+  const painList = pains ? pains.split(/(?<=[.?!])\s+/) : [];
+  const stepList = steps ? steps.split(/(?<=[.?!])\s+/) : [];
+  const build = (pl: string[], sl: string[]) => {
+    const p1 = [thanksSentence(callWhenPhrase(f.callAt, now)), overview ? `We talked about how ${lowerFirst(overview)}` : "", pl.length ? `It sounded like ${lowerFirst(pl.join(" "))}` : ""].filter(Boolean).join(" ");
+    const p2 = [sl.length ? `For next steps, ${lowerFirst(sl.join(" "))} I'll check in with our team on my end and follow up.` : `For next steps, I'll check in with our team on my end. ${CALL_OFFER_LINE}`, CLOSE_OUT_LINE].join(" ");
+    return stripDashes([greetingLine(f.firstName), p1, p2, senderFirstName || ""].filter(Boolean).join("\n\n"));
+  };
+  const attempts: [string[], string[]][] = [
+    [painList, stepList], [painList.slice(0, 1), stepList], [painList.slice(0, 1), stepList.slice(0, 1)], [[], stepList.slice(0, 1)],
+  ];
+  let body = build(painList, stepList);
+  for (const [pl, sl] of attempts) { body = build(pl, sl); if (wordCount(body) <= MAX_WORDS) break; }
+  return { subject: stripDashes(subject), body };
 }
 
 function lowerFirst(s: string): string {

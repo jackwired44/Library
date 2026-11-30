@@ -75,6 +75,13 @@ chk("disposition label trimmed", f.outcomeLabel === "Info Requested", f.outcomeL
 chk("lead note read from Jack's field", f.leadNote === "Wants Business Central (40 users).");
 chk("Apollo lead note never reaches the prompt", !buildDraftPrompt(f, "Jack").includes("40 users") && !/BACKGROUND ON THE LEAD/.test(buildDraftPrompt(f, "Jack")));
 chk("template ignores the Apollo lead note", !/40 users/.test(templateDraft(f, "Jack").body));
+chk("user counts are flagged", findBannedPhrases("Business Central for your 40 users").includes("mentions users") && findBannedPhrases("licensing for 25 seats").includes("mentions users"));
+chk("a plain number isn't flagged", !findBannedPhrases("We can talk after the 12th.").includes("mentions users"));
+{
+  const u = templateDraft({ ...f, summary: "Dana is looking at Business Central for 25 users to replace SL. Dana wants pricing and to reconnect after the demo." }, "Jack");
+  chk("template strips user counts", !/\b25\b|users?/i.test(u.body), u.body);
+}
+chk("prompt forbids mentioning users", /Never mention users, user counts/.test(buildDraftPrompt(f, "Jack")));
 chk("a draft mentioning Apollo is flagged", findBannedPhrases("I saw in Apollo you wanted 40 users.").includes("talks about the notes/recording"));
 chk("new by default", f.status === "new");
 const worked = { ...f, status: "drafted" as const, draftSubject: "x", draftBody: "y", pastedNotes: "z" };
@@ -87,7 +94,7 @@ chk("pasted notes become the draft source", hasDraftSource({ ...noSummary, paste
 
 console.log("\nBanned words");
 chk("catches leverage + seamless", findBannedPhrases("We leverage a seamless setup").sort().join() === "leverage,seamless");
-chk("catches em dash and !", findBannedPhrases("Great — thanks!").includes("em dash") && findBannedPhrases("Great!").includes("exclamation point"));
+chk("catches em dash and !", findBannedPhrases("Great — thanks!").includes("dash") && findBannedPhrases("Great!").includes("exclamation point"));
 chk("whole words only (no hit inside 'gapsmith')", findBannedPhrases("the gapsmith family").length === 0);
 chk("clean text passes", findBannedPhrases("Thanks for the time today. Sounds like reporting is the sticking point.").length === 0);
 
@@ -124,18 +131,23 @@ const NOW = new Date(f.callAt); NOW.setDate(NOW.getDate() + 1);
 const t = templateDraft(f, "Jack", NOW);
 const paras = t.body.split("\n\n");
 chk("greeting on its own line", paras[0] === greetingLine("Dana"), paras[0]);
-chk("para 1: thanks + when + high-level recap", paras[1].startsWith("Thanks for taking the time to talk yesterday. We talked about how you're currently evaluating NetSuite"), paras[1]);
-chk("para 2: their pains", paras[2].startsWith("It sounded like") && /inventory tracking/.test(paras[2]), paras[2]);
-chk("para 3: next steps, theirs and ours", paras[3].startsWith("For next steps,") && /demo/i.test(paras[3]) && /our team/.test(paras[3]), paras[3]);
-chk("short close-out then name", paras[4] === CLOSE_OUT_LINE && paras[5] === "Jack", paras.slice(4).join(" | "));
-chk("six blocks (greeting, recap, pains, steps, close, name)", paras.length === 6, String(paras.length));
+chk("para 1: thanks + when + recap + pains", paras[1].startsWith("Thanks for taking the time to talk yesterday. We talked about how you're currently evaluating NetSuite") && /It sounded like/.test(paras[1]), paras[1]);
+chk("para 2: next steps (theirs and ours) + close-out", paras[2].startsWith("For next steps,") && /demo/i.test(paras[2]) && /our team/.test(paras[2]) && paras[2].endsWith(CLOSE_OUT_LINE), paras[2]);
+chk("greeting, two paragraphs, name", paras.length === 4 && paras[3] === "Jack", String(paras.length));
 chk("no sales paragraph about Dynamics", !/tends to do well/.test(t.body), t.body);
-chk("short", wordCount(t.body) <= 110, String(wordCount(t.body)));
+chk("90 words max", wordCount(t.body) <= 90, String(wordCount(t.body)));
+chk("no dashes anywhere", !/[-–—]/.test(t.subject + t.body), t.subject + " | " + t.body);
+{
+  const long = templateDraft({ ...f, summary: f.summary + " Dana said reporting is slow and manual every month. Dana is frustrated the team can't see stock across three warehouses. Dana will check budget with the CFO and send over current licensing after the demo." }, "Jack", NOW);
+  chk("long summary still lands at 90 words or less in two paragraphs", wordCount(long.body) <= 90 && long.body.split("\n\n").length === 4, String(wordCount(long.body)) + " " + long.body);
+}
+chk("dashes scrubbed from AI output", (() => { const d = parseDraftJson('{"subject":"BC Follow-up","body":"Hi Dana,\\n\\nThanks for the time — really. Our in-house team can help.\\n\\nJack"}'); return !!d && !/[-–—]/.test(d.subject + d.body) && /in house/.test(d.body); })());
+chk("checker flags a hyphen", findBannedPhrases("a follow-up").includes("dash"));
 chk("no banned words in template", findBannedPhrases(t.subject + " " + t.body).length === 0, findBannedPhrases(t.body).join());
 chk("recap is in second person", /you're currently evaluating/i.test(t.body), t.body);
 chk("no leftover third person", !/\b(She|Dana is|Jack reached)\b/.test(t.body), t.body);
 chk("doesn't say 'you asked for a follow-up email' inside the follow-up", !/follow-up email/i.test(t.body), t.body);
-chk("subject is lowercase and specific", t.subject === "business central follow-up", t.subject);
+chk("subject is lowercase and specific", t.subject === "business central follow up", t.subject);
 const tc = checkDraft(t.subject, t.body, f);
 chk("template passes the checker", tc.problems.length === 0 && !tc.hasUrl, tc.problems.join(" | "));
 console.log("\n--- template output ---\nSubject: " + t.subject + "\n\n" + t.body + "\n-----------------------");
