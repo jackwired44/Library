@@ -1,9 +1,51 @@
 import Papa from "papaparse";
-import type { ExportLabel } from "./detection";
+import { splitFullName, type ExportLabel } from "./detection";
 import type { ClaudeDownloadsNamespace } from "./claudeRuntime";
 
+// Per Jack (2026-11-30): "alot of the downloads from here are missing to
+// bring over last names … atleast half do this."
+//
+// NOT a scanning bug — measured on both real November files, every live
+// path (Main download, stored contact, All leads, campaign) splits names
+// correctly at 0-1%, and those are genuinely one-word names in the source.
+//
+// The rows at fault are STORED SNAPSHOTS. A Lead List row (ListedLeadRow)
+// and a Lead Library row (StoredRow) are both an ExportRow frozen at the
+// moment the lead was filed. Before the 2026-11-09 split fix, buildExportRow
+// put the WHOLE name in First Name and left Last Name blank, so every list
+// and filed file built before that date still carries that shape and still
+// downloads it today. leadLists.ts already knew — its dedupe comment names
+// "Adriana Urista-Firsich" in First Name — but only ever compensated when
+// MATCHING rows, never when writing one out.
+//
+// Fixed here, once, rather than at the six separate emit sites (Lists, the
+// Lead Library's two, the Refresher hand-off, the sequence comparison):
+// this is the single chokepoint every CSV download passes through, the same
+// reasoning stripGluedNull follows in parseCSVText. A site added later is
+// covered automatically instead of silently reintroducing the bug.
+//
+// Deliberately narrow — it only fires when the shape is unambiguously the
+// old one: the sheet has both name columns, Last Name is empty, and First
+// Name holds more than one word. A real one-word name ("Vinod") has no
+// space and is left exactly as it is. Nothing stored is rewritten; only
+// what is written out changes.
+function splitStoredFullName(rows: Record<string, unknown>[], columns: readonly string[]): Record<string, unknown>[] {
+  if (!columns.includes("First Name") || !columns.includes("Last Name")) return rows;
+  let touched = false;
+  const out = rows.map((r) => {
+    if (String(r["Last Name"] ?? "").trim()) return r;
+    const whole = String(r["First Name"] ?? "").replace(/\s+/g, " ").trim();
+    if (!whole.includes(" ")) return r;
+    touched = true;
+    const [first, last] = splitFullName(whole);
+    return { ...r, "First Name": first, "Last Name": last };
+  });
+  return touched ? out : rows;
+}
+
 export function toCSV(rows: Record<string, unknown>[], columns: readonly string[]): string {
-  return Papa.unparse({ fields: columns as string[], data: rows.map((r) => columns.map((c) => r[c] ?? "")) });
+  const data = splitStoredFullName(rows, columns);
+  return Papa.unparse({ fields: columns as string[], data: data.map((r) => columns.map((c) => r[c] ?? "")) });
 }
 
 function swapExtension(fileName: string, ext: string): string {

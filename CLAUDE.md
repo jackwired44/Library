@@ -9100,3 +9100,64 @@ being added to a sequence again from Lists or the Refresher. The lock
 already keeps them out of downloads, which is the main path, but the
 Refresher's own `blocked()` and the enrollment guard are where a
 belt-and-braces check would go.
+
+### 2026-11-30: downloads missing last names — repaired at the one chokepoint
+
+Per Jack: "alot of the downloads from here are missing to bring over last
+names", then "atleast half do this."
+
+**Measured before changing anything, and it is not a scanning bug.** Every
+LIVE export path was probed against his two real November files
+(`Book11-8.csv`, `Book11-17.csv`, 3,303 source rows):
+
+| path | Book11-8 | Book11-17 |
+|---|---|---|
+| Main Scanner download | 291 rows, 0 missing | 725 rows, 2 missing |
+| stored `lead.contact` | 3,198 leads, 9 (0%) | 2,020 leads, 18 (1%) |
+| All leads export | 9 (0%) | 18 (1%) |
+| campaign export | 9 (0%) | 18 (1%) |
+
+Every miss is a genuinely one-word name in the source (8 such rows in the
+files themselves). `buildExportRow`, `listRowFor` (ApolloStatus.tsx) and
+`campaignRow` (campaignExport.ts) all split correctly today.
+
+**The rows at fault are STORED SNAPSHOTS.** A Lead List row
+(`ListedLeadRow`) and a Lead Library row (`StoredRow`) are both an
+`ExportRow` frozen at the moment the lead was filed. Before the 2026-11-09
+split (`splitFullName` in `buildExportRow`), that shape put the WHOLE name
+in First Name and left Last Name blank — so every list and filed file built
+before that date still carries it and still downloads it. `leadLists.ts`
+already knew: its dedupe comment names "Adriana Urista-Firsich" sitting in
+First Name. It compensated when MATCHING a row and never when writing one
+out.
+
+**Fixed once, in `toCSV` (`lib/csv.ts`)** — the single chokepoint every CSV
+download passes through, the same reasoning `stripGluedNull` follows in
+`parseCSVText` — rather than at the six emit sites (Lists, the Lead
+Library's two, the Refresher hand-off, the sequence comparison, the
+campaign export). A site added later is covered automatically instead of
+silently reintroducing it.
+
+- **Deliberately narrow**: it fires only when the shape is unambiguously
+  the old one — the sheet carries BOTH name columns, Last Name is blank,
+  and First Name holds more than one word. A real one-word name ("Vinod")
+  has no space and is untouched; a row that already has a last name is
+  never re-split; a sheet with no Last Name column (the Apollo status,
+  comparison and verifier exports) passes through unchanged.
+- It uses `splitFullName` itself, so the repair and a live scan can never
+  disagree on the same name (comma form "Lee, Mary" → last, first;
+  suffix-aware).
+- **Nothing stored is rewritten** — only what is written out changes. Safe
+  for dedupe because `listNameKey` normalizes `first + " " + last`, so a
+  split row still matches its unsplit twin.
+- The Lead Library needed no second fix: both its download paths
+  (`handleDownload`, `getCombinedFolderExport`) already re-serialize from
+  `entry.rows` through `toCSV` rather than handing back the `rawText`
+  string frozen at file time.
+
+**Known, not changed:** Lists and the Lead Library still DISPLAY the whole
+name in their first-name cell for those legacy rows — only the CSV is
+repaired. Rewriting the saved rows in place is Jack's call.
+
+Suite `last-names` (16) — confirmed to fail 10 of 16 on the unfixed code
+before being kept.
