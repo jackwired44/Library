@@ -375,6 +375,8 @@ export const MAX_TRANSCRIPT_CHARS = 40000;
 export const greetingLine = (first: string) => `Hi ${first || "there"},`;
 export const thanksSentence = (when = "") => `Thanks for taking the time to talk${when ? ` ${when}` : ""}.`;
 export const CALL_OFFER_LINE = "If it would help, I'm happy to set up a call to walk through it.";
+// Short close-out, its own line before the name. Jack: "short email; close out".
+export const CLOSE_OUT_LINE = "Let me know if anything comes up before then.";
 
 // Local calendar day key, never UTC.
 const dayKey = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -504,15 +506,17 @@ export function buildDraftPrompt(f: FollowUp, senderFirstName: string, now: Date
     ``,
     `TODAY IS ${longDate(now)}. The call was ${f.callAt && !isNaN(new Date(f.callAt).getTime()) ? longDate(new Date(f.callAt)) : "recently"} ("${when || "recently"}").`,
     ``,
-    `STRUCTURE (plain text):`,
+    `STRUCTURE (plain text, short):`,
     `1. Greeting on its own line, exactly: "${greetingLine(greetingName)}"`,
-    `2. A paragraph that starts exactly "${thanksSentence(when)}" and then, in two or three sentences, says back what you heard: their main frustration or goal in their own words ("It sounded like the biggest frustration with…"), and the concrete detail behind it. Pick the one thing that mattered most to them; don't list everything.`,
-    `3. OPTIONAL, usually skip it. Only include a "why it fits" sentence when the notes give a real reason: they named a specific problem and you can say plainly where Dynamics does well for that exact problem, or they brought up integration, other Microsoft tools (Outlook, Teams, Excel, Microsoft 365, Power BI, Azure) or the Microsoft ecosystem themselves. Only in that second case may you say "That's where Dynamics tends to do well, since it works with the Microsoft tools your team already uses." Never add that line just because the call was about Dynamics. Never write vague callbacks like "it lines up with the budget and integration reasons you mentioned"; either name the specific thing or leave it out. If there's no real reason in the notes, skip this paragraph entirely and go straight to the next step.`,
-    `4. The next step (its own paragraph). If the notes mention a date, deadline or event (a decision date, a demo, a board meeting), compare it to today: if it has passed, ask plainly how it went ("Where did the comparison land?"); if it is still ahead, reference it. If they agreed to something specific, restate it. End with one low-key, specific offer tied to their situation ("If Dynamics is still in the mix, I'm happy to set up a call to walk through how it would handle your HR workflows."). Never invent a date, meeting, price or commitment.`,
-    `5. Sign off with just your first name on its own line: "${senderFirstName || "Jack"}"`,
+    `2. Thanks and high-level recap: start exactly "${thanksSentence(when)}" then one or two sentences on what the call was about at a high level (what they're looking at or working on). No detail yet.`,
+    `3. Their pains: one to three sentences recapping the specific problems or frustrations they described, in their words ("It sounded like the biggest frustration is…"). Only what's in the notes. If they described no real pain, skip this paragraph.`,
+    `4. Next steps: who does what and when. Say what they're doing (checking in with their team, finishing a demo, getting budget), what you're doing on our side (checking with our team, sending pricing, lining up a walkthrough), and any dates from the notes. If a date has already passed (compare to today), ask plainly how it went ("Where did the comparison land?"). If no step was agreed, propose one simple, specific one. Never invent a date, meeting, price or commitment.`,
+    `5. Close out on its own line, exactly: "${CLOSE_OUT_LINE}"`,
+    `6. Sign off with just your first name on its own line: "${senderFirstName || "Jack"}"`,
+    `Do not add a paragraph selling Dynamics or explaining why it fits. The only product claim ever allowed is that Dynamics works with the Microsoft tools they already use, and only inside the pains paragraph when they themselves raised integration or other Microsoft tools.`,
     ``,
     `RULES:`,
-    `- 80 to 130 words in the body. Short, plain sentences. Sounds like a real person typing, not marketing.`,
+    `- 60 to 110 words in the body. Short, plain sentences. Sounds like a real person typing, not marketing.`,
     `- Do not name Wired CIO or reintroduce yourself. Say "we".`,
     `- No title or company under your name. No links. No bullets. No em dashes. No exclamation points.`,
     `- Do not reintroduce yourself or the company. Do not say "I hope this finds you well".`,
@@ -529,12 +533,13 @@ export function buildDraftPrompt(f: FollowUp, senderFirstName: string, now: Date
       : []),
     `- Subject: 2 to 5 words, all lowercase, the product and what it's about plus "follow-up" (e.g. "dynamics hr follow-up", "business central follow-up"), never salesy.`,
     ``,
-    `STYLE REFERENCE (an email the rep liked; match its tone, shape and length, never its facts):`,
+    `STYLE REFERENCE (shape, tone and length only; never reuse its facts):`,
     `Subject: dynamics hr follow-up`,
     `Hi Sam,`,
-    `Thanks for taking the time to talk earlier this month. It sounded like the biggest frustration with your current HR system is how locked down it is. Your team can't add or update information without waiting on the vendor.`,
-    `That's where Dynamics tends to do well, since it works with the Microsoft tools your team already uses. And with your in-house team able to handle implementation, we can be as involved as you'd like, from a full build to support only where it helps.`,
-    `I know you were aiming to make a selection by November 12. Where did the comparison land? If Dynamics is still in the mix, I'm happy to set up a call to walk through how it would handle your HR workflows.`,
+    `Thanks for taking the time to talk earlier this month. We covered where you are with replacing your current HR system and where Dynamics could fit.`,
+    `It sounded like the biggest frustration is how locked down the current system is. Your team can't add or update information without waiting on the vendor.`,
+    `I know you were aiming to make a selection by November 12. Where did the comparison land? If Dynamics is still in the mix, check in with your team and I'll line up a walkthrough on our side of how it would handle your HR workflows.`,
+    `${CLOSE_OUT_LINE}`,
     `Jack`,
     ``,
     ...source,
@@ -618,14 +623,6 @@ export function toSecondPerson(summary: string, f: FollowUp, senderFirstName: st
   return s;
 }
 
-// One high-level "how we help" line per product line, for the template path.
-const PRODUCT_HELP: [RegExp, string][] = [
-  [/business central|\bbc\b|dynamics|\bd365\b|\bcrm\b|\berp\b/i, "That's where Dynamics tends to do well, since it works with the Microsoft products your team already uses, like Outlook, Teams and Excel."],
-  [/azure/i, "That's the kind of move we plan and run with teams regularly, and we can stay on to manage it after it's live or hand it back to your team."],
-  [/google workspace|gmail/i, "That's a move we handle often, from mail and files to getting your team comfortable on Microsoft 365 afterward."],
-  [/microsoft 365|\bm365\b|office 365|\bo365\b|licens/i, "That's something we take off people's plates often, from licensing to setup and day to day support, so there's one team to call for all of it."],
-  [/backup|disaster recovery/i, "That's where we can help, setting up and watching backup and recovery so you know exactly what's covered."],
-];
 
 export function templateDraft(f: FollowUp, senderFirstName: string, now: Date = new Date()): { subject: string; body: string } {
   // A raw transcript can't be turned into prose by a rewrite rule. Without
@@ -638,21 +635,17 @@ export function templateDraft(f: FollowUp, senderFirstName: string, now: Date = 
     .map((x) => x.trim())
     .filter(Boolean);
   const isNextStep = (x: string) => /follow[- ]?up|next step|reconnect|send|demo|call back|meeting|schedule|after/i.test(x);
-  const recap = sentences.filter((x) => !isNextStep(x)).slice(0, 3).join(" ");
+  const isPain = (x: string) => /frustrat|struggl|issue|problem|hard|difficult|slow|manual|limit|can'?t|cannot|unable|lack|pain|challenge|locked|outgrow|improve|replace|legacy|not working|waiting/i.test(x);
+  const notStep = sentences.filter((x) => !isNextStep(x));
+  const overview = notStep.find((x) => !isPain(x)) || notStep[0] || "";
+  const pains = notStep.filter((x) => x !== overview && isPain(x)).slice(0, 2).join(" ");
   const steps = sentences.filter(isNextStep).slice(0, 2).join(" ");
-  // The "why it fits" line only goes in when the call gave a reason for it.
-  // For Dynamics that means they brought up integration or other Microsoft
-  // tools; Jack: "only say this if … they mention it playing well with the
-  // ecosystem, don't just say it".
-  const ecosystem = /outlook|\bteams\b|excel|microsoft 365|\bm365\b|office 365|power ?bi|azure|sharepoint|integrat|ecosystem|work(?:s|ing)? (?:together|with)|connect(?:s|ed)? (?:to|with)/i.test(src);
-  const helpMatch = PRODUCT_HELP.find(([re]) => re.test(`${src} ${f.leadNote}`));
-  const isDynamics = !!helpMatch && helpMatch === PRODUCT_HELP[0];
-  const help = helpMatch && (!isDynamics || ecosystem) ? helpMatch : null;
   const paras = [
     greetingLine(f.firstName),
-    [thanksSentence(callWhenPhrase(f.callAt, now)), recap ? `It sounded like ${lowerFirst(recap)}` : ""].filter(Boolean).join(" "),
-    help ? help[1] : "",
-    `${steps ? `For next steps, ${lowerFirst(steps)} ` : ""}${CALL_OFFER_LINE}`,
+    [thanksSentence(callWhenPhrase(f.callAt, now)), overview ? `We talked about how ${lowerFirst(overview)}` : ""].filter(Boolean).join(" "),
+    pains ? `It sounded like ${lowerFirst(pains)}` : "",
+    steps ? `For next steps, ${lowerFirst(steps)} I'll check in with our team on my end and follow up.` : `For next steps, I'll check in with our team on my end. ${CALL_OFFER_LINE}`,
+    CLOSE_OUT_LINE,
     senderFirstName || "",
   ].filter(Boolean);
   return { subject, body: paras.join("\n\n") };

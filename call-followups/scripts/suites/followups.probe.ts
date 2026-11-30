@@ -1,7 +1,7 @@
 import {
   parseTrellusNote, resolveRange, filterCalls, latestCallPerContact, toFollowUp, mergeFollowUp,
   findBannedPhrases, checkDraft, templateDraft, buildDraftPrompt, parseDraftJson, findOutcomeByName,
-  hasDraftSource, greetingLine, thanksSentence, CALL_OFFER_LINE, callWhenPhrase, groupOutcomes, NO_OUTCOME, looksLikeTranscript, draftBasis, type ApolloCall, type CallOutcomeFacet,
+  hasDraftSource, wordCount, greetingLine, thanksSentence, CLOSE_OUT_LINE, callWhenPhrase, groupOutcomes, NO_OUTCOME, looksLikeTranscript, draftBasis, type ApolloCall, type CallOutcomeFacet,
 } from "../../src/lib/followups";
 
 let bad = 0;
@@ -121,21 +121,16 @@ const NOW = new Date(f.callAt); NOW.setDate(NOW.getDate() + 1);
 const t = templateDraft(f, "Jack", NOW);
 const paras = t.body.split("\n\n");
 chk("greeting on its own line", paras[0] === greetingLine("Dana"), paras[0]);
-chk("body opens with thanks + timing", paras[1].startsWith("Thanks for taking the time to talk yesterday. It sounded like"), paras[1]);
-chk("signed with the rep's first name", paras[paras.length - 1] === "Jack", paras[paras.length - 1]);
-chk("next-step paragraph ends with the call offer", paras[2].endsWith(CALL_OFFER_LINE), paras[2]);
-chk("four blocks when no fit reason (greeting, recap, next step, name)", paras.length === 4, String(paras.length));
-chk("no ecosystem line when they never brought it up", !/works with the Microsoft/.test(t.body), t.body);
-{
-  const eco = templateDraft({ ...f, summary: f.summary + " Dana wants something that integrates with Outlook and Teams." }, "Jack", NOW);
-  const ep = eco.body.split("\n\n");
-  chk("ecosystem line appears when they mention Outlook/Teams", ep.length === 5 && /That's where Dynamics tends to do well, since it works with the Microsoft products/.test(ep[2]), eco.body);
-}
-chk("prompt makes the fit paragraph optional and ecosystem-gated", /OPTIONAL, usually skip it/.test(buildDraftPrompt(f, "Jack", NOW)) && /Never add that line just because the call was about Dynamics/.test(buildDraftPrompt(f, "Jack", NOW)));
+chk("para 1: thanks + when + high-level recap", paras[1].startsWith("Thanks for taking the time to talk yesterday. We talked about how you're currently evaluating NetSuite"), paras[1]);
+chk("para 2: their pains", paras[2].startsWith("It sounded like") && /inventory tracking/.test(paras[2]), paras[2]);
+chk("para 3: next steps, theirs and ours", paras[3].startsWith("For next steps,") && /demo/i.test(paras[3]) && /our team/.test(paras[3]), paras[3]);
+chk("short close-out then name", paras[4] === CLOSE_OUT_LINE && paras[5] === "Jack", paras.slice(4).join(" | "));
+chk("six blocks (greeting, recap, pains, steps, close, name)", paras.length === 6, String(paras.length));
+chk("no sales paragraph about Dynamics", !/tends to do well/.test(t.body), t.body);
+chk("short", wordCount(t.body) <= 110, String(wordCount(t.body)));
 chk("no banned words in template", findBannedPhrases(t.subject + " " + t.body).length === 0, findBannedPhrases(t.body).join());
 chk("recap is in second person", /you're currently evaluating/i.test(t.body), t.body);
 chk("no leftover third person", !/\b(She|Dana is|Jack reached)\b/.test(t.body), t.body);
-chk("next steps mention the demo", /demo/i.test(paras[2]), paras[2]);
 chk("doesn't say 'you asked for a follow-up email' inside the follow-up", !/follow-up email/i.test(t.body), t.body);
 chk("subject is lowercase and specific", t.subject === "business central follow-up", t.subject);
 const tc = checkDraft(t.subject, t.body, f);
@@ -146,8 +141,8 @@ console.log("\nAI prompt + parsing");
 const prompt = buildDraftPrompt(f, "Jack", NOW);
 chk("prompt carries greeting + thanks", prompt.includes('"Hi Dana,"') && prompt.includes("Thanks for taking the time to talk yesterday."));
 chk("prompt tells the model today's date", /TODAY IS \w+day, /.test(prompt));
-chk("prompt asks to check whether a stated date has passed", /if it has passed, ask plainly how it went/.test(prompt));
-chk("prompt carries Jack's example as style only", prompt.includes("Where did the comparison land?") && /never its facts/.test(prompt));
+chk("prompt asks to check whether a stated date has passed", /If a date has already passed \(compare to today\), ask plainly how it went/.test(prompt));
+chk("prompt carries Jack's example as style only", prompt.includes("Where did the comparison land?") && /never reuse its facts/.test(prompt));
 chk("prompt carries the call notes", prompt.includes("Dynamics SL 2018"));
 chk("prompt asks for JSON", /ONLY a JSON object/.test(prompt));
 const pj = parseDraftJson('Sure: {"subject":"Business Central Next Steps","body":"Hi Dana,\\n\\nRecap.\\n\\nSteps.\\n\\nJack"}');
@@ -176,7 +171,7 @@ const tp = buildDraftPrompt(withT, "Jack", NOW);
 chk("prompt hands Claude the transcript as a transcript", tp.includes("CALL TRANSCRIPT") && tp.includes("three warehouses"));
 chk("prompt keeps the Trellus summary as orientation only", /TRELLUS SUMMARY \(orientation only/.test(tp) && tp.includes("Dynamics SL 2018"));
 chk("prompt says only agreed next steps count", /only counts as a next step if the prospect agreed/.test(tp));
-chk("transcript prompt keeps the same structure", tp.includes("Thanks for taking the time to talk yesterday.") && /That's where Dynamics tends to do well/.test(tp));
+chk("transcript prompt keeps the same structure", tp.includes("Thanks for taking the time to talk yesterday.") && tp.includes(CLOSE_OUT_LINE));
 const tt = templateDraft(withT, "Jack");
 chk("template never dumps raw transcript lines into the email", !/\d{1,2}:\d{2}/.test(tt.body) && !/Jack:/.test(tt.body), tt.body);
 chk("template falls back to the summary for a transcript", /evaluating NetSuite/.test(tt.body), tt.body);
