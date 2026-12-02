@@ -102,9 +102,13 @@ export async function loadApolloUsers(): Promise<{ me: ApolloUser | null; users:
   return { me, users };
 }
 
-// Reps always offered in the Rep picker, even before Apollo's user list
-// loads (Jack: "add in Carly Parks here also as a rep").
-export const KNOWN_REPS: ApolloUser[] = [{ id: "6a738903389433001cdab5da", name: "Carly Parks" }];
+// The only reps this tool is for (Jack: "just Carly and Jack is all that
+// is needed here"). The Rep picker offers these and nobody else, and the
+// combined option pulls only their calls.
+export const KNOWN_REPS: ApolloUser[] = [
+  { id: "68bf4ba5f68a0600194acd11", name: "Jack Snellgrove" },
+  { id: "6a738903389433001cdab5da", name: "Carly Parks" },
+];
 
 /* ------------------------------------------------------------------ */
 /* Email history: has anyone on the team emailed this person?          */

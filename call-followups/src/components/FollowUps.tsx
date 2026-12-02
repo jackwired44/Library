@@ -126,7 +126,9 @@ export default function FollowUps({ onMarkedSent }: Props) {
   const [preset, setPreset] = useState<RangePreset>(saved.preset || "last7");
   const [fromKey, setFromKey] = useState(saved.from || "");
   const [toKey, setToKey] = useState(saved.to || "");
-  const [userSel, setUserSel] = useState(saved.userId || ME);
+  const [userSel, setUserSel] = useState(() =>
+    !saved.userId || saved.userId === ME || saved.userId === ALL || KNOWN_REPS.some((u) => u.id === saved.userId) ? saved.userId || ME : ME
+  );
   const [outcomeSel, setOutcomeSel] = useState<string[] | null>(() => initialOutcomes(saved));
 
   const [rows, setRows] = useState<FollowUp[]>([]);
@@ -216,6 +218,9 @@ export default function FollowUps({ onMarkedSent }: Props) {
 
   const range = useMemo(() => resolveRange(preset, new Date(), fromKey, toKey), [preset, fromKey, toKey]);
   const resolvedUserId = userSel === ALL ? null : userSel === ME ? me?.id || null : userSel;
+  // Only Jack and Carly (plus whoever is signed in, in case it's neither).
+  const repIds = useMemo(() => new Set([...KNOWN_REPS.map((u) => u.id), ...(me ? [me.id] : [])]), [me]);
+  const repOptions = useMemo(() => KNOWN_REPS.filter((u) => u.id !== me?.id), [me]);
 
   function updateFacets(list: CallOutcomeFacet[]) {
     if (!list.length) return;
@@ -258,6 +263,7 @@ export default function FollowUps({ onMarkedSent }: Props) {
         if (Number.isNaN(t) || t < range.startMs || t > range.endMs) return false;
         if (!outcomeMatch(r)) return false;
         if (userSel !== ALL && resolvedUserId && r.userId !== resolvedUserId) return false;
+        if (userSel === ALL && r.userId && !repIds.has(r.userId)) return false;
         if (lastPullKeys && !lastPullKeys.has(r.callId)) return false;
         if (!showDone && (r.status === "sent" || r.status === "skipped")) return false;
         return true;
@@ -323,11 +329,12 @@ export default function FollowUps({ onMarkedSent }: Props) {
         outcomeIds = def ? [def] : [];
         setOutcomeSel(outcomeIds);
       }
+      const repSet = new Set([...KNOWN_REPS.map((u) => u.id), ...(meNow ? [meNow.id] : [])]);
       const matched: ApolloCall[] = filterCalls(res.calls, {
         outcomeIds,
         userId: uid,
         range,
-      });
+      }).filter((c) => uid || !c.user_id || repSet.has(c.user_id));
       const grouped = latestCallPerContact(matched);
       const byId = new Map(rows.map((r) => [r.callId, r]));
       const fresh = grouped.map(({ call, count }) => mergeFollowUp(byId.get(call.id), toFollowUp(call, count, res.facets)));
@@ -340,7 +347,7 @@ export default function FollowUps({ onMarkedSent }: Props) {
       setLastPullKeys(new Set(fresh.map((f) => f.callId)));
       void checkEmailHistory(fresh, usersNow);
       const oldest = res.calls.length ? new Date(Math.min(...res.calls.map((c) => Date.parse(c.start_time || "") || Infinity))) : null;
-      const who = uid ? usersNow.find((u) => u.id === uid)?.name || meNow?.name || "selected user" : "everyone";
+      const who = uid ? usersNow.find((u) => u.id === uid)?.name || KNOWN_REPS.find((u) => u.id === uid)?.name || meNow?.name || "selected user" : "Jack + Carly";
       setPullNote(
         `Scanned ${res.scanned.toLocaleString()} calls for ${who}` +
           (oldest ? ` back to ${oldest.toLocaleDateString(undefined, { month: "short", day: "numeric" })}` : "") +
@@ -384,10 +391,10 @@ export default function FollowUps({ onMarkedSent }: Props) {
           Rep
           <select className="field" value={userSel} onChange={(e) => { setUserSel(e.target.value); setLastPullKeys(null); }} aria-label="Rep">
             <option value={ME}>{me ? `Me (${me.name})` : "Me"}</option>
-            {users.filter((u) => u.id !== me?.id).map((u) => (
+            {repOptions.map((u) => (
               <option key={u.id} value={u.id}>{u.name}</option>
             ))}
-            <option value={ALL}>Everyone</option>
+            <option value={ALL}>Jack + Carly</option>
           </select>
         </label>
         <DispositionPicker

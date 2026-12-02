@@ -89,7 +89,10 @@ const MOCK = () => {
   ok('defaults to Last 7 days', await page.locator('.seg-btn.active').innerText() === 'Last 7 days');
 
   // Disposition picker: lists every Apollo disposition before any pull.
-  ok('Carly is a rep before any pull', /Carly/.test(await page.locator('select[aria-label="Rep"]').innerText()), await page.locator('select[aria-label="Rep"]').innerText());
+  {
+    const reps = await page.locator('select[aria-label="Rep"] option').allInnerTexts();
+    ok('Rep picker is only Jack and Carly', reps.length <= 4 && /^Me/.test(reps[0]) && reps.includes('Carly Parks') && reps.includes('Jack + Carly') && !reps.some((x) => /Carly Test/.test(x)), reps.join(' | '));
+  }
   ok('picker defaults to Info Requested', /Info Requested/.test(await page.locator('button[aria-label="Dispositions"]').innerText()));
   await page.click('button[aria-label="Dispositions"]'); await sleep(600);
   const pop = await page.locator('.fu-pop').innerText();
