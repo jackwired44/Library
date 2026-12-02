@@ -59,7 +59,8 @@ through the Artifact `sample` capability. Without it, a labeled
 ## Runtime capabilities (restate ALL of them on every publish)
 
 - `mcp`: Apollo.io `apollo_phone_calls_search`, `apollo_users_api_profile`,
-  `apollo_users_search`; Microsoft 365 `outlook_create_draft` only.
+  `apollo_users_search`, `apollo_contacts_activity_history`; Microsoft 365
+  `outlook_create_draft`, `outlook_email_search`. No send tool, ever.
 - `sample`: Claude drafting.
 - `db` + `user`: statuses, drafts and pasted notes saved under the
   viewer's private path, so they follow you across devices. Outside a
@@ -88,3 +89,32 @@ date ranges, call selection, one row per contact, sticky merge, banned
 words, email structure). `followups-ui.cjs` drives the built page in
 Chromium with Apollo, Outlook and Claude mocked in the shapes observed
 from the live connectors. It needs Playwright resolvable from this folder.
+
+## Sent tracking and email history
+
+- **Sent** on a row records the send (time + subject), drops it from the
+  queue, and becomes that contact's last email touchpoint. Undo for 8s.
+- After every pull (and on **Check emails**) the page reads, per contact,
+  Apollo's activity history (emails anyone on the team sent from Apollo,
+  Carly included) and the viewer's own Outlook (emails to their address).
+  Another rep's Outlook mailbox is not visible from this connector.
+  An email found AFTER the call marks the follow-up sent automatically
+  ("Found in Outlook/Apollo" in the sent log). Read only.
+- Carly Parks is pinned in the Rep picker; the full rep list loads on open.
+
+## Editable prompt
+
+**✎ Prompt** edits the writing instructions (structure, style, example),
+with `{{placeholders}}` filled per call. Saved to the viewer's private db
+path (`setting_writing_instructions`). The rules Jack made non-negotiable
+(no dashes, no user counts, never mention notes/Apollo, banned words) are
+`ALWAYS_RULES` and are appended to every prompt regardless of edits.
+
+## Trellus transcripts
+
+Apollo holds none. The Trellus Call Data API does: the id in the
+`app.trellus.ai/transcripts?id=` link Apollo stores IS the Trellus
+`session_id`; `GET https://rpt-2.trellus.ai/session` with `x-session-id`
+and `x-proto-as-json: true` returns `turnData.texts/isCustomers/starts`.
+Verified live. The published page can't call it (no Trellus connector), so
+in the page the transcript is still pasted.

@@ -79,3 +79,32 @@ export async function saveRow<T extends { callId: string }>(row: T): Promise<voi
     tx.onabort = () => { db.close(); reject(tx.error || new Error("Storage is full.")); };
   });
 }
+
+// Small per-viewer settings (the editable prompt). Same private cloud path
+// as the rows (docs named setting_*, never fu_*), else localStorage.
+export async function loadSetting(key: string): Promise<string | null> {
+  const col = await cloud();
+  if (col) {
+    try {
+      const d = await col.doc(`setting_${key}`).get();
+      const v = d.exists ? (d.data() as { value?: unknown }).value : null;
+      return typeof v === "string" ? v : null;
+    } catch {
+      return null;
+    }
+  }
+  try { return localStorage.getItem(`followups.setting.${key}`); } catch { return null; }
+}
+
+export async function saveSetting(key: string, value: string | null): Promise<void> {
+  const col = await cloud();
+  if (col) {
+    if (value === null) await col.doc(`setting_${key}`).delete();
+    else await col.doc(`setting_${key}`).set({ value, updatedAt: new Date().toISOString() });
+    return;
+  }
+  try {
+    if (value === null) localStorage.removeItem(`followups.setting.${key}`);
+    else localStorage.setItem(`followups.setting.${key}`, value);
+  } catch { /* private window: setting lasts this page load only */ }
+}

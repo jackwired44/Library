@@ -272,6 +272,25 @@ export interface FollowUp {
   outlookDraftId?: string;
   outlookWebLink?: string;
   sentAt?: string;
+  // Subject of the email that went out, kept with the send for the log.
+  sentSubject?: string;
+  // How it was marked sent: the Sent button, or found in Outlook/Apollo.
+  sentVia?: "manual" | "outlook" | "apollo";
+  // Every email the team has sent this person, from Apollo + Outlook.
+  emailHistory?: EmailHistory;
+}
+
+export interface PastEmail {
+  at: string;
+  subject?: string;
+  by: string;
+  source: "apollo" | "outlook";
+}
+
+export interface EmailHistory {
+  checkedAt: string;
+  emails: PastEmail[]; // newest first
+  errors: string[];
 }
 
 export function toFollowUp(call: ApolloCall, count: number, facets: CallOutcomeFacet[]): FollowUp {
@@ -303,11 +322,97 @@ export function toFollowUp(call: ApolloCall, count: number, facets: CallOutcomeF
 
 const STICKY: (keyof FollowUp)[] = [
   "status", "pastedNotes", "draftSubject", "draftBody", "draftSource", "draftBasis",
-  "draftedAt", "outlookDraftId", "outlookWebLink", "sentAt",
+  "draftedAt", "outlookDraftId", "outlookWebLink", "sentAt", "sentSubject", "sentVia", "emailHistory",
 ];
 
 // A refresh updates what Apollo knows (summary, contact details, call
 // count) but never touches Jack's own work on a row.
+/* ------------------------------------------------------------------ */
+/* Sent tracking: last email touchpoint per contact                    */
+/* ------------------------------------------------------------------ */
+
+// One person across many calls: Apollo contact id, else their email.
+export const contactKeyOf = (r: FollowUp) => r.apolloContactId || (r.email || "").trim().toLowerCase() || `call:${r.callId}`;
+
+export interface EmailTouch {
+  at: string;
+  subject?: string;
+  callId: string;
+  count: number;
+  by?: string;
+  source?: "apollo" | "outlook" | "manual";
+}
+
+// The most recent follow-up marked Sent for each contact, plus how many
+// have been sent to them in total. Only Sent counts (not drafted/skipped).
+export function lastEmailTouchByContact(rows: FollowUp[]): Map<string, EmailTouch> {
+  const out = new Map<string, EmailTouch>();
+  // Emails found in Apollo/Outlook count as touchpoints too.
+  for (const r of rows) {
+    const newest = r.emailHistory?.emails[0];
+    if (!newest) continue;
+    const k = contactKeyOf(r);
+    const prev = out.get(k);
+    if (!prev || newest.at > prev.at) out.set(k, { at: newest.at, subject: newest.subject, callId: r.callId, count: Math.max(prev?.count || 0, r.emailHistory!.emails.length), by: newest.by, source: newest.source });
+  }
+  for (const r of rows) {
+    if (r.status !== "sent" || !r.sentAt || isNaN(new Date(r.sentAt).getTime())) continue;
+    // Auto-detected sends are already counted from the history above.
+    if (r.sentVia === "outlook" || r.sentVia === "apollo") continue;
+    const k = contactKeyOf(r);
+    const prev = out.get(k);
+    const count = (prev?.count || 0) + 1;
+    if (!prev || new Date(r.sentAt) > new Date(prev.at)) out.set(k, { at: r.sentAt, subject: r.sentSubject || r.draftSubject, callId: r.callId, count, by: r.callerName || undefined, source: "manual" });
+    else out.set(k, { ...prev, count });
+  }
+  return out;
+}
+
+// Whole local days since an instant: 0 = today.
+export function daysSince(iso: string, now: Date = new Date()): number {
+  const t = new Date(iso);
+  const a = new Date(t.getFullYear(), t.getMonth(), t.getDate(), 12).getTime();
+  const b = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12).getTime();
+  return Math.max(0, Math.round((b - a) / 86400000));
+}
+
+export const daysAgoLabel = (iso: string, now: Date = new Date()) => {
+  const d = daysSince(iso, now);
+  return d === 0 ? "today" : d === 1 ? "yesterday" : `${d} days ago`;
+};
+
+export function markSent(r: FollowUp, at: Date = new Date()): FollowUp {
+  return { ...r, status: "sent", sentAt: at.toISOString(), sentSubject: r.draftSubject || r.sentSubject, sentVia: "manual" };
+}
+
+// Applies a fresh email history to a row. If someone on the team emailed
+// them AFTER this call, the follow-up went out: mark it sent automatically,
+// dated from that email, so the queue and the scorecard stay honest even
+// when the Sent button is forgotten.
+export function applyEmailHistory(r: FollowUp, h: EmailHistory): FollowUp {
+  const next: FollowUp = { ...r, emailHistory: h };
+  if (r.status === "sent" || r.status === "skipped") return next;
+  const callMs = Date.parse(r.callAt);
+  const after = h.emails.filter((e) => Number.isFinite(callMs) && Date.parse(e.at) >= callMs);
+  if (!after.length) return next;
+  const first = after[after.length - 1]; // earliest email after the call
+  return { ...next, status: "sent", sentAt: first.at, sentSubject: first.subject, sentVia: first.source };
+}
+
+// Everyone who has ever emailed them, with a count per person and source.
+export function emailedBy(h: EmailHistory | undefined): { by: string; count: number; sources: string[]; lastAt: string }[] {
+  const m = new Map<string, { by: string; count: number; sources: Set<string>; lastAt: string }>();
+  for (const e of h?.emails || []) {
+    const k = e.by.toLowerCase();
+    const cur = m.get(k) || { by: e.by, count: 0, sources: new Set<string>(), lastAt: e.at };
+    cur.count++;
+    cur.sources.add(e.source === "apollo" ? "Apollo" : "Outlook");
+    if (e.at > cur.lastAt) cur.lastAt = e.at;
+    m.set(k, cur);
+  }
+  return [...m.values()].map((x) => ({ ...x, sources: [...x.sources] })).sort((a, b) => b.lastAt.localeCompare(a.lastAt));
+}
+
 export function mergeFollowUp(existing: FollowUp | undefined, fresh: FollowUp): FollowUp {
   if (!existing) return fresh;
   const out = { ...fresh } as Record<string, unknown>;
@@ -513,65 +618,107 @@ export function normalizeBody(body: string): string {
 /* The AI prompt                                                       */
 /* ------------------------------------------------------------------ */
 
-export function buildDraftPrompt(f: FollowUp, senderFirstName: string, now: Date = new Date()): string {
+// The part of the prompt Jack can edit in the tool (Prompt panel). It's
+// plain text with {{placeholders}} filled in per call. The rules Jack has
+// already made non-negotiable (ALWAYS_RULES) are not in here: they're
+// added after it on every draft, so an edit can't drop them by accident.
+export const PROMPT_PLACEHOLDERS: { token: string; meaning: string }[] = [
+  { token: "{{first_name}}", meaning: "their first name (from Apollo)" },
+  { token: "{{when}}", meaning: "when you spoke: today, yesterday, last week…" },
+  { token: "{{today}}", meaning: "today's date" },
+  { token: "{{call_date}}", meaning: "the date of the call" },
+  { token: "{{sender}}", meaning: "your first name" },
+  { token: "{{greeting}}", meaning: "the greeting line, e.g. Hi Dana," },
+  { token: "{{thanks}}", meaning: "the opening thanks sentence" },
+  { token: "{{close_out}}", meaning: "the close-out line" },
+  { token: "{{max_words}}", meaning: "the word limit" },
+];
+
+export const DEFAULT_WRITING_INSTRUCTIONS = [
+  `STRUCTURE (plain text). Greeting line, then EXACTLY TWO short paragraphs that read as normal flowing prose, then your name. Do not split ideas into one-sentence paragraphs.`,
+  `- Greeting on its own line, exactly: "{{greeting}}"`,
+  `- Paragraph 1: start exactly "{{thanks}}" then a sentence on what the call was about at a high level, then the specific pains or frustrations they described, in their words ("It sounded like the biggest frustration is…"). Only what's in the notes.`,
+  `- Paragraph 2: next steps, who does what and when: what they're doing (checking in with their team, finishing a demo, getting budget), what you're doing on our side (checking with our team, sending pricing, lining up a walkthrough), and any dates from the notes. If a date has already passed (compare to today), ask plainly how it went ("Where did the comparison land?"). If no step was agreed, propose one simple, specific one. Never invent a date, meeting, price or commitment. End this paragraph with exactly: "{{close_out}}"`,
+  `- Sign off with just your first name on its own line: "{{sender}}"`,
+  `Do not add a paragraph selling Dynamics or explaining why it fits. The only product claim ever allowed is that Dynamics works with the Microsoft tools they already use, and only when they themselves raised integration or other Microsoft tools.`,
+  ``,
+  `STYLE:`,
+  `- {{max_words}} words maximum for the whole email. Short, plain sentences. Sounds like a real person typing, not marketing.`,
+  `- Do not name Wired CIO or reintroduce yourself. Say "we". Do not say "I hope this finds you well".`,
+  `- Never pad with summary-of-a-summary lines ("it lines up with what you mentioned", "that fits what you're looking for"). Every sentence says something specific.`,
+  `- If the notes are thin, write a shorter email using only what's there. Don't pad.`,
+  `- Subject: 2 to 5 words, all lowercase, the product and what it's about plus "follow up" (e.g. "dynamics hr follow up", "business central follow up"), never salesy.`,
+  ``,
+  `STYLE REFERENCE (shape, tone and length only; never reuse its facts):`,
+  `Subject: dynamics hr follow up`,
+  `Hi Sam,`,
+  `Thanks for taking the time to talk earlier this month. We covered where you are with replacing your HR system, and it sounded like the biggest frustration is how locked down it is, since your team can't update information without waiting on the vendor.`,
+  `I know you were aiming to pick a system by November 12, so where did the comparison land? If Dynamics is still in the mix, check in with your team and I'll line up a walkthrough on our side. {{close_out}}`,
+  `Jack`,
+].join("\n");
+
+// Rules every draft gets no matter what the editable instructions say.
+export const ALWAYS_RULES = [
+  `- No title or company under your name. No links. No bullets. No dashes or hyphens of any kind, anywhere, including the subject (write "follow up", "in house"). No exclamation points.`,
+  `- Never use these words or phrases: ${BANNED_PHRASES.join(", ")}.`,
+  `- No fear or urgency language. No made-up pain points, numbers, or claims about competitors.`,
+  `- Never mention users, user counts, seat counts or license counts, even if the call notes include them.`,
+  `- Use ONLY what came from this call. Never mention Apollo, CRM records or lead notes.`,
+  `- NEVER mention the notes, the recording, a transcript, a link, or anything you couldn't find or don't know. Never say you don't want to put words in their mouth. The prospect must not be able to tell what you were working from.`,
+];
+
+export function fillPromptPlaceholders(tpl: string, vars: Record<string, string>): string {
+  return tpl.replace(/\{\{\s*([a-z_]+)\s*\}\}/gi, (m, k: string) => (k.toLowerCase() in vars ? vars[k.toLowerCase()] : m));
+}
+
+export function buildDraftPrompt(f: FollowUp, senderFirstName: string, now: Date = new Date(), instructions: string = DEFAULT_WRITING_INSTRUCTIONS): string {
   const greetingName = f.firstName;
   const when = callWhenPhrase(f.callAt, now);
   const basis = draftBasis(f);
   const transcript = basis === "transcript";
+  const callDate = f.callAt && !isNaN(new Date(f.callAt).getTime()) ? longDate(new Date(f.callAt)) : "recently";
+  const vars: Record<string, string> = {
+    first_name: greetingName || "there",
+    when: when || "recently",
+    today: longDate(now),
+    call_date: callDate,
+    sender: senderFirstName || "Jack",
+    greeting: greetingLine(greetingName),
+    thanks: thanksSentence(when),
+    close_out: CLOSE_OUT_LINE,
+    max_words: String(MAX_WORDS),
+  };
+  const editable = fillPromptPlaceholders((instructions || "").trim() || DEFAULT_WRITING_INSTRUCTIONS, vars);
   const source = transcript
     ? [
         `CALL TRANSCRIPT (raw and word for word; ${senderFirstName || "the rep"} is the rep, ${greetingName || "the prospect"} is the prospect):`,
         (f.pastedNotes || "").trim().slice(0, MAX_TRANSCRIPT_CHARS),
-        ``,
-        f.summary.trim() ? `TRELLUS SUMMARY (orientation only; where it disagrees with the transcript, the transcript wins):\n${f.summary.trim()}\n` : "",
+        f.summary.trim() ? `\nTRELLUS SUMMARY (orientation only; where it disagrees with the transcript, the transcript wins):\n${f.summary.trim()}` : null,
       ]
-    : [`CALL NOTES (${basis === "notes" ? "written by the rep after the call" : "from the call recording summary"}):`, draftSource(f), ``];
+    : [`CALL NOTES (${basis === "notes" ? "written by the rep after the call" : "from the call recording summary"}):`, draftSource(f)];
   return [
     `You are ${senderFirstName || "the rep"}, a salesperson at Wired CIO, an IT company that does Microsoft Dynamics 365 / Business Central implementations, custom CRM/ERP builds and integrations, Microsoft 365 and Azure, managed IT, backup, and compliance support for small and midsize businesses.`,
-    `You just got off a phone call. Write the follow-up email you would type yourself right after hanging up.`,
+    `You're following up on a phone call you had with them. Write the follow-up email you would type yourself.`,
+    `TODAY IS ${longDate(now)}. The call was ${callDate} ("${when || "recently"}").`,
     ``,
-    `TODAY IS ${longDate(now)}. The call was ${f.callAt && !isNaN(new Date(f.callAt).getTime()) ? longDate(new Date(f.callAt)) : "recently"} ("${when || "recently"}").`,
+    editable,
     ``,
-    `STRUCTURE (plain text). Greeting line, then EXACTLY TWO short paragraphs that read as normal flowing prose, then your name. Do not split ideas into one-sentence paragraphs.`,
-    `- Greeting on its own line, exactly: "${greetingLine(greetingName)}"`,
-    `- Paragraph 1: start exactly "${thanksSentence(when)}" then a sentence on what the call was about at a high level, then the specific pains or frustrations they described, in their words ("It sounded like the biggest frustration is…"). Only what's in the notes.`,
-    `- Paragraph 2: next steps, who does what and when: what they're doing (checking in with their team, finishing a demo, getting budget), what you're doing on our side (checking with our team, sending pricing, lining up a walkthrough), and any dates from the notes. If a date has already passed (compare to today), ask plainly how it went ("Where did the comparison land?"). If no step was agreed, propose one simple, specific one. Never invent a date, meeting, price or commitment. End this paragraph with exactly: "${CLOSE_OUT_LINE}"`,
-    `- Sign off with just your first name on its own line: "${senderFirstName || "Jack"}"`,
-    `Do not add a paragraph selling Dynamics or explaining why it fits. The only product claim ever allowed is that Dynamics works with the Microsoft tools they already use, and only when they themselves raised integration or other Microsoft tools.`,
-    ``,
-    `RULES:`,
-    `- ${MAX_WORDS} words maximum for the whole email. Short, plain sentences. Sounds like a real person typing, not marketing.`,
-    `- Do not name Wired CIO or reintroduce yourself. Say "we".`,
-    `- No title or company under your name. No links. No bullets. No dashes or hyphens of any kind, anywhere, including the subject (write "follow up", "in house"). No exclamation points.`,
-    `- Do not reintroduce yourself or the company. Do not say "I hope this finds you well".`,
-    `- Never pad with summary-of-a-summary lines ("it lines up with what you mentioned", "that fits what you're looking for"). Every sentence says something specific.`,
-    `- Never use these words or phrases: ${BANNED_PHRASES.join(", ")}.`,
-    `- No fear or urgency language. No made-up pain points, numbers, or claims about competitors.`,
-    `- If the notes are thin, write a shorter email using only what's there. Don't pad.`,
-    `- Never mention users, user counts, seat counts or license counts, even if the call notes include them.`,
-    `- Use ONLY what came from this call. Never mention Apollo, CRM records or lead notes.`,
-    `- NEVER mention the notes, the recording, a transcript, a link, or anything you couldn't find or don't know. Never say you don't want to put words in their mouth. The prospect must not be able to tell what you were working from. Just write the email from what you have.`,
+    `ALWAYS (these override anything above):`,
+    ...ALWAYS_RULES,
     ...(transcript
       ? [
           `- Speech to text often misspells names. Always call them ${greetingName || "by the greeting name"} exactly as given above, never a spelling from the transcript or summary.`,
-          `- This is a raw transcript. Build the recap and next steps from what ${greetingName || "the prospect"} actually said, in their phrasing. A detail they cared about (a system, a date, a number, a problem in their words) is worth more than a general summary.`,
+          `- This is a raw transcript. Build the recap and next steps from what ${greetingName || "the prospect"} actually said, in their phrasing. A detail they cared about (a system, a date, a problem in their words) is worth more than a general summary.`,
           `- Ignore greetings, small talk, voicemail, hold music and transcription glitches. Something the rep proposed only counts as a next step if the prospect agreed to it on the call.`,
         ]
       : []),
-    `- Subject: 2 to 5 words, all lowercase, the product and what it's about plus "follow up" (e.g. "dynamics hr follow up", "business central follow up"), never salesy.`,
-    ``,
-    `STYLE REFERENCE (shape, tone and length only; never reuse its facts):`,
-    `Subject: dynamics hr follow up`,
-    `Hi Sam,`,
-    `Thanks for taking the time to talk earlier this month. We covered where you are with replacing your HR system, and it sounded like the biggest frustration is how locked down it is, since your team can't update information without waiting on the vendor.`,
-    `I know you were aiming to pick a system by November 12, so where did the comparison land? If Dynamics is still in the mix, check in with your team and I'll line up a walkthrough on our side. ${CLOSE_OUT_LINE}`,
-    `Jack`,
     ``,
     ...source,
+    ``,
     `THEM: ${f.name || "unknown"}${f.title ? `, ${f.title}` : ""}${f.company ? ` at ${f.company}` : ""}.`,
     ``,
     `Respond with ONLY a JSON object: {"subject": "...", "body": "..."} where body uses \\n\\n between paragraphs.`,
-  ].filter((l) => l !== "").join("\n");
+  ].filter((l): l is string => l !== null).join("\n");
 }
 
 export function parseDraftJson(raw: unknown): { subject: string; body: string } | null {

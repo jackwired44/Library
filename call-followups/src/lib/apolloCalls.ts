@@ -11,7 +11,7 @@ import { useCapability, describeConnectorError, type ClaudeMcpNamespace, type Cl
 
 const getMcp = () => useCapability<ClaudeMcpNamespace>("mcp");
 const describeApolloError = (err: unknown) => describeConnectorError(err, "Apollo");
-import type { ApolloCall, CallOutcomeFacet } from "./followups";
+import type { ApolloCall, CallOutcomeFacet, EmailHistory } from "./followups";
 import { callTimeMs } from "./followups";
 
 export const MAX_PAGES = 60;
@@ -97,8 +97,86 @@ export async function loadApolloUsers(): Promise<{ me: ApolloUser | null; users:
   } catch {
     // Same: the picker falls back to "Me" + "Everyone".
   }
+  for (const k of KNOWN_REPS) if (!users.some((u) => u.id === k.id)) users.push(k);
   users.sort((a, b) => a.name.localeCompare(b.name));
   return { me, users };
+}
+
+// Reps always offered in the Rep picker, even before Apollo's user list
+// loads (Jack: "add in Carly Parks here also as a rep").
+export const KNOWN_REPS: ApolloUser[] = [{ id: "6a738903389433001cdab5da", name: "Carly Parks" }];
+
+/* ------------------------------------------------------------------ */
+/* Email history: has anyone on the team emailed this person?          */
+/* ------------------------------------------------------------------ */
+
+// Two sources, read only:
+// - Apollo activity history for the contact (emails sent from Apollo by
+//   anyone on the team, so Carly's Apollo emails show up here).
+// - The viewer's own Outlook (emails they sent to the person's address).
+//   Another rep's Outlook mailbox isn't visible from this connector.
+export async function loadEmailHistory(
+  contactId: string | null,
+  email: string,
+  users: ApolloUser[]
+): Promise<EmailHistory> {
+  const mcp = await getMcp();
+  const out: EmailHistory = { checkedAt: new Date().toISOString(), emails: [], errors: [] };
+  if (!mcp) { out.errors.push("Not available in this view."); return out; }
+  const nameOf = (id: unknown) => users.find((u) => u.id === id)?.name || "Someone on your team";
+
+  if (contactId) {
+    try {
+      const h = await findTool(mcp, /apollo/i, "contacts_activity_history");
+      if (!h) out.errors.push("Apollo email history isn't granted to this page.");
+      else {
+        const p = payloadOf(await mcp.callTool(h.server, h.tool, { contact_id: contactId, types: ["emailer_message"], later_than_date: "2020-01-01T00:00:00Z", per_page: 20 }));
+        const acts = Array.isArray(p.activities) ? (p.activities as Record<string, unknown>[]) : [];
+        for (const a of acts) {
+          if (a.type && a.type !== "emailer_message") continue;
+          const at = typeof a.completed_at === "string" ? a.completed_at : null;
+          if (!at) continue; // scheduled/failed/draft, not sent
+          out.emails.push({ at, subject: typeof a.subject === "string" ? a.subject : undefined, by: nameOf(a.user_id), source: "apollo" });
+        }
+      }
+    } catch (err) {
+      out.errors.push(describeConnectorError(err, "Apollo"));
+    }
+  }
+
+  if (email) {
+    try {
+      const h = await findTool(mcp, /microsoft|outlook|m365|office/i, "email_search");
+      if (!h) out.errors.push("Outlook search isn't granted to this page.");
+      else {
+        const res = await mcp.callTool(h.server, h.tool, { recipient: email, limit: 25 });
+        for (const m of outlookItems(res?.payload)) {
+          const at = (m.sentDateTime || m.receivedDateTime) as string | undefined;
+          const sender = String(m.sender || "").toLowerCase();
+          if (!at || !sender || sender === email.toLowerCase()) continue; // their own emails aren't ours
+          out.emails.push({ at, subject: typeof m.subject === "string" ? m.subject : undefined, by: String(m.senderName || m.sender), source: "outlook" });
+        }
+      }
+    } catch (err) {
+      out.errors.push(describeConnectorError(err, "Microsoft 365"));
+    }
+  }
+  out.emails.sort((a, b) => b.at.localeCompare(a.at));
+  return out;
+}
+
+// Outlook search results arrive as an array, a wrapped list, or (one hit)
+// a single message object. Read all three.
+export function outlookItems(payload: unknown): Record<string, unknown>[] {
+  let p: unknown = payload;
+  if (typeof p === "string") { try { p = JSON.parse(p); } catch { return []; } }
+  if (Array.isArray(p)) return p.filter((x) => x && typeof x === "object" && "subject" in (x as object)) as Record<string, unknown>[];
+  if (p && typeof p === "object") {
+    const o = p as Record<string, unknown>;
+    for (const k of ["messages", "value", "results", "items", "emails"]) if (Array.isArray(o[k])) return outlookItems(o[k]);
+    if ("subject" in o) return [o];
+  }
+  return [];
 }
 
 /* ------------------------------------------------------------------ */

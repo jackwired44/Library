@@ -1,7 +1,7 @@
 import {
   parseTrellusNote, resolveRange, filterCalls, latestCallPerContact, toFollowUp, mergeFollowUp,
   findBannedPhrases, checkDraft, templateDraft, buildDraftPrompt, parseDraftJson, findOutcomeByName,
-  hasDraftSource, wordCount, greetingLine, thanksSentence, CLOSE_OUT_LINE, callWhenPhrase, groupOutcomes, NO_OUTCOME, looksLikeTranscript, draftBasis, type ApolloCall, type CallOutcomeFacet,
+  hasDraftSource, wordCount, applyEmailHistory, emailedBy, fillPromptPlaceholders, DEFAULT_WRITING_INSTRUCTIONS, markSent, lastEmailTouchByContact, contactKeyOf, daysAgoLabel, greetingLine, thanksSentence, CLOSE_OUT_LINE, callWhenPhrase, groupOutcomes, NO_OUTCOME, looksLikeTranscript, draftBasis, type ApolloCall, type CallOutcomeFacet,
 } from "../../src/lib/followups";
 
 let bad = 0;
@@ -133,6 +133,55 @@ console.log("\nReal-call shape: misspelled name, 'to discuss' lead, Q4 next step
   chk("'to discuss' becomes 'We talked about'", /We talked about Microsoft Dynamics\./.test(r.body), r.body);
   chk("Q4 check back is kept as the next step", /Q4 of next year/.test(r.body) && /^For next steps/m.test(r.body), r.body);
   chk("prompt tells Claude to use the Apollo name, not the transcript spelling", /misspells names/.test(buildDraftPrompt({ ...f, pastedNotes: ["00:01 Jack: Hi, is this Dana?","00:03 Dana: Speaking, who is this?","00:05 Jack: It is Jack, calling about Microsoft Dynamics and your inventory reporting today.","00:09 Dana: Sure, send me something short over email and we can talk after our demo next week.","00:12 Jack: Will do, I will send a short overview today and check back after the demo."].join("\n") }, "Jack")));
+}
+
+console.log("\nSent tracking");
+{
+  const base = { ...f, status: "new" as const };
+  const a = markSent({ ...base, callId: "a", draftSubject: "dynamics follow up" }, new Date(2026, 10, 20, 9));
+  const b = markSent({ ...base, callId: "b", draftSubject: "pricing follow up" }, new Date(2026, 10, 28, 15));
+  const other = markSent({ ...base, callId: "c", apolloContactId: "someone-else" }, new Date(2026, 10, 29, 9));
+  const skipped = { ...base, callId: "d", status: "skipped" as const, sentAt: new Date(2026, 11, 1).toISOString() };
+  const m = lastEmailTouchByContact([a, b, other, skipped, base]);
+  const t = m.get(contactKeyOf(base));
+  chk("markSent stamps status, time and subject", a.status === "sent" && !!a.sentAt && a.sentSubject === "dynamics follow up");
+  chk("last touch is the most recent send for that contact", !!t && t.callId === "b" && t.subject === "pricing follow up", JSON.stringify(t));
+  chk("counts every send to that contact", t?.count === 2, String(t?.count));
+  chk("other contacts tracked separately", m.get("someone-else")?.callId === "c");
+  chk("skipped never counts as an email touch", t?.callId !== "d");
+  chk("falls back to email when there's no Apollo contact id", contactKeyOf({ ...base, apolloContactId: null, email: " Dana@X.com " }) === "dana@x.com");
+  const now = new Date(2026, 11, 2, 10);
+  chk("days ago labels", daysAgoLabel(new Date(2026, 11, 2, 8).toISOString(), now) === "today" && daysAgoLabel(new Date(2026, 11, 1, 20).toISOString(), now) === "yesterday" && daysAgoLabel(new Date(2026, 10, 28).toISOString(), now) === "4 days ago");
+  chk("sent subject survives a fresh pull", mergeFollowUp(b, { ...base, callId: "b" }).sentSubject === "pricing follow up");
+}
+
+console.log("\nEmail history (Apollo + Outlook)");
+{
+  const call = { ...f, status: "new" as const, callAt: "2026-12-01T15:00:00Z" };
+  const before = { at: "2026-11-20T15:00:00Z", subject: "intro", by: "Carly Parks", source: "apollo" as const };
+  const after = { at: "2026-12-02T16:22:00Z", subject: "solutions follow up", by: "Jack Snellgrove", source: "outlook" as const };
+  const later = { at: "2026-12-03T10:00:00Z", subject: "one more", by: "Jack Snellgrove", source: "outlook" as const };
+  const h1 = applyEmailHistory(call, { checkedAt: "x", emails: [before], errors: [] });
+  chk("an email before the call doesn't mark it sent", h1.status === "new" && !!h1.emailHistory);
+  const h2 = applyEmailHistory(call, { checkedAt: "x", emails: [later, after, before], errors: [] });
+  chk("an email after the call marks it sent, dated from the first one after", h2.status === "sent" && h2.sentAt === after.at && h2.sentVia === "outlook" && h2.sentSubject === "solutions follow up", JSON.stringify(h2));
+  chk("skipped rows are never auto-marked", applyEmailHistory({ ...call, status: "skipped" }, { checkedAt: "x", emails: [after], errors: [] }).status === "skipped");
+  const who = emailedBy({ checkedAt: "x", emails: [later, after, before], errors: [] });
+  chk("emailedBy lists each person with counts and sources", who.length === 2 && who[0].by === "Jack Snellgrove" && who[0].count === 2 && who[0].sources.join() === "Outlook" && who[1].by === "Carly Parks" && who[1].sources.join() === "Apollo", JSON.stringify(who));
+  const touch = lastEmailTouchByContact([h1]).get(contactKeyOf(h1));
+  chk("history counts as a last email touchpoint", touch?.at === before.at && touch?.by === "Carly Parks" && touch?.source === "apollo", JSON.stringify(touch));
+}
+
+console.log("\nEditable prompt");
+{
+  chk("placeholders fill", fillPromptPlaceholders("Hi {{first_name}}, {{ when }} {{unknown}}", { first_name: "Dana", when: "yesterday" }) === "Hi Dana, yesterday {{unknown}}");
+  const custom = "Write one paragraph only. Greet with {{greeting}}. ZZCUSTOM";
+  const p = buildDraftPrompt(f, "Jack", new Date(2026, 11, 2), custom);
+  chk("custom instructions replace the default", p.includes("ZZCUSTOM") && p.includes("Greet with Hi Dana,") && !p.includes("EXACTLY TWO short paragraphs"));
+  chk("always rules still applied with custom instructions", /No dashes or hyphens/.test(p) && /Never mention users/.test(p) && /NEVER mention the notes/.test(p));
+  chk("blank custom falls back to default", buildDraftPrompt(f, "Jack", new Date(2026, 11, 2), "   ").includes("EXACTLY TWO short paragraphs"));
+  chk("default has no unfilled placeholders after building", !/{{[a-z_]+}}/.test(buildDraftPrompt(f, "Jack")));
+  chk("default text keeps its placeholders for editing", DEFAULT_WRITING_INSTRUCTIONS.includes("{{thanks}}"));
 }
 
 console.log("\nTemplate draft (Jack's structure)");

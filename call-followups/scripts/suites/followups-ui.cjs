@@ -38,8 +38,8 @@ const MOCK = () => {
   const mcp = {
     async listTools() {
       return { servers: [
-        { server: 'Apollo.io', authStatus: 'connected', tools: [{ name: 'apollo_phone_calls_search' }, { name: 'apollo_users_api_profile' }, { name: 'apollo_users_search' }] },
-        { server: 'Microsoft 365', authStatus: 'connected', tools: [{ name: 'outlook_create_draft' }] },
+        { server: 'Apollo.io', authStatus: 'connected', tools: [{ name: 'apollo_phone_calls_search' }, { name: 'apollo_users_api_profile' }, { name: 'apollo_users_search' }, { name: 'apollo_contacts_activity_history' }] },
+        { server: 'Microsoft 365', authStatus: 'connected', tools: [{ name: 'outlook_create_draft' }, { name: 'outlook_email_search' }] },
       ] };
     },
     async callTool(server, tool, input) {
@@ -50,6 +50,16 @@ const MOCK = () => {
         const pg = input.page || 1;
         if (input.per_page === 1) return { payload: { pagination: { per_page: 1, total_pages: 99 }, phone_calls: [page1[0]], faceting: { phone_call_stats_facets: facets } } };
         return { payload: { pagination: { per_page: input.per_page, total_pages: 2 }, phone_calls: pg === 1 ? page1 : page2, faceting: { phone_call_stats_facets: facets } } };
+      }
+      if (tool === 'apollo_contacts_activity_history') {
+        // Dana was emailed by Carly from Apollo ten days ago (before the call).
+        if (input.contact_id === 'p1') return { payload: { contact_id: 'p1', activities: [{ id: 'm1', type: 'emailer_message', user_id: 'u-carly', subject: 'quick intro', completed_at: iso(240) }] } };
+        return { payload: { contact_id: input.contact_id, activities: [] } };
+      }
+      if (tool === 'outlook_email_search') {
+        // Priya got an email from Jack's Outlook three days before her call.
+        if (input.recipient === 'priya@cedar.io') return { payload: [{ subject: 'cedar intro', sender: 'jack@example.com', senderName: 'Jack Test', sentDateTime: iso(100) }] };
+        return { payload: [] };
       }
       if (tool === 'outlook_create_draft') return { payload: { id: 'draft-1', webLink: 'https://outlook.office.com/mail/drafts/id/draft-1' } };
       throw { code: 'tool_error', message: 'unexpected tool' };
@@ -79,6 +89,7 @@ const MOCK = () => {
   ok('defaults to Last 7 days', await page.locator('.seg-btn.active').innerText() === 'Last 7 days');
 
   // Disposition picker: lists every Apollo disposition before any pull.
+  ok('Carly is a rep before any pull', /Carly/.test(await page.locator('select[aria-label="Rep"]').innerText()), await page.locator('select[aria-label="Rep"]').innerText());
   ok('picker defaults to Info Requested', /Info Requested/.test(await page.locator('button[aria-label="Dispositions"]').innerText()));
   await page.click('button[aria-label="Dispositions"]'); await sleep(600);
   const pop = await page.locator('.fu-pop').innerText();
@@ -98,6 +109,24 @@ const MOCK = () => {
   ok('excludes No Answer and out-of-range calls', !/Omar Lee/.test(t) && !/Old Lead/.test(t));
   ok('link-only call flagged No call summary', /No call summary/.test(t));
   ok('recording link present', await page.locator('a:has-text("Recording ↗")').count() === 2);
+  await sleep(800);
+  t = await page.locator('main').innerText();
+  ok('email history checked after the pull', /Checked Apollo and Outlook for 2 contacts/.test(t), t.slice(0, 700));
+  ok('Priya shows Jack emailed her from Outlook before', /Outlook/.test(await page.locator('tr', { hasText: 'Priya Shah' }).innerText()));
+  ok('an email before the call does not mark it sent', /Priya Shah/.test(await page.locator('.table-card').first().innerText()));
+  ok('history lookups use contact id and email', await page.evaluate(() => window.__calls.some((c) => c.tool === 'apollo_contacts_activity_history' && c.input.contact_id === 'p1') && window.__calls.some((c) => c.tool === 'outlook_email_search' && c.input.recipient === 'priya@cedar.io')));
+
+  // Editable prompt
+  await page.click('button:has-text("Prompt")'); await sleep(300);
+  const ptxt = await page.locator('textarea[aria-label="Writing instructions"]').inputValue();
+  ok('prompt editor shows the built-in instructions', /EXACTLY TWO short paragraphs/.test(ptxt) && /{{thanks}}/.test(ptxt));
+  ok('always-on rules shown read only', /Always applied/.test(await page.locator('aside[aria-label="Email prompt"]').innerText()));
+  await page.locator('textarea[aria-label="Writing instructions"]').fill(ptxt + '\n- ZZMARKER keep it warm, {{first_name}}.');
+  await page.click('button:has-text("Save prompt")'); await sleep(400);
+  ok('prompt saved', /Saved/.test(await page.locator('aside[aria-label="Email prompt"]').innerText()));
+  await page.click('aside[aria-label="Email prompt"] button:has-text("Close")'); await sleep(200);
+  ok('button shows the prompt is edited', /Prompt \(edited\)/.test(await page.locator('main').innerText()));
+  t = await page.locator('main').innerText();
   ok('scan note reports what happened', /Scanned 4 calls/.test(t) && /2 leads/.test(t), t.slice(0, 500));
 
   // Multi-select: Info Requested + No Answer shows both sets.
@@ -137,6 +166,7 @@ const MOCK = () => {
   ok('draft is signed with the rep first name', /\n\nJack$/.test(body), body.slice(-40));
   ok('subject lowercased', subj === 'business central next steps', subj);
   const prompt = await page.evaluate(() => window.__prompt || '');
+  ok('edited prompt is what Claude gets, placeholders filled', /ZZMARKER keep it warm, Dana\./.test(prompt) && /ALWAYS \(these override anything above\)/.test(prompt) && !/{{thanks}}/.test(prompt));
   ok('prompt sent the call summary, not the AI research blobs', /Dynamics SL/.test(prompt) && !/SECTION 1/.test(prompt));
   ok('draft marked as drafted from the call', /Drafted from the call/.test(await page.locator('.fu-drawer').innerText()));
 
@@ -174,16 +204,37 @@ const MOCK = () => {
   ok('labeled Template draft', /Template draft/.test(await page.locator('.fu-drawer').innerText()));
   await page.click('.fu-drawer button:has-text("Mark sent")'); await sleep(500);
   t = await page.locator('main').innerText();
-  ok('sent row hidden by default', !/Priya Shah/.test(t));
+  ok('sent row hidden by default', !/Priya Shah/.test(await page.locator('.table-card').first().innerText()));
+  ok('sent today counter ticks up', /1 sent today/.test(t), t.slice(0, 300));
+  ok('undo offered after marking sent', /Marked Priya Shah as sent/.test(t));
+  ok('Dana shows Carly emailed her from Apollo', /Carly/.test(await page.locator('tr', { hasText: 'Dana Reed' }).innerText()) && /Apollo/.test(await page.locator('tr', { hasText: 'Dana Reed' }).innerText()));
 
   // Persistence across reload
   await page.reload(); await sleep(900);
   await sleep(500);
   t = await page.locator('main').innerText();
+  ok('edited prompt survives reload', /Prompt \(edited\)/.test(t));
   ok('Dana still Drafted after reload', /Dana Reed/.test(t) && /Drafted/.test(t), t.slice(0, 500));
   await page.click('text=Show sent & skipped'); await sleep(400);
   t = await page.locator('main').innerText();
   ok('Priya shows as Sent when included', /Priya Shah/.test(t) && /Sent/.test(t));
+  ok('Priya last email reads today', /today/.test(await page.locator('tr', { hasText: 'Priya Shah' }).innerText()));
+  await page.click('text=Show sent & skipped'); await sleep(300);
+
+  // Row-level Sent button
+  await page.locator('tr', { hasText: 'Dana Reed' }).locator('button:has-text("Sent")').click(); await sleep(500);
+  t = await page.locator('main').innerText();
+  ok('Sent button removes the row from the queue', !/Dana Reed/.test(await page.locator('.table-card').first().innerText()), t.slice(0, 400));
+  await page.locator('.fu-note button:has-text("Undo")').click(); await sleep(400);
+  t = await page.locator('main').innerText();
+  ok('Undo brings it back as Drafted', /Dana Reed/.test(t) && /Drafted/.test(t));
+  await page.locator('tr', { hasText: 'Dana Reed' }).locator('button:has-text("Sent")').click(); await sleep(500);
+  await page.click('button:has-text("Sent follow ups")'); await sleep(300);
+  const log = await page.locator('.fu-sentlog').innerText();
+  ok('sent log lists both sends with subjects', /Sent follow ups \(2\)/.test(log) && /Dana Reed/.test(log) && /Priya Shah/.test(log) && /business central next steps/.test(log), log.slice(0, 400));
+  await page.reload(); await sleep(1400);
+  await page.click('button:has-text("Sent follow ups")'); await sleep(300);
+  ok('sent log survives reload', /Sent follow ups \(2\)/.test(await page.locator('.fu-sentlog').innerText()));
   ok('disposition choice survives reload', /^Info Requested/.test(await page.locator('button[aria-label="Dispositions"]').innerText()));
 
   ok('no sign-in screen', (await page.locator('input[type=password]').count()) === 0);

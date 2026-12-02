@@ -33,6 +33,15 @@ import {
   saveFollowUp,
   templateDraft,
   toFollowUp,
+  contactKeyOf,
+  lastEmailTouchByContact,
+  daysAgoLabel,
+  markSent,
+  applyEmailHistory,
+  emailedBy,
+  DEFAULT_WRITING_INSTRUCTIONS,
+  ALWAYS_RULES,
+  PROMPT_PLACEHOLDERS,
 } from "../lib/followups";
 import {
   type ApolloUser,
@@ -41,10 +50,13 @@ import {
   describeSampleError,
   getSample,
   loadApolloUsers,
+  loadEmailHistory,
+  KNOWN_REPS,
   loadOutcomes,
   pullCallsSince,
 } from "../lib/apolloCalls";
 import LocalTime from "./LocalTime";
+import { loadSetting, saveSetting } from "../lib/store";
 import { useNow } from "../lib/useNow";
 
 interface Props {
@@ -120,7 +132,7 @@ export default function FollowUps({ onMarkedSent }: Props) {
   const [rows, setRows] = useState<FollowUp[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [me, setMe] = useState<ApolloUser | null>(null);
-  const [users, setUsers] = useState<ApolloUser[]>([]);
+  const [users, setUsers] = useState<ApolloUser[]>(KNOWN_REPS);
   const [facets, setFacets] = useState<CallOutcomeFacet[]>(readCachedOutcomes);
   const [facetsLoading, setFacetsLoading] = useState(false);
   const [facetsError, setFacetsError] = useState<string | null>(null);
@@ -133,10 +145,70 @@ export default function FollowUps({ onMarkedSent }: Props) {
   const [lastPullKeys, setLastPullKeys] = useState<Set<string> | null>(null);
   const [showDone, setShowDone] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
+  // The last row marked sent, for a few seconds of Undo.
+  const [justSent, setJustSent] = useState<FollowUp | null>(null);
+  useEffect(() => {
+    if (!justSent) return;
+    const t = setTimeout(() => setJustSent(null), 8000);
+    return () => clearTimeout(t);
+  }, [justSent]);
+  const touches = useMemo(() => lastEmailTouchByContact(rows), [rows]);
+  const sentLog = useMemo(
+    () => rows.filter((r) => r.status === "sent" && r.sentAt).sort((a, b) => (b.sentAt || "").localeCompare(a.sentAt || "")),
+    [rows]
+  );
+  const [showSentLog, setShowSentLog] = useState(false);
 
   useEffect(() => {
     loadFollowUps().then(setRows).catch((e) => setLoadError(String(e?.message || e)));
+    // Load the rep list up front so every rep (Carly included) is pickable
+    // before the first pull. Quietly keeps the pinned reps if this fails.
+    loadApolloUsers()
+      .then((u) => {
+        if (u.users.length) setUsers(u.users);
+        if (u.me) { setMe(u.me); if (u.me.name) setSenderFirst((v) => v || u.me!.name.split(/\s+/)[0]); }
+      })
+      .catch(() => {});
   }, []);
+
+  // Jack's editable writing instructions (null = the built-in default).
+  const [customPrompt, setCustomPrompt] = useState<string | null>(null);
+  const [showPrompt, setShowPrompt] = useState(false);
+  useEffect(() => {
+    loadSetting("writing_instructions").then((v) => setCustomPrompt(v && v.trim() ? v : null)).catch(() => {});
+  }, []);
+
+  // Email history: Apollo + Outlook, one contact at a time, read only.
+  const [histProgress, setHistProgress] = useState<{ done: number; total: number } | null>(null);
+  const [histNote, setHistNote] = useState<string | null>(null);
+  async function checkEmailHistory(list: FollowUp[], usersNow: ApolloUser[]) {
+    const todo = list.filter((r) => r.status !== "skipped" && (r.apolloContactId || r.email)).slice(0, 60);
+    if (!todo.length) return;
+    setHistNote(null);
+    setHistProgress({ done: 0, total: todo.length });
+    let auto = 0, emailed = 0;
+    const problems = new Set<string>();
+    for (let i = 0; i < todo.length; i++) {
+      const r = todo[i];
+      try {
+        const h = await loadEmailHistory(r.apolloContactId, r.email, usersNow);
+        h.errors.forEach((e) => problems.add(e));
+        const next = applyEmailHistory(r, h);
+        if (h.emails.length) emailed++;
+        if (next.status === "sent" && r.status !== "sent") auto++;
+        persist(next);
+      } catch (e) {
+        problems.add(String((e as Error)?.message || e));
+      }
+      setHistProgress({ done: i + 1, total: todo.length });
+    }
+    setHistProgress(null);
+    setHistNote(
+      `Checked Apollo and Outlook for ${todo.length} contact${todo.length === 1 ? "" : "s"}: ${emailed} emailed before` +
+        (auto ? `, ${auto} already emailed after the call, so marked sent automatically` : "") + "." +
+        (problems.size ? ` Couldn't check everything: ${[...problems].join(" ")}` : "")
+    );
+  }
 
   useEffect(() => {
     writePrefs({ preset, from: fromKey, to: toKey, userId: userSel, outcomeIds: outcomeSel });
@@ -198,6 +270,7 @@ export default function FollowUps({ onMarkedSent }: Props) {
     return {
       todo: visible.filter((r) => r.status === "new").length,
       draftedToday: rows.filter((r) => r.draftedAt && new Date(r.draftedAt).toDateString() === todayKey).length,
+      sentToday: rows.filter((r) => r.status === "sent" && r.sentAt && new Date(r.sentAt).toDateString() === todayKey).length,
     };
   }, [visible, rows]);
 
@@ -210,6 +283,14 @@ export default function FollowUps({ onMarkedSent }: Props) {
       return copy;
     });
     saveFollowUp(next).catch((e) => setLoadError(String(e?.message || e)));
+  }
+
+  // Sent: records the send (time + subject), which drops the row out of the
+  // queue and becomes that contact's last email touchpoint.
+  function sendDone(r: FollowUp) {
+    persist(markSent(r));
+    setJustSent(r);
+    onMarkedSent?.(r);
   }
 
   async function pull() {
@@ -257,6 +338,7 @@ export default function FollowUps({ onMarkedSent }: Props) {
         return [...m.values()];
       });
       setLastPullKeys(new Set(fresh.map((f) => f.callId)));
+      void checkEmailHistory(fresh, usersNow);
       const oldest = res.calls.length ? new Date(Math.min(...res.calls.map((c) => Date.parse(c.start_time || "") || Infinity))) : null;
       const who = uid ? usersNow.find((u) => u.id === uid)?.name || meNow?.name || "selected user" : "everyone";
       setPullNote(
@@ -284,9 +366,17 @@ export default function FollowUps({ onMarkedSent }: Props) {
             Pull calls by rep, disposition and date, then draft the follow-up email from what was said on the call.
           </p>
         </div>
-        <button className="btn btn-primary" onClick={pull} disabled={pulling}>
-          {pulling ? "Pulling…" : "Pull calls"}
-        </button>
+        <div style={{ display: "flex", gap: 8 }}>
+          <button className="btn btn-ghost" onClick={() => setShowPrompt(true)} title="Change how the emails are written">
+            ✎ Prompt{customPrompt ? " (edited)" : ""}
+          </button>
+          <button className="btn btn-secondary" onClick={() => checkEmailHistory(visible, users)} disabled={pulling || !!histProgress || visible.length === 0} title="Look up every email already sent to these people in Apollo and your Outlook">
+            {histProgress ? `Checking emails ${histProgress.done}/${histProgress.total}…` : "Check emails"}
+          </button>
+          <button className="btn btn-primary" onClick={pull} disabled={pulling}>
+            {pulling ? "Pulling…" : "Pull calls"}
+          </button>
+        </div>
       </div>
 
       <div className="control-strip" style={{ flexWrap: "wrap", gap: 10, alignItems: "center" }}>
@@ -339,9 +429,18 @@ export default function FollowUps({ onMarkedSent }: Props) {
       {loadError && <p className="fu-error" role="alert">{loadError}</p>}
 
       <div className="fu-counts">
-        <strong>{counts.todo}</strong> to follow up · <strong>{counts.draftedToday}</strong> drafted today
+        <strong>{counts.todo}</strong> to follow up · <strong>{counts.draftedToday}</strong> drafted today · <strong>{counts.sentToday}</strong> sent today
         {range && <span className="fu-muted"> · {range.label}</span>}
       </div>
+
+      {histNote && !histProgress && <p className="fu-note" role="status">{histNote}</p>}
+
+      {justSent && (
+        <p className="fu-note" role="status">
+          Marked {justSent.name || "follow up"} as sent.{" "}
+          <button className="btn btn-ghost btn-sm" onClick={() => { persist(justSent); setJustSent(null); }}>Undo</button>
+        </p>
+      )}
 
       <div className="table-card">
         <table className="data-table">
@@ -350,6 +449,7 @@ export default function FollowUps({ onMarkedSent }: Props) {
               <th>Contact</th>
               <th>Company</th>
               <th>Call</th>
+              <th>Last email</th>
               <th>Their time</th>
               <th>What was said</th>
               <th>Status</th>
@@ -359,7 +459,7 @@ export default function FollowUps({ onMarkedSent }: Props) {
           <tbody>
             {visible.length === 0 && (
               <tr>
-                <td colSpan={7} className="cell-empty" style={{ padding: 28, textAlign: "center" }}>
+                <td colSpan={8} className="cell-empty" style={{ padding: 28, textAlign: "center" }}>
                   {rows.length === 0
                     ? "Pick a rep, disposition and dates, then click Pull calls."
                     : "Nothing matches this selection. Try another date range, or click Pull calls to refresh."}
@@ -381,6 +481,27 @@ export default function FollowUps({ onMarkedSent }: Props) {
                     {r.callerName ? ` · ${r.callerName}` : ""}
                   </div>
                 </td>
+                <td style={{ whiteSpace: "nowrap" }}>
+                  {(() => {
+                    const t = touches.get(contactKeyOf(r));
+                    const ever = emailedBy(r.emailHistory);
+                    if (!t) return <span className="fu-muted">{r.emailHistory ? "Never emailed" : "None sent"}</span>;
+                    const tip = [
+                      t.subject ? `Last subject: ${t.subject}` : "",
+                      ever.length ? `Emailed by: ${ever.map((e) => `${e.by} (${e.count}, ${e.sources.join(" + ")})`).join("; ")}` : "",
+                    ].filter(Boolean).join("\n");
+                    return (
+                      <div title={tip || undefined}>
+                        <div>{new Date(t.at).toLocaleDateString(undefined, { month: "short", day: "numeric" })}{t.by ? ` · ${t.by.split(/\s+/)[0]}` : ""}</div>
+                        <div className="fu-muted">
+                          {daysAgoLabel(t.at, now)}
+                          {t.source === "outlook" ? " · Outlook" : t.source === "apollo" ? " · Apollo" : ""}
+                          {ever.length > 1 ? ` · ${ever.length} people` : t.count > 1 ? ` · ${t.count} sent` : ""}
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </td>
                 <td>{r.timeZone ? <LocalTime zone={r.timeZone} now={now} /> : "—"}</td>
                 <td style={{ maxWidth: 420 }}>
                   {hasDraftSource(r) ? (
@@ -400,7 +521,10 @@ export default function FollowUps({ onMarkedSent }: Props) {
                     </a>
                   )}{" "}
                   {r.status !== "skipped" && r.status !== "sent" && (
-                    <button className="btn btn-ghost btn-sm" onClick={() => persist({ ...r, status: "skipped" })}>Skip</button>
+                    <>
+                      <button className="btn btn-secondary btn-sm" onClick={() => sendDone(r)} title="I sent this follow up. Removes it from the queue and logs it as their last email.">Sent</button>{" "}
+                      <button className="btn btn-ghost btn-sm" onClick={() => persist({ ...r, status: "skipped" })}>Skip</button>
+                    </>
                   )}
                   {(r.status === "skipped" || r.status === "sent") && (
                     <button className="btn btn-ghost btn-sm" onClick={() => persist({ ...r, status: r.draftBody ? "drafted" : "new", sentAt: undefined })}>Undo</button>
@@ -412,16 +536,59 @@ export default function FollowUps({ onMarkedSent }: Props) {
         </table>
       </div>
 
+      <div className="fu-sentlog">
+        <button className="btn btn-ghost btn-sm" onClick={() => setShowSentLog((v) => !v)} aria-expanded={showSentLog}>
+          {showSentLog ? "▾" : "▸"} Sent follow ups ({sentLog.length})
+        </button>
+        {showSentLog && (
+          <div className="table-card" style={{ marginTop: 8 }}>
+            <table className="data-table">
+              <thead>
+                <tr><th>Contact</th><th>Company</th><th>Sent</th><th>Subject</th><th>How</th><th>From call</th></tr>
+              </thead>
+              <tbody>
+                {sentLog.length === 0 && (
+                  <tr><td colSpan={6} className="cell-empty" style={{ padding: 20, textAlign: "center" }}>Nothing marked sent yet. Click Sent on a row once the email goes out.</td></tr>
+                )}
+                {sentLog.map((r) => (
+                  <tr key={r.callId}>
+                    <td style={{ fontWeight: 600 }}>{r.name || "—"}</td>
+                    <td>{r.company || "—"}</td>
+                    <td style={{ whiteSpace: "nowrap" }}>{new Date(r.sentAt!).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })} <span className="fu-muted">· {daysAgoLabel(r.sentAt!, now)}</span></td>
+                    <td>{r.sentSubject || r.draftSubject || <span className="fu-muted">—</span>}</td>
+                    <td style={{ whiteSpace: "nowrap" }}>{r.sentVia === "outlook" ? "Found in Outlook" : r.sentVia === "apollo" ? "Found in Apollo" : "Sent button"}</td>
+                    <td style={{ whiteSpace: "nowrap" }}>{fmtCall(r.callAt)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {showPrompt && (
+        <PromptPanel
+          value={customPrompt || DEFAULT_WRITING_INSTRUCTIONS}
+          isCustom={!!customPrompt}
+          onClose={() => setShowPrompt(false)}
+          onSave={async (v) => {
+            const next = v.trim() === DEFAULT_WRITING_INSTRUCTIONS.trim() || !v.trim() ? null : v;
+            setCustomPrompt(next);
+            await saveSetting("writing_instructions", next);
+          }}
+        />
+      )}
+
       {open && (
         <DraftPanel
           key={open.callId}
           row={open}
           senderFirst={(open.callerName || "").trim().split(/\s+/)[0] || senderFirst || (me?.name || "").split(/\s+/)[0] || ""}
+          instructions={customPrompt || DEFAULT_WRITING_INSTRUCTIONS}
           onSave={persist}
           onClose={() => setOpenId(null)}
           onMarkSent={(r) => {
-            persist({ ...r, status: "sent", sentAt: new Date().toISOString() });
-            onMarkedSent?.(r);
+            sendDone(r);
             setOpenId(null);
           }}
         />
@@ -535,12 +702,14 @@ function DispositionPicker({
 function DraftPanel({
   row,
   senderFirst,
+  instructions,
   onSave,
   onClose,
   onMarkSent,
 }: {
   row: FollowUp;
   senderFirst: string;
+  instructions: string;
   onSave: (f: FollowUp) => void;
   onClose: () => void;
   onMarkSent: (f: FollowUp) => void;
@@ -578,7 +747,7 @@ function DraftPanel({
       const sample = await getSample();
       if (sample) {
         try {
-          const prompt = buildDraftPrompt(working, senderFirst);
+          const prompt = buildDraftPrompt(working, senderFirst, new Date(), instructions);
           out = parseDraftJson(await sample.json(prompt, { modelTier: "default", cache: false }));
           if (out) {
             const banned = findBannedPhrases(`${out.subject}\n${out.body}`);
@@ -684,6 +853,15 @@ function DraftPanel({
             )}
           </div>
           {row.summary ? <p>{row.summary}</p> : <p className="fu-muted">Trellus didn't leave a summary on this call.</p>}
+          {row.emailHistory && (
+            <div className="fu-muted" style={{ marginBottom: 8 }}>
+              <strong>Emailed before:</strong>{" "}
+              {row.emailHistory.emails.length === 0
+                ? "No emails found in Apollo or your Outlook."
+                : emailedBy(row.emailHistory).map((e) => `${e.by} (${e.count}, ${e.sources.join(" + ")}, last ${new Date(e.lastAt).toLocaleDateString(undefined, { month: "short", day: "numeric" })})`).join(" · ")}
+              {row.emailHistory.emails[0]?.subject ? ` · Last subject: "${row.emailHistory.emails[0].subject}"` : ""}
+            </div>
+          )}
           {row.leadNote && <p className="fu-muted"><strong>Apollo lead note</strong> (for you only, never used in the draft): {row.leadNote}</p>}
           <label className="fu-label" style={{ display: "block" }}>
             Paste the Trellus transcript or your own notes
@@ -762,6 +940,81 @@ function DraftPanel({
           <button className="btn btn-ghost" style={{ marginLeft: "auto" }} onClick={() => onMarkSent({ ...row, pastedNotes: pasted, draftSubject: subject, draftBody: body, draftSource: source })} disabled={!body}>
             Mark sent
           </button>
+        </footer>
+      </aside>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+
+// Edit how the emails are written. The always-on rules show below the
+// editor, read only, so it's clear an edit can't remove them.
+function PromptPanel({ value, isCustom, onSave, onClose }: { value: string; isCustom: boolean; onSave: (v: string) => Promise<void>; onClose: () => void }) {
+  const [text, setText] = useState(value);
+  const [saving, setSaving] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const dirty = text !== value;
+  async function save(v: string) {
+    setSaving(true);
+    setMsg(null);
+    try {
+      await onSave(v);
+      setMsg("Saved. The next draft uses it.");
+    } catch (e) {
+      setMsg(`Couldn't save: ${String((e as Error)?.message || e)}`);
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <div className="fu-drawer-backdrop" onClick={onClose}>
+      <aside className="fu-drawer" onClick={(e) => e.stopPropagation()} aria-label="Email prompt">
+        <header className="fu-drawer-head">
+          <div>
+            <div style={{ fontWeight: 700 }}>How the emails are written</div>
+            <div className="fu-muted">{isCustom ? "Your edited version" : "The built-in version"} · saved to your account</div>
+          </div>
+          <button className="btn btn-ghost btn-sm" onClick={onClose} aria-label="Close">✕</button>
+        </header>
+        <section className="fu-source">
+          <p className="fu-note" style={{ marginTop: 0 }}>
+            Claude follows these instructions for every draft. Placeholders in double braces are filled in per call:
+          </p>
+          <ul className="fu-muted" style={{ margin: "0 0 8px 18px", padding: 0, fontSize: 12 }}>
+            {PROMPT_PLACEHOLDERS.map((p) => (
+              <li key={p.token}><code>{p.token}</code> {p.meaning}</li>
+            ))}
+          </ul>
+          <textarea
+            className="field"
+            aria-label="Writing instructions"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            rows={22}
+            style={{ width: "100%", fontFamily: "var(--font-mono, monospace)", fontSize: 12.5, lineHeight: 1.5 }}
+          />
+          <div style={{ marginTop: 12 }}>
+            <div style={{ fontWeight: 600, fontSize: 13 }}>Always applied (not editable here)</div>
+            <ul className="fu-muted" style={{ margin: "4px 0 0 18px", padding: 0, fontSize: 12 }}>
+              {ALWAYS_RULES.map((r) => (
+                <li key={r}>{r.replace(/^- /, "").length > 220 ? r.replace(/^- /, "").slice(0, 220) + "…" : r.replace(/^- /, "")}</li>
+              ))}
+            </ul>
+            <p className="fu-muted" style={{ fontSize: 12 }}>The call notes or transcript, their name and the reply format are added automatically.</p>
+          </div>
+          {msg && <p className="fu-note" role="status">{msg}</p>}
+        </section>
+        <footer className="fu-drawer-foot">
+          <button className="btn btn-primary" onClick={() => save(text)} disabled={saving || !dirty}>{saving ? "Saving…" : "Save prompt"}</button>
+          <button
+            className="btn btn-ghost"
+            onClick={() => { if (window.confirm("Reset to the built-in prompt? Your edits will be replaced.")) { setText(DEFAULT_WRITING_INSTRUCTIONS); void save(DEFAULT_WRITING_INSTRUCTIONS); } }}
+            disabled={saving || (!isCustom && !dirty)}
+          >
+            Reset to default
+          </button>
+          <button className="btn btn-ghost" style={{ marginLeft: "auto" }} onClick={onClose}>Close</button>
         </footer>
       </aside>
     </div>
