@@ -14,7 +14,7 @@
   const MANIFEST = [
     { server: SERVERS.apollo, tools: ["apollo_emailer_campaigns_search", "apollo_contacts_search", "apollo_phone_calls_search",
       "apollo_emailer_messages_search", "apollo_emailer_campaigns_remove_or_stop_contact_ids", "apollo_emailer_campaigns_add_contact_ids",
-      "apollo_tasks_search", "apollo_tasks_skip"] },
+      "apollo_tasks_search", "apollo_tasks_skip", "apollo_tasks_complete"] },
     { server: SERVERS.hubspot, tools: ["search_crm_objects"] },
     { server: SERVERS.echo, tools: ["search_meetings"] },
     { server: SERVERS.switchboard, tools: ["get_company"] },
@@ -630,12 +630,17 @@
     const seen = new Set();
     return { tasks: tasks.filter((t) => (seen.has(t.id) ? false : (seen.add(t.id), true))), total, dropped };
   }
+  // Complete = the step was really done (call placed, message sent). Apollo then moves the
+  // person to the next step, which can send that step's automatic email.
+  async function completeTask(col, taskId, note) {
+    return col.call("apollo", "apollo_tasks_complete", note ? { id: taskId, note } : { id: taskId }, { write: true });
+  }
   async function skipTask(col, taskId, note) {
     return col.call("apollo", "apollo_tasks_skip", note ? { id: taskId, note } : { id: taskId }, { write: true });
   }
 
   root.SH_COLLECT = {
     SERVERS, MANIFEST, ALWAYS_UNAVAILABLE, OWN_DOMAINS, Collector, pool, SourceDown, BudgetHit, Stopped, blocks,
-    listSequences, sequenceContacts, apolloPerson, companySources, bulkEcho, bulkHubspot, bulkCalls, bulkCallsFromItems, bulkMessageFlags, bulkStageContacts, hubspotPerson, calendarIndex, removeOrStop, addToSequence, sequenceTasks, skipTask,
+    listSequences, sequenceContacts, apolloPerson, companySources, bulkEcho, bulkHubspot, bulkCalls, bulkCallsFromItems, bulkMessageFlags, bulkStageContacts, hubspotPerson, calendarIndex, removeOrStop, addToSequence, sequenceTasks, skipTask, completeTask,
   };
 })(typeof window !== "undefined" ? window : globalThis);

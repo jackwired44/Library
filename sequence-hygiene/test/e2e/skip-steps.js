@@ -45,6 +45,7 @@ const mock = () => {
       const per = i.per_page, page = i.page;
       return { tasks: all.slice((page - 1) * per, page * per), pagination: { page, per_page: per, total_entries: all.length, total_pages: Math.ceil(all.length / per) } };
     },
+    apollo_tasks_complete: (i) => { writes.push(["complete", i]); return { task: { id: i.id, status: "completed" } }; },
     apollo_tasks_skip: (i) => { writes.push(["skip", i]); if (i.id === "task5") throw { code: "tool_error", message: "Task controlled by a workflow approval" }; return { task: { id: i.id, status: "skipped" } }; },
   };
   const mcp = {
@@ -122,6 +123,24 @@ const mock = () => {
   const rem = (await pg.evaluate(() => window.__writes)).filter((x) => x[0] === "remove");
   ok(rem.length === 1 && rem[0][1].emailer_campaign_ids[0] === "bbbbbbbbbbbbbbbbbbbbbbbb" && rem[0][1].contact_ids.join() === "p125,p126", "one call for exactly those 2 people in that sequence: " + JSON.stringify(rem[0] && rem[0][1]));
   ok(await metric("Open tasks") === 29, "their tasks leave the list");
+  // Complete: same pick, its own confirm warning about the next step's auto email, apollo_tasks_complete only.
+  await pg.click("input[data-act='skip-one'][data-id='task127']");
+  await pg.click("input[data-act='skip-one'][data-id='task128']");
+  await pg.click("button[data-kind='completeTasks']");
+  ok(await pg.isVisible(".confirm >> text=Complete 2 tasks"), "complete confirm states the count");
+  ok(await pg.isVisible(".confirm >> text=automatic email"), "complete confirm warns the next step can send an email");
+  const before = (await pg.evaluate(() => window.__writes)).length;
+  await pg.click(".confirm button[data-act='cancel-confirm'] >> nth=-1");
+  ok((await pg.evaluate(() => window.__writes)).length === before, "cancel writes nothing");
+  await pg.click("button[data-kind='completeTasks']");
+  await pg.click(".confirm button[data-act='do-confirm']");
+  await pg.waitForFunction(() => window.__writes.filter((x) => x[0] === "complete").length === 2, null, { timeout: 15000 });
+  const comp = (await pg.evaluate(() => window.__writes)).filter((x) => x[0] === "complete");
+  ok(comp.map((x) => x[1].id).sort().join() === "task127,task128" && comp.every((x) => x[1].note === "Clearing step 1"), "complete called once each for exactly the picked tasks, with the note");
+  ok((await pg.evaluate(() => window.__writes)).filter((x) => x[0] === "skip").length === 120, "complete never calls skip");
+  await pg.waitForTimeout(300);
+  ok(await metric("Open tasks") === 27, "completed tasks leave the list");
+  ok(await pg.isVisible("text=Completed step"), "log shows completed");
   ok(errors.length === 0, "no page errors " + errors.join(" | "));
   await b.close(); server.close();
 })();

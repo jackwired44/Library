@@ -89,6 +89,7 @@
       apollo_emailer_messages_search: { hour: 400, day: 4000 },
       apollo_tasks_search: { hour: 400, day: 4000 },
       apollo_tasks_skip: { hour: 400, day: 3000 },
+      apollo_tasks_complete: { hour: 400, day: 3000 },
     },
     // Older duplicate contact records are looked up (one Apollo contacts search per person) only when
     // the sequence has at most this many live people. Apollo allows 400 contacts searches an hour.

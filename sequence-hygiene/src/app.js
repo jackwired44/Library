@@ -831,20 +831,22 @@
     const log = (it, action, ok, msg) => sk.log.push({ at: new Date().toISOString(), name: it.name, contactId: it.contactId, step: it.step, typeLabel: it.typeLabel, action, ok, msg: msg || "" });
     const doneIds = new Set();
     await col.loadBudget();
-    if (kind === "skipTasks") {
+    const taskWrite = kind === "skipTasks" || kind === "completeTasks";
+    const verb = kind === "completeTasks" ? ["Completing", "Completed", "Complete", "completed"] : ["Skipping", "Skipped", "Skip", "skipped"];
+    if (taskWrite) {
       sk.running = { kind, done: 0, total: items.length, stop: false }; render();
       const note = sk.note.trim();
       let i = 0;
       const worker = async () => {
         while (i < items.length && !sk.running.stop) {
           const it = items[i++];
-          try { await C.skipTask(col, it.id, note); log(it, `Skipped step ${it.step ?? "?"}`, true); doneIds.add(it.id); }
+          try { await (kind === "completeTasks" ? C.completeTask : C.skipTask)(col, it.id, note); log(it, `${verb[1]} step ${it.step ?? "?"}`, true); doneIds.add(it.id); }
           catch (e) {
-            if (e instanceof C.BudgetHit) { sk.running.stop = true; sk.err = `Stopped at Apollo's hourly limit. ${items.length - doneIds.size} not skipped yet; they stay selected so you can run it again after ${new Date(e.resumeAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.`; break; }
-            log(it, `Skip step ${it.step ?? "?"}`, false, e.message);
+            if (e instanceof C.BudgetHit) { sk.running.stop = true; sk.err = `Stopped at Apollo's hourly limit. ${items.length - doneIds.size} not ${verb[3]} yet; they stay selected so you can run it again after ${new Date(e.resumeAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.`; break; }
+            log(it, `${verb[2]} step ${it.step ?? "?"}`, false, e.message);
           }
           sk.running.done += 1;
-          const el = $("#skip-run"); if (el) el.textContent = `Skipping ${sk.running.done} of ${sk.running.total}…`;
+          const el = $("#skip-run"); if (el) el.textContent = `${verb[0]} ${sk.running.done} of ${sk.running.total}…`;
         }
       };
       await Promise.all([worker(), worker(), worker()]);
@@ -880,8 +882,8 @@
     sk.loaded.handled = (sk.loaded.handled || 0) + sk.loaded.tasks.filter((t) => doneIds.has(t.id)).length;
     sk.loaded.tasks = sk.loaded.tasks.filter((t) => !doneIds.has(t.id));
     for (const id of doneIds) sk.sel.delete(id);
-    const ok = sk.running.kind === "skipTasks" ? doneIds.size : uniqueBy(items.filter((t) => doneIds.has(t.id)), "contactId").length;
-    S.toast = sk.running.kind === "skipTasks" ? `Skipped ${plural(ok, "task")} in Apollo.` : `Took ${peopleN(ok)} out of “${seq.name}”.`;
+    const ok = taskWrite ? doneIds.size : uniqueBy(items.filter((t) => doneIds.has(t.id)), "contactId").length;
+    S.toast = taskWrite ? `${verb[1]} ${plural(ok, "task")} in Apollo.` : `Took ${peopleN(ok)} out of “${seq.name}”.`;
     sk.running = null; render();
   }
 
@@ -1168,7 +1170,7 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
   }
   const metric = (k, v) => `<div class="metric"><span class="metric-v">${v}</span><span class="metric-k">${esc(k)}</span></div>`;
   function confirmBox() {
-    if (S.confirm === "skipTasks" || S.confirm === "skipRemove") return skipConfirm();
+    if (S.confirm === "skipTasks" || S.confirm === "skipRemove" || S.confirm === "completeTasks") return skipConfirm();
     const pl = plan(), meta = S.data.meta, k = S.confirm;
     let items = [], title = "", verb = "";
     if (k === "removeHere") { items = pl.removeHere; title = `${meta.targetEverSent ? "Stop" : "Remove"} ${plural(items.length, "contact")} in “${meta.targetName}”`; verb = meta.targetEverSent ? "Stop them" : "Remove them"; }
@@ -1226,11 +1228,12 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
         ${sk.loaded.total > all.length + (sk.loaded.dropped || 0) + (sk.loaded.handled || 0) ? `<p class="muted">Apollo reported ${sk.loaded.total} open tasks; ${all.length} were read. Reload to pick up the rest.</p>` : ""}
       </section>
       <section class="card skip-act"><div class="card-head"><div><h2>${sel.length ? `${plural(sel.length, "task")} picked · ${peopleN(people)}` : "Nothing picked yet"}</h2>
-        <p class="muted">Skip moves each person past that step. Take out stops them in this sequence altogether.</p></div>${sel.length ? `<button class="link" data-act="skip-clear">Clear</button>` : ""}</div>
+        <p class="muted">Complete marks the step done (only if you really made the call or sent the message) and moves them to the next step. Skip moves them past it without doing it. Take out stops them in this sequence altogether.</p></div>${sel.length ? `<button class="link" data-act="skip-clear">Clear</button>` : ""}</div>
         <label class="field"><span>Note for Apollo (optional)</span><input class="input" type="text" data-act="skip-note" value="${esc(sk.note)}" placeholder="e.g. Step 1 calls cleared before restart" maxlength="200"></label>
-        ${busy ? `<p class="muted" id="skip-run" role="status">${sk.running.kind === "skipTasks" ? `Skipping ${sk.running.done} of ${sk.running.total}…` : `Taking ${sk.running.total} out…`}</p>` : ""}
-        <div class="card-foot">${busy && sk.running.kind === "skipTasks" ? `<button class="btn ghost" data-act="skip-stop">Stop</button>` : ""}
+        ${busy ? `<p class="muted" id="skip-run" role="status">${sk.running.kind !== "skipRemove" ? `${sk.running.kind === "completeTasks" ? "Completing" : "Skipping"} ${sk.running.done} of ${sk.running.total}…` : `Taking ${sk.running.total} out…`}</p>` : ""}
+        <div class="card-foot">${busy && sk.running.kind !== "skipRemove" ? `<button class="btn ghost" data-act="skip-stop">Stop</button>` : ""}
           <button class="btn" data-act="ask-confirm" data-kind="skipRemove" ${sel.length && !busy ? "" : "disabled"}>${sel.length ? `Take ${peopleN(people)} out…` : "Take people out…"}</button>
+          <button class="btn" data-act="ask-confirm" data-kind="completeTasks" ${sel.length && !busy ? "" : "disabled"}>${icon("check")}${sel.length ? `Complete ${plural(sel.length, "task")}…` : "Complete tasks…"}</button>
           <button class="btn primary" data-act="ask-confirm" data-kind="skipTasks" ${sel.length && !busy ? "" : "disabled"}>${icon("skip")}${sel.length ? `Skip ${plural(sel.length, "task")}…` : "Skip tasks…"}</button></div></section>` + skipLog();
   }
   function skipLog() {
@@ -1242,14 +1245,15 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
     const sk = S.skip, k = S.confirm, items = skipSelected();
     const seq = (S.sequences || {})[sk.seqId] || { name: "" };
     const people = uniqueBy(items, "contactId");
-    const skipping = k === "skipTasks";
+    const completing = k === "completeTasks";
+    const skipping = k === "skipTasks" || completing;
     const list = skipping ? items : people;
-    const title = skipping ? `Skip ${plural(items.length, "task")} in “${seq.name}”` : `Take ${peopleN(people.length)} out of “${seq.name}”`;
-    const what = skipping ? "Each person moves past that step. Apollo can't reopen a skipped task." : seq.delivered ? "This sequence has sent, so Apollo stops them and keeps their history. Their open tasks here go too." : "This sequence has never sent, so Apollo removes them outright. Their open tasks here go too.";
+    const title = completing ? `Complete ${plural(items.length, "task")} in “${seq.name}”` : skipping ? `Skip ${plural(items.length, "task")} in “${seq.name}”` : `Take ${peopleN(people.length)} out of “${seq.name}”`;
+    const what = completing ? "Only do this for steps you have really done. Each task is marked done and the person moves to the next step, and if that step is an automatic email Apollo can send it right away. Apollo can't reopen a completed task." : skipping ? "Each person moves past that step. Apollo can't reopen a skipped task." : seq.delivered ? "This sequence has sent, so Apollo stops them and keeps their history. Their open tasks here go too." : "This sequence has never sent, so Apollo removes them outright. Their open tasks here go too.";
     return `<div class="scrim" data-act="cancel-confirm"></div><div class="confirm" role="alertdialog" aria-modal="true" aria-label="${esc(title)}"><div class="confirm-ic">${icon("alert")}</div><h2>${esc(title)}</h2><p>This writes to your live Apollo account. ${esc(what)} Everyone affected:</p>
       <ul class="names scroll">${list.map((x) => `<li><span class="avatar sm">${esc(initials(x.name))}</span><div>${esc(x.name)}<div class="sub">${skipping ? `Step ${esc(x.step ?? "?")} · ${esc(x.typeLabel)} · due ${esc(fmtDate(x.dueDate))}` : esc(`${items.filter((t) => t.contactId === x.contactId).length} picked task(s)`)}</div></div></li>`).join("")}</ul>
       ${sk.note.trim() ? `<p class="muted">Note: “${esc(sk.note.trim())}”</p>` : ""}
-      <div class="card-foot"><button class="btn ghost" data-act="cancel-confirm">Cancel</button><button class="btn danger" data-act="do-confirm">${skipping ? "Skip them" : "Take them out"}</button></div></div>`;
+      <div class="card-foot"><button class="btn ghost" data-act="cancel-confirm">Cancel</button><button class="btn danger" data-act="do-confirm">${completing ? "Complete them" : skipping ? "Skip them" : "Take them out"}</button></div></div>`;
   }
 
   // ----- Rules -----
@@ -1397,7 +1401,7 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
       case "skip-all-overdue": for (const x of S.skip.loaded.tasks) if (x.overdue) S.skip.sel.add(x.id); break;
       case "skip-stop": if (S.skip.running) S.skip.running.stop = true; return;
       case "cancel-confirm": S.confirm = null; break;
-      case "do-confirm": { const k = S.confirm; if (k === "skipTasks" || k === "skipRemove") { await runSkip(k); return; } if (k === "reAdd") { const u = [...S.readd]; S.readd = new Set(); await reAdd(u); } else await execute(k); return; }
+      case "do-confirm": { const k = S.confirm; if (k === "skipTasks" || k === "skipRemove" || k === "completeTasks") { await runSkip(k); return; } if (k === "reAdd") { const u = [...S.readd]; S.readd = new Set(); await reAdd(u); } else await execute(k); return; }
       case "readd-pick": { const u = t.dataset.uid; if (S.readd.has(u)) S.readd.delete(u); else S.readd.add(u); break; }
       case "cs": { const prod = t.dataset.prod, id = t.dataset.id; const arr = S.cfg.callSequences[prod] || (S.cfg.callSequences[prod] = []); const i = arr.indexOf(id); if (i >= 0) arr.splice(i, 1); else arr.push(id); cfgChanged({ reeval: false }); return; }
       case "rule-toggle": { const r = Number(t.dataset.r); const off = new Set((S.cfg.disabledRules || []).map(Number)); if (off.has(r)) off.delete(r); else off.add(r); S.cfg.disabledRules = [...off]; cfgChanged(); return; }
