@@ -1,0 +1,65 @@
+// Run: node --test sequence-hygiene/test
+// Connector-layer tests with a fake connector. Every id and value below is made up.
+const test = require("node:test");
+const assert = require("node:assert/strict");
+globalThis.SH_RULES = require("../src/rules.js");
+require("../src/collect.js");
+const C = globalThis.SH_COLLECT;
+const { DEFAULTS } = require("../src/config.js");
+const cfg = JSON.parse(JSON.stringify(DEFAULTS));
+const O = cfg.outcomes;
+
+const fakeCol = (handler) => ({ cfg, call: async (key, tool, input) => ({ payload: handler(key, tool, input) }) });
+const person = (over = {}) => ({ apolloId: "c1", email: "pat@acme.example", lastActivity: "2026-11-25T00:00:00Z", enrollments: [], deals: [], customText: "", ...over });
+
+test("collector: a slow-down from Outlook is retried and then fails as an Outlook error, never as Apollo's hourly limit", async () => {
+  let n = 0;
+  const mcp = { callTool: async () => { n += 1; throw { code: "tool_error", message: 'RATE_LIMITED {"retryAfterSeconds": 0}' }; } };
+  const col = new C.Collector({ mcp, store: null, cfg });
+  await assert.rejects(col.call("m365", "outlook_email_search", { sender: "acme.example" }), (e) => !(e instanceof C.BudgetHit) && /Microsoft 365/.test(e.message));
+  assert.ok(n >= 2, `retried before giving up (${n} attempts)`);
+});
+
+test("collector: Apollo's hourly limit becomes a BudgetHit, and later calls to that tool stop without asking Apollo", async () => {
+  let n = 0;
+  const mcp = { callTool: async () => { n += 1; throw { code: "tool_error", message: "maximum number of api calls ... RATE_LIMIT retry_after_seconds: 2400" }; } };
+  const col = new C.Collector({ mcp, store: null, cfg });
+  await assert.rejects(col.call("apollo", "apollo_phone_calls_search", {}), (e) => e instanceof C.BudgetHit);
+  await assert.rejects(col.call("apollo", "apollo_phone_calls_search", {}), (e) => e instanceof C.BudgetHit);
+  assert.equal(n, 1);
+});
+
+test("fast check: a call found in the written summaries replaces its counted outcome instead of adding a second call", async () => {
+  const col = fakeCol(() => ({ phone_calls: [{ id: "L", contact_id: "c1", phone_call_outcome_id: O.noAnswer, duration: 0 }],
+    faceting: { phone_call_stats_facets: [{ value: O.meetingBooked, count: 2 }, { value: O.noAnswer, count: 3 }] } }));
+  const noted = { id: "N1", contactId: "c1", outcomeId: O.meetingBooked, durationSec: 0, summary: "Spoke with Pat, meeting booked", at: "2026-11-20T00:00:00Z" };
+  const p = person();
+  await C.apolloPerson(col, p, { fast: true, dupLookup: false, notes: new Map([["c1", [noted]]]), flags: new Map() });
+  const booked = p.calls.filter((c) => c.outcomeId === O.meetingBooked);
+  assert.equal(booked.length, 2, "two meeting-booked calls in Apollo, two in the result");
+  assert.ok(booked.some((c) => c.id === "N1"), "the real noted call is kept");
+});
+
+test("fast check: running a person twice gives the same result (no stacking)", async () => {
+  const col = fakeCol(() => ({ phone_calls: [], faceting: { phone_call_stats_facets: [{ value: O.notInterested, count: 1 }] } }));
+  const p = person();
+  const opts = { fast: true, dupLookup: false, notes: new Map(), flags: new Map([["c1", [{ id: "m1", replied: true }]]]) };
+  await C.apolloPerson(col, p, opts);
+  const first = JSON.stringify([p.calls.length, p.emails.length, p.duplicateRecords.length, p.rejected]);
+  await C.apolloPerson(col, p, opts);
+  assert.equal(JSON.stringify([p.calls.length, p.emails.length, p.duplicateRecords.length, p.rejected]), first);
+});
+
+test("fast check: no activity on record means no call lookup; a saved result is reused only for the same activity", async () => {
+  let calls = 0;
+  const col = fakeCol(() => { calls += 1; return { phone_calls: [], faceting: { phone_call_stats_facets: [] } }; });
+  await C.apolloPerson(col, person({ lastActivity: null }), { fast: true, dupLookup: false });
+  assert.equal(calls, 0);
+  const cache = new Map([["c1", { lastActivity: "2026-11-25T00:00:00Z", longest: null, facets: [{ value: O.meetingBooked, count: 1 }] }]]);
+  const p = person();
+  await C.apolloPerson(col, p, { fast: true, dupLookup: false, callCache: cache });
+  assert.equal(calls, 0, "same last activity: saved result reused");
+  assert.equal(p.calls.filter((c) => c.outcomeId === O.meetingBooked).length, 1);
+  await C.apolloPerson(col, person({ lastActivity: "2026-11-29T00:00:00Z" }), { fast: true, dupLookup: false, callCache: cache });
+  assert.equal(calls, 1, "newer activity: looked up again");
+});

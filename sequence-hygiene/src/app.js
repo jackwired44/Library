@@ -195,7 +195,7 @@
   }
 
   // ---------- saved across checks: bulk reads (6 hours) and each person's call result ----------
-  const BULK_TTL = 6 * 3600000;
+  const BULK_TTL = 3600000; // replies and bounces from the last hour must not be missed
   async function saveList(prefix, items, per) {
     const n = Math.ceil(items.length / per);
     for (let i = 0; i < n; i++) await S.store.set(`${prefix}__${i}`, { kind: prefix, items: items.slice(i * per, (i + 1) * per) });
@@ -388,6 +388,7 @@
         people.length = 0; people.push(...live);
         d.people = people;
         meta.counts.people = people.length;
+        meta.snapshotAt = new Date().toISOString();
         meta.chunks.p = await saveChunks("p", meta.id, people);
         meta.phase = "colleagues"; await S.store.set(`run__${meta.id}`, meta);
         logLine(`${plural(people.length, "contact")} in the sequence`);
@@ -405,7 +406,7 @@
         meta.phase = "bulk"; meta.cursor = 0; await S.store.set(`run__${meta.id}`, meta);
         if (!(meta.callSequences || []).length) logLine("No live call sequence picked for this product, so rules 13 and 14 were skipped");
       }
-      if (meta.bulkMissing && meta.retryList) d.bulkRead = false;
+      if (meta.bulkMissing) d.bulkRead = false;
       if (meta.phase === "bulk" || (meta.phase === "people" && !d.bulkRead)) {
         // Read once, then every person's check looks things up here instead of asking Apollo again.
         await readBulk(col, d, markDown);
@@ -414,13 +415,23 @@
       if (meta.phase === "people") {
         const ppl = d.people;
         const callCacheOut = new Map();
-        const personOpts = { fast: true, dupLookup: ppl.length <= (S.cfg.dupLookupMax ?? 150), notes: d.bulkCalls && d.bulkCalls.byContact, flags: d.flags, callCache: await loadCallCache(), callCacheOut };
+        // Saved call results are only trusted while the snapshot (which carries each person's last activity) is fresh.
+        const snapFresh = meta.snapshotAt && Date.now() - R.toMs(meta.snapshotAt) < 3600000;
+        const personOpts = { fast: true, dupLookup: ppl.length <= (S.cfg.dupLookupMax ?? 150), notes: d.bulkCalls && d.bulkCalls.byContact, flags: d.flags, callCache: snapFresh ? await loadCallCache() : new Map(), callCacheOut };
         d.callCacheOut = callCacheOut;
         const checkPerson = async (p) => {
           p.sourceChecks = p.sourceChecks || {};
+          // Every pass starts from the snapshot, so a retry or resume never stacks deals or flags twice.
+          if (!p._base) p._base = clone({ enrollments: p.enrollments || [], deals: p.deals || [], customText: p.customText || "", unsubscribed: !!p.unsubscribed, callOptedOut: !!p.callOptedOut, stageId: p.stageId || null });
+          Object.assign(p, clone(p._base), { clientFlags: [] });
           // Apollo and HubSpot for one person run side by side.
           await Promise.all([
-            C.apolloPerson(col, p, personOpts).then(() => { p.sourceChecks.Apollo = { state: "checked" }; }, (e) => {
+            C.apolloPerson(col, p, personOpts).then(() => {
+              // Replies, bounces and call summaries come from the bulk read; if it couldn't happen, this person isn't fully checked yet.
+              p.sourceChecks.Apollo = meta.bulkMissing
+                ? { state: "error", pending: true, reason: "Email replies and call summaries waiting for Apollo's hourly limit" }
+                : { state: "checked" };
+            }, (e) => {
               if (e instanceof C.Stopped) throw e;
               if (e instanceof C.BudgetHit) { noteWait(meta, e); p.sourceChecks.Apollo = { state: "error", pending: true, reason: `Apollo check waiting for its hourly limit (resets ${new Date(e.resumeAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })})` }; return; }
               if (!markDown(e)) p.sourceChecks.Apollo = { state: "error", reason: e.message };
@@ -502,6 +513,9 @@
             }
             found.checks["Outlook calendar"] = { state: "checked" };
           }
+          // Keep each company's saved record well under the database's per-document size.
+          found.sources = (found.sources || []).slice(0, 30);
+          for (const k of ["personMeetings", "personMail"]) for (const uid of Object.keys(found[k] || {})) found[k][uid] = found[k][uid].slice(0, 10);
           d.companyFound[c.id] = found;
           return { id: c.id, found };
         };
@@ -534,6 +548,8 @@
       meta.status = "done"; meta.finishedAt = new Date().toISOString();
       await S.store.set(`run__${meta.id}`, meta); await col.saveBudget();
       logLine("Check finished");
+      // Automatic choices are worked out again from the final results; anything you chose yourself stays.
+      for (const [k, v] of Object.entries(S.decisions)) if (v.auto) delete S.decisions[k];
       evaluate(); S.view = "review";
 
     } catch (e) {

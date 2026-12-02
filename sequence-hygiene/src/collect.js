@@ -152,7 +152,7 @@
             await sleep(waitS * 1000 + Math.random() * 1500);
             continue;
           }
-          if (/RATE_LIMIT|maximum number of api calls/i.test(text)) {
+          if (key === "apollo" && /RATE_LIMIT|maximum number of api calls/i.test(text)) {
             const m = text.match(/retry_after_seconds\\?"?\s*:\s*(\d+)/) || text.match(/Wait (\d+) seconds/i);
             // A per-minute limit asks for a few seconds: wait that out and carry on instead of pausing the check.
             const secs = m ? Number(m[1]) : null;
@@ -218,6 +218,7 @@
   // opts.flags / opts.notes: emails and call summaries already read in bulk, keyed by Apollo contact id.
   async function apolloPerson(col, p, opts) {
     const o = opts || { dupLookup: true };
+    p.duplicateRecords = [];
     const ids = new Set([p.apolloId]);
     if (p.email && o.dupLookup !== false) {
       const { payload } = await col.call("apollo", "apollo_contacts_search", { q_keywords: p.email, per_page: 25, fields: CONTACT_FIELDS });
@@ -235,7 +236,7 @@
       }
     }
     p.apolloIds = [...ids];
-    p.calls = []; p.rejected = (p.rejected || 0);
+    p.calls = []; p.rejected = 0;
     if (o.fast) {
       for (const id of ids) {
         let summary;
@@ -259,7 +260,13 @@
           if (o.callCacheOut && lastAct !== undefined) o.callCacheOut.set(id, { ...summary, lastActivity: lastAct, at: Date.now() });
         }
         p.calls.push(...R.callsFromSummary(id, summary, col.cfg).map(trimCall));
-        for (const n of (o.notes && o.notes.get(id)) || []) if (!p.calls.some((x) => x.id === n.id)) p.calls.push(trimCall(n));
+        for (const n of ((o.notes && o.notes.get(id)) || []).slice(0, 8)) {
+          if (p.calls.some((x) => x.id === n.id)) continue;
+          // This call is already in the outcome counts: swap one counted placeholder for the real call.
+          const k = p.calls.findIndex((x) => String(x.id).startsWith("outcome-") && x.outcomeId && x.outcomeId === n.outcomeId);
+          if (k >= 0) p.calls.splice(k, 1);
+          p.calls.push(trimCall(n));
+        }
       }
       p.emails = [];
       for (const id of ids) for (const e of (o.flags && o.flags.get(id)) || []) p.emails.push(e);
@@ -289,7 +296,7 @@
       }
     }
   }
-  function trimCall(c) { return { ...c, summary: (c.summary || "").slice(0, 1500) }; }
+  function trimCall(c) { return { ...c, summary: (c.summary || "").slice(0, 800) }; }
 
   // ---------- company-level sources ----------
   async function companySources(col, company, cfg, bulk, opts) {
