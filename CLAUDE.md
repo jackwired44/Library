@@ -57,7 +57,31 @@ legacy/ — the CURRENT, WORKING app. Single-file vanilla JS. Fully featured,
           not something being thrown away, something to be matched.
 app/    — fresh Vite + React + TypeScript scaffold. Nothing ported yet. This
           is where the rebuild happens.
+sequence-hygiene/ — a separate standalone tool (not part of the Lead Scanner
+          rebuild). See "Sequence Hygiene" below.
 ```
+
+### Sequence Hygiene (`sequence-hygiene/`)
+
+Jack's tool for cleaning live Apollo sequences: pick a sequence (or queue
+several), every live contact and their company is checked against Apollo,
+HubSpot, Echo, Switchboard and Outlook, sorted into REMOVE / REVIEW / KEEP /
+CONFLICTS, and Jack approves Remove or Keep before anything is written. Also has
+a Skip steps screen for bulk-skipping or taking people out of a sequence by step.
+Published as a private claude.ai Artifact, "Sequence Hygiene"
+(https://claude.ai/artifact/BJKUzohgPfJYEeA5XJRdJa). `sequence-hygiene/README.md`
+is the full description; read it before changing anything.
+
+- Tests: `cd sequence-hygiene && npm test` (rules) and `npm run e2e` (browser,
+  fake `window.claude`, made-up data only). Run both before every publish.
+- Republish `dist/sequence-hygiene.html` to the same URL with the FULL
+  capabilities set listed in its README (mcp servers + tools, db, user,
+  downloads). Omitting one silently revokes it.
+- Apollo's limits (about 400 calls an hour per tool) are shared across the
+  whole account. Don't run checks from a Claude session while Jack is running
+  one in the tool: they starve each other.
+- Never write to Apollo (stop, remove, add, skip) without Jack's explicit OK
+  for that exact list. No prospect data in the repo or its tests.
 
 ### `legacy/` — what's in it
 

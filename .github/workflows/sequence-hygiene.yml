@@ -1,0 +1,28 @@
+name: Sequence Hygiene tests
+
+on:
+  push:
+    paths:
+      - "sequence-hygiene/**"
+      - ".github/workflows/sequence-hygiene.yml"
+  pull_request:
+    paths:
+      - "sequence-hygiene/**"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sequence-hygiene
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Rules tests
+        run: npm test
+      - name: Install Playwright for the browser tests
+        run: npm install --no-save playwright && npx playwright install --with-deps chromium
+      - name: Browser tests
+        run: npm run e2e
