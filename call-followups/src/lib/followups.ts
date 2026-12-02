@@ -563,6 +563,9 @@ const META_RES: RegExp[] = [
   /\b(?:couldn'?t|could not|can'?t|cannot) (?:pull|find|access|see|open|get|load|tell)\b/i,
   /\bdon'?t have (?:the |all the |much )?(?:details|specifics|info)/i,
   /\bpull up the details\b/i,
+  /\bno meeting (?:was|has been) (?:set|scheduled|booked)\b/i,
+  /\bsince no meeting\b/i,
+  /\bthe (?:prospect|rep)\b/i,
   /\bapollo\b/i,
   /\b(?:lead|crm|contact) (?:notes?|record)\b/i,
 ];
@@ -637,8 +640,8 @@ export const PROMPT_PLACEHOLDERS: { token: string; meaning: string }[] = [
 export const DEFAULT_WRITING_INSTRUCTIONS = [
   `STRUCTURE (plain text). Greeting line, then EXACTLY TWO short paragraphs that read as normal flowing prose, then your name. Do not split ideas into one-sentence paragraphs.`,
   `- Greeting on its own line, exactly: "{{greeting}}"`,
-  `- Paragraph 1: start exactly "{{thanks}}" then a sentence on what the call was about at a high level, then the specific pains or frustrations they described, in their words ("It sounded like the biggest frustration is…"). Only what's in the notes.`,
-  `- Paragraph 2: next steps, who does what and when: what they're doing (checking in with their team, finishing a demo, getting budget), what you're doing on our side (checking with our team, sending pricing, lining up a walkthrough), and any dates from the notes. If a date has already passed (compare to today), ask plainly how it went ("Where did the comparison land?"). If no step was agreed, propose one simple, specific one. Never invent a date, meeting, price or commitment. End this paragraph with exactly: "{{close_out}}"`,
+  `- Paragraph 1: start exactly "{{thanks}}" then a sentence on what the call was about at a high level, then the specific pains or frustrations they described, in their words ("It sounded like the biggest frustration is…"). Only what's in the notes. If it was a short or early call and they didn't describe any problem, skip the pains: say in one plain sentence why you called and how they left it. Never pad with trivial details from the call (that they asked your company name, where you're located, that you left a voicemail).`,
+  `- Paragraph 2: next steps, who does what and when: what they're doing (checking in with their team, finishing a demo, reviewing your company, calling you back), what you're doing on our side (only what you actually said you'd do), and any dates from the notes. If a date has already passed (compare to today), ask plainly how it went ("Where did the comparison land?"). If THEY said they'd look into it and get back to you, respect that: don't push a meeting, just make it easy to reply or call. Only if nothing at all was agreed, offer one low key way to keep talking. Never invent a date, meeting, price or commitment. End with a short natural close; use "{{close_out}}" only when there's a dated next step for "before then" to point to.`,
   `- Sign off with just your first name on its own line: "{{sender}}"`,
   `Do not add a paragraph selling Dynamics or explaining why it fits. The only product claim ever allowed is that Dynamics works with the Microsoft tools they already use, and only when they themselves raised integration or other Microsoft tools.`,
   ``,
@@ -664,6 +667,8 @@ export const ALWAYS_RULES = [
   `- No fear or urgency language. No made-up pain points, numbers, or claims about competitors.`,
   `- Never mention users, user counts, seat counts or license counts, even if the call notes include them.`,
   `- Use ONLY what came from this call. Never mention Apollo, CRM records or lead notes.`,
+  `- Never add a commitment or offer that isn't in the call (sending an overview, a deck, pricing, "a 15 minute call next week") unless the rep actually said it on the call or the notes say they agreed to it.`,
+  `- Never copy CRM or summary wording into the email: no "no meeting was scheduled", "since no meeting was set", "reached out regarding", "the prospect", "the rep", "call back if he sees a good match". Write it the way you'd say it to them.`,
   `- NEVER mention the notes, the recording, a transcript, a link, or anything you couldn't find or don't know. Never say you don't want to put words in their mouth. The prospect must not be able to tell what you were working from.`,
 ];
 
@@ -760,9 +765,9 @@ export function toSecondPerson(summary: string, f: FollowUp, senderFirstName: st
   const names = [first].filter(Boolean) as string[];
   if (senderFirstName) {
     const NAME = `([A-Z][\\w'.]*(?:\\s[A-Z][\\w'.]*)?)`;
-    const VERB = `(?:reached|spoke with|spoke to|talked to|talked with|called|connected with)`;
+    const VERB = `(?:from\\s+[A-Z][\\w ]*?\\s+)?(?:reached out to|reached|spoke with|spoke to|talked to|talked with|called|connected with)`;
     // "Jack reached Alita to discuss Microsoft Dynamics." → "we talked about Microsoft Dynamics."
-    const topic = new RegExp(`^${senderFirstName}\\s+${VERB}\\s+${NAME}\\s*,?\\s*to\\s+(?:discuss|talk about|go over)\\s+`, "i");
+    const topic = new RegExp(`^${senderFirstName}\\s+${VERB}\\s+${NAME}\\s*,?\\s*(?:to\\s+(?:discuss|talk about|go over)|regarding|about)\\s+`, "i");
     const tm = s.match(topic);
     if (tm) {
       if (tm[1] && !names.includes(tm[1])) names.push(tm[1]);
@@ -801,7 +806,12 @@ export function toSecondPerson(summary: string, f: FollowUp, senderFirstName: st
     .replace(/\byou has\b/g, "you have")
     .replace(/\byou looks\b/g, "you look")
     .replace(/\byou wants\b/g, "you want")
-    .replace(/\byou needs\b/g, "you need");
+    .replace(/\byou needs\b/g, "you need")
+    .replace(/\byou sees\b/g, "you see")
+    .replace(/\b(?:stated|said|mentioned) (?:that )?you would\b/gi, "said you'd")
+    .replace(/\breview (?:your|their|our) information\b/gi, "take a look at us")
+    .replace(/\b(?:you )?sees? a good match\b/gi, "it looks like a good fit")
+    .replace(/\bfor your ([a-z]+)\/([a-z]+) company\b/gi, "for your $1 and $2 work");
   if (senderFirstName) s = s.replace(new RegExp(`\\b${senderFirstName}\\b`, "g"), "I");
   // The email itself IS the follow-up they asked for; saying so reads odd.
   s = s.replace(/\byou (?:asked for|requested) a follow[- ]?up (?:email|call)?\s*(?:and\s+)?/gi, "you ").replace(/\byou\s+\./g, ".");
@@ -820,20 +830,34 @@ export function templateDraft(f: FollowUp, senderFirstName: string, now: Date = 
   const sentences = stripUserCounts(toSecondPerson(src, f, senderFirstName))
     .split(/(?<=[.?!])\s+/)
     .map((x) => x.trim())
-    .filter(Boolean);
+    .filter(Boolean)
+    .map((x) => x.replace(/^you asked for (?:the |our )?company name(?: and location)?,? (?:then |and )?/i, "You "))
+    .filter((x) => !/no meeting (?:was|has been) (?:set|scheduled|booked)/i.test(x));
+  // CRM bookkeeping and trivia never belong in the email.
+  const isNoise = (x: string) => /no meeting (?:was|has been) (?:set|scheduled|booked)|asked for (?:the |our )?company name|asked (?:for )?(?:where|our location)|left (?:a |you a )?voicemail|called \+?\d/i.test(x);
   const isNextStep = (x: string) => /follow[- ]?up|next step|reconnect|send|demo|call back|meeting|schedule|after|check(?:ing)? (?:back|in)|next (?:year|quarter|month|week)|\bq[1-4]\b|email|reach out/i.test(x);
   const isPain = (x: string) => /frustrat|struggl|issue|problem|hard|difficult|slow|manual|limit|can'?t|cannot|unable|lack|pain|challenge|locked|outgrow|improve|replace|legacy|not working|waiting/i.test(x);
-  const notStep = sentences.filter((x) => !isNextStep(x));
+  const notStep = sentences.filter((x) => !isNextStep(x) && !/\b(take a look|get back|let (?:me|us) know)\b/i.test(x) && !isNoise(x));
   const overview = notStep.find((x) => !isPain(x)) || notStep[0] || "";
   const pains = notStep.filter((x) => x !== overview && isPain(x)).slice(0, 2).join(" ");
-  const steps = sentences.filter(isNextStep).slice(0, 2).join(" ");
+  const steps = sentences.filter((x) => isNextStep(x) || /\b(take a look|get back|let (?:me|us) know)\b/i.test(x)).filter((x) => !isNoise(x)).slice(0, 2).join(" ");
   // Two short paragraphs, 90 words max (Jack). Shed detail until it fits:
   // second pain sentence, then second next-step sentence, then the pains.
   const painList = pains ? pains.split(/(?<=[.?!])\s+/) : [];
-  const stepList = steps ? steps.split(/(?<=[.?!])\s+/) : [];
+  const stepList = steps ? steps.split(/(?<=[.?!])\s+/).filter((x) => !isNoise(x)) : [];
   const build = (pl: string[], sl: string[]) => {
     const p1 = [thanksSentence(callWhenPhrase(f.callAt, now)), overview ? (/^we talked about /i.test(overview) ? `We${overview.slice(2)}` : `We talked about how ${lowerFirst(overview)}`) : "", pl.length ? `It sounded like ${lowerFirst(pl.join(" "))}` : ""].filter(Boolean).join(" ");
-    const p2 = [sl.length ? `For next steps, ${lowerFirst(sl.join(" "))}${/\b(I'll|I will|we'll|we will)\b/i.test(sl.join(" ")) ? "" : " I'll follow up on our end."}` : `For next steps, I'll check in with our team on my end. ${CALL_OFFER_LINE}`, CLOSE_OUT_LINE].join(" ");
+    const stepText = sl.join(" ");
+    // They own the next step ("you'll call back"): don't push, make it easy.
+    const theyOwn = /\byou(?:'d| would| will|'ll| said you'd)?\b.*\b(call (?:me )?back|get back|reach out|let (?:me|us) know|take a look)/i.test(stepText);
+    const ours = /\b(I'll|I will|we'll|we will)\b/i.test(stepText);
+    const dated = /\b(mon|tues|wednes|thurs|fri|satur|sun)day\b|\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? \d|\bnext (week|month|quarter|year)\b|\bq[1-4]\b|\b\d{1,2}\/\d{1,2}\b|\b(?:after|once) (?:your|the|our)\b/i.test(stepText);
+    const p2 = [
+      sl.length
+        ? `For next steps, ${lowerFirst(stepText)}${ours ? "" : theyOwn ? " Feel free to reply here or call me whenever it makes sense." : " I'll follow up on our end."}`
+        : `For next steps, I'll check in with our team on my end. ${CALL_OFFER_LINE}`,
+      dated ? CLOSE_OUT_LINE : "",
+    ].filter(Boolean).join(" ");
     return stripDashes([greetingLine(f.firstName), p1, p2, senderFirstName || ""].filter(Boolean).join("\n\n"));
   };
   const attempts: [string[], string[]][] = [

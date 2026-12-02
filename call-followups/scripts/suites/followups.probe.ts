@@ -184,6 +184,19 @@ console.log("\nEditable prompt");
   chk("default text keeps its placeholders for editing", DEFAULT_WRITING_INSTRUCTIONS.includes("{{thanks}}"));
 }
 
+console.log("\nShort first call (real shape: Scott)");
+{
+  const sc = { ...f, firstName: "Scott", name: "Scott S", pastedNotes: "", summary: "Jack from Wired CIO reached out to Scott regarding Microsoft Dynamics for his aviation/aerospace company. Scott asked for the company name and location, then stated he would review their information and call back if he sees a good match. No meeting was scheduled." };
+  const r = templateDraft(sc, "Jack", new Date(2026, 11, 2));
+  chk("no CRM wording or trivia", !/no meeting|company name|location|reached out/i.test(r.body), r.body);
+  chk("keeps his next step: he'll look and call back", /take a look at us and call back if it looks like a good fit/.test(r.body), r.body);
+  chk("doesn't push a meeting when he owns the next step", !/set up a call|15 minute/i.test(r.body) && /reply here or call me/.test(r.body), r.body);
+  chk("no 'before then' without a date", !/before then/.test(r.body), r.body);
+  chk("CRM phrasing in a draft is flagged", findBannedPhrases("Since no meeting was set, I'll send an overview.").includes("talks about the notes/recording"));
+  const pr = buildDraftPrompt(sc, "Jack");
+  chk("prompt: short call rule, no invented commitments, no CRM wording", /short or early call/.test(pr) && /Never add a commitment/.test(pr) && /Never copy CRM or summary wording/.test(pr));
+}
+
 console.log("\nTemplate draft (Jack's structure)");
 const NOW = new Date(f.callAt); NOW.setDate(NOW.getDate() + 1);
 const t = templateDraft(f, "Jack", NOW);
