@@ -672,7 +672,7 @@ export const DEFAULT_WRITING_INSTRUCTIONS = [
   `Hi Sam,`,
   `Thanks for taking the time to talk earlier this month. We covered where you are with replacing your HR system, and it sounded like the biggest frustration is how locked down it is, since your team can't update information without waiting on the vendor.`,
   `I know you were aiming to pick a system by November 12, so where did the comparison land? If Dynamics is still in the mix, check in with your team and I'll line up a walkthrough on our side. {{close_out}}`,
-  `Jack`,
+  `{{sender}}`,
 ].join("\n");
 
 // Rules every draft gets no matter what the editable instructions say.

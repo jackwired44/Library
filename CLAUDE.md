@@ -4437,7 +4437,7 @@ was removed entirely. The artifact (`claude.ai/artifact/P84tVYPKrJu4qT6nYpSSyJ`)
 is private to Jack's claude.ai account, and that login is its access
 control, so it meets the Access & ownership bar only while it stays
 private. Sharing it from the page's Share menu gives the recipient full
-use, with no second gate behind it.
+use, with no second gate behind it. **Shared with Carly Parks, per Jack** ("allow carly to just log in here and save her own stuff and edit the prompt"): each person's data and edited prompt sit in their own private db path; she needs Contributor access from the Share menu plus her own Apollo/Microsoft 365 connectors. Only this tool, not the archived Lead Scanner.
 
 ## Roadmap — long-term direction, not a build queue
 

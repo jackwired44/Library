@@ -76,6 +76,15 @@ No sign-in screen, per Jack. The artifact is private to the owner's
 claude.ai account, and that login is the access control. Anyone it is
 shared with from the page's Share menu can open it, so share deliberately.
 
+**Carly Parks uses it too (per Jack).** Each person's follow-ups, drafts,
+Sent history and edited prompt live under their own private db path
+(`data/users/<their id>`), invisible to everyone else, Jack included, and
+vice versa. For Carly to save anything she needs to be shared at
+**Contributor** (or Editor) from the Share menu, not view-only, and have
+her own Apollo and Microsoft 365 connectors connected in claude.ai. Her
+Apollo, Outlook and Claude calls all run as her. "Me" in the Rep picker is
+whoever is signed in; drafts sign off with the caller's first name.
+
 ## Develop and test
 
 ```

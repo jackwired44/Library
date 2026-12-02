@@ -181,6 +181,7 @@ console.log("\nEditable prompt");
   chk("always rules still applied with custom instructions", /No dashes or hyphens/.test(p) && /Never mention users/.test(p) && /NEVER mention the notes/.test(p));
   chk("blank custom falls back to default", buildDraftPrompt(f, "Jack", new Date(2026, 11, 2), "   ").includes("EXACTLY TWO short paragraphs"));
   chk("default has no unfilled placeholders after building", !/{{[a-z_]+}}/.test(buildDraftPrompt(f, "Jack")));
+  chk("example email signs off as whoever is drafting", /\nCarly\n/.test(buildDraftPrompt(f, "Carly")) && !/\nJack\n/.test(buildDraftPrompt(f, "Carly")));
   chk("default text keeps its placeholders for editing", DEFAULT_WRITING_INSTRUCTIONS.includes("{{thanks}}"));
 }
 
