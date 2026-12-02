@@ -127,3 +127,13 @@ Apollo holds none. The Trellus Call Data API does: the id in the
 and `x-proto-as-json: true` returns `turnData.texts/isCustomers/starts`.
 Verified live. The published page can't call it (no Trellus connector), so
 in the page the transcript is still pasted.
+
+## Follow-up board
+
+**Board** tab: everyone emailed (Sent button, or found in Outlook/Apollo)
+plus anyone added by hand (**+ Add to board**), one card per person, in
+four columns: Emailed, waiting · Next touch set · They replied · Closed.
+Drag a card or use its menu to move it. Each card has a next-touch date
+(red **Due** when today or past), a note, and the last email. Hand-added
+people never appear in the call queue and can be removed. Same private
+per-person storage as the queue.

@@ -86,7 +86,7 @@ const MOCK = () => {
 
   let t = await page.locator('main').innerText();
   ok('page renders with empty state', /Follow-up queue/.test(t) && /click Pull calls/i.test(t), t.slice(0, 300));
-  ok('defaults to Last 7 days', await page.locator('.seg-btn.active').innerText() === 'Last 7 days');
+  ok('defaults to Last 7 days', await page.locator('.seg:not(.fu-tabs) .seg-btn.active').innerText() === 'Last 7 days');
 
   // Disposition picker: lists every Apollo disposition before any pull.
   {
@@ -154,12 +154,12 @@ const MOCK = () => {
   ok('back to Info Requested only hides the No Answer lead', !/Omar Lee/.test(t) && /Dana Reed/.test(t), t.slice(0, 500));
 
   // Today preset narrows out the 30h-old call.
-  await page.click('.seg-btn:has-text("Today")'); await sleep(400);
+  await page.click('.seg:not(.fu-tabs) .seg-btn:has-text("Today")'); await sleep(400);
   t = await page.locator('main').innerText();
   ok('Today preset hides the 30-hour-old call', /Dana Reed/.test(t) && !/Priya Shah/.test(t), t.slice(0, 500));
-  await page.click('.seg-btn:has-text("Custom")'); await sleep(300);
+  await page.click('.seg:not(.fu-tabs) .seg-btn:has-text("Custom")'); await sleep(300);
   ok('Custom shows two date pickers', await page.locator('input[aria-label="From date"]').count() === 1 && await page.locator('input[aria-label="To date"]').count() === 1);
-  await page.click('.seg-btn:has-text("Last 7 days")'); await sleep(400);
+  await page.click('.seg:not(.fu-tabs) .seg-btn:has-text("Last 7 days")'); await sleep(400);
 
   // Draft
   await page.locator('tr', { hasText: 'Dana Reed' }).locator('button:has-text("Draft")').click(); await sleep(1200);
@@ -238,6 +238,35 @@ const MOCK = () => {
   await page.reload(); await sleep(1400);
   await page.click('button:has-text("Sent follow ups")'); await sleep(300);
   ok('sent log survives reload', /Sent follow ups \(2\)/.test(await page.locator('.fu-sentlog').innerText()));
+
+  // Follow-up board
+  await page.click('button[role="tab"]:has-text("Board")'); await sleep(400);
+  const waiting = page.locator('section[aria-label="Emailed, waiting"]');
+  let wt = await waiting.innerText();
+  ok('everyone emailed lands on the board', /Dana Reed/.test(wt) && /Priya Shah/.test(wt), wt.slice(0, 300));
+  ok('board card shows the last email', /Last email/.test(wt), wt.slice(0, 300));
+  await page.locator('article[aria-label="Dana Reed"] input[aria-label="Next touch date"]').fill('2020-01-01'); await sleep(400);
+  let nt = await page.locator('section[aria-label="Next touch set"]').innerText();
+  ok('setting a next touch moves the card to Next touch set', /Dana Reed/.test(nt), nt.slice(0, 300));
+  ok('a past next touch shows Due', /Due/.test(nt) && /1 due/.test(await page.locator('button[role="tab"]:has-text("Board")').innerText()));
+  await page.locator('article[aria-label="Priya Shah"] select[aria-label="Move to"]').selectOption('replied'); await sleep(300);
+  ok('a card can be moved to They replied', /Priya Shah/.test(await page.locator('section[aria-label="They replied"]').innerText()));
+  await page.click('button:has-text("+ Add to board")'); await sleep(200);
+  await page.fill('input[aria-label="Name"]', 'Morgan Hand');
+  await page.fill('input[aria-label="Company"]', 'Hand Co');
+  await page.click('form.fu-addcard button[type="submit"]'); await sleep(400);
+  ok('a person can be added by hand', /Morgan Hand/.test(await waiting.innerText()));
+  await page.locator('article[aria-label="Morgan Hand"] textarea[aria-label="Note"]').fill('met at the expo');
+  await page.locator('article[aria-label="Morgan Hand"] input[aria-label="Next touch date"]').click(); await sleep(300);
+  await page.reload(); await sleep(1500);
+  ok('board tab is remembered', /Emailed, waiting/.test(await page.locator('main').innerText()));
+  ok('board survives reload (stage, note, added card)', /Priya Shah/.test(await page.locator('section[aria-label="They replied"]').innerText()) && (await page.locator('article[aria-label="Morgan Hand"] textarea').inputValue()) === 'met at the expo');
+  await page.click('button[role="tab"]:has-text("Queue")'); await sleep(300);
+  ok('hand-added people stay off the call queue', !/Morgan Hand/.test(await page.locator('.table-card').first().innerText()));
+  await page.click('button[role="tab"]:has-text("Board")'); await sleep(300);
+  await page.locator('article[aria-label="Morgan Hand"] button:has-text("Remove")').click(); await sleep(400);
+  ok('hand-added card can be removed', (await page.locator('article[aria-label="Morgan Hand"]').count()) === 0);
+  await page.click('button[role="tab"]:has-text("Queue")'); await sleep(300);
   ok('disposition choice survives reload', /^Info Requested/.test(await page.locator('button[aria-label="Dispositions"]').innerText()));
 
   ok('no password screen', (await page.locator('input[type=password]').count()) === 0);

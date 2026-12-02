@@ -40,6 +40,8 @@ import {
   applyEmailHistory,
   emailedBy,
   DEFAULT_WRITING_INSTRUCTIONS,
+  boardCards,
+  touchDue,
   ALWAYS_RULES,
   PROMPT_PLACEHOLDERS,
 } from "../lib/followups";
@@ -56,7 +58,8 @@ import {
   pullCallsSince,
 } from "../lib/apolloCalls";
 import LocalTime from "./LocalTime";
-import { loadSetting, saveSetting } from "../lib/store";
+import FollowUpBoard from "./FollowUpBoard";
+import { loadSetting, saveSetting, deleteRow } from "../lib/store";
 import { useNow } from "../lib/useNow";
 
 interface Props {
@@ -160,6 +163,13 @@ export default function FollowUps({ onMarkedSent }: Props) {
     [rows]
   );
   const [showSentLog, setShowSentLog] = useState(false);
+  const [tab, setTab] = useState<"queue" | "board">(() => {
+    try { return localStorage.getItem("followups.tab") === "board" ? "board" : "queue"; } catch { return "queue"; }
+  });
+  useEffect(() => { try { localStorage.setItem("followups.tab", tab); } catch { /* ignore */ } }, [tab]);
+  const boardList = useMemo(() => boardCards(rows), [rows]);
+  const boardCount = boardList.length;
+  const boardDue = boardList.filter((c) => touchDue(c, now)).length;
 
   useEffect(() => {
     loadFollowUps().then(setRows).catch((e) => setLoadError(String(e?.message || e)));
@@ -265,6 +275,7 @@ export default function FollowUps({ onMarkedSent }: Props) {
         if (userSel !== ALL && resolvedUserId && r.userId !== resolvedUserId) return false;
         if (userSel === ALL && r.userId && !repIds.has(r.userId)) return false;
         if (lastPullKeys && !lastPullKeys.has(r.callId)) return false;
+        if (r.manual) return false;
         if (!showDone && (r.status === "sent" || r.status === "skipped")) return false;
         return true;
       })
@@ -385,6 +396,16 @@ export default function FollowUps({ onMarkedSent }: Props) {
           </button>
         </div>
       </div>
+
+      <div className="seg fu-tabs" role="tablist" aria-label="View">
+        <button className={`seg-btn${tab === "queue" ? " active" : ""}`} role="tab" aria-selected={tab === "queue"} onClick={() => setTab("queue")}>Queue</button>
+        <button className={`seg-btn${tab === "board" ? " active" : ""}`} role="tab" aria-selected={tab === "board"} onClick={() => setTab("board")}>
+          Board ({boardCount}){boardDue ? ` · ${boardDue} due` : ""}
+        </button>
+      </div>
+
+      {tab === "queue" ? (
+        <>
 
       <div className="control-strip" style={{ flexWrap: "wrap", gap: 10, alignItems: "center" }}>
         <label className="fu-label">
@@ -572,6 +593,21 @@ export default function FollowUps({ onMarkedSent }: Props) {
           </div>
         )}
       </div>
+        </>
+      ) : (
+        <FollowUpBoard
+          rows={rows}
+          touches={touches}
+          now={now}
+          me={me}
+          onSave={persist}
+          onDelete={(r) => {
+            setRows((prev) => prev.filter((x) => x.callId !== r.callId));
+            deleteRow(r.callId).catch((e) => setLoadError(String(e?.message || e)));
+          }}
+          onOpen={(r) => setOpenId(r.callId)}
+        />
+      )}
 
       {showPrompt && (
         <PromptPanel

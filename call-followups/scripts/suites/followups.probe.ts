@@ -1,7 +1,7 @@
 import {
   parseTrellusNote, resolveRange, filterCalls, latestCallPerContact, toFollowUp, mergeFollowUp,
   findBannedPhrases, checkDraft, templateDraft, buildDraftPrompt, parseDraftJson, findOutcomeByName,
-  hasDraftSource, wordCount, theyGaveCallbackTiming, applyEmailHistory, emailedBy, fillPromptPlaceholders, DEFAULT_WRITING_INSTRUCTIONS, markSent, lastEmailTouchByContact, contactKeyOf, daysAgoLabel, greetingLine, thanksSentence, CLOSE_OUT_LINE, callWhenPhrase, groupOutcomes, NO_OUTCOME, looksLikeTranscript, draftBasis, type ApolloCall, type CallOutcomeFacet,
+  hasDraftSource, wordCount, onBoard, boardCards, boardStageOf, touchDue, newManualFollowUp, theyGaveCallbackTiming, applyEmailHistory, emailedBy, fillPromptPlaceholders, DEFAULT_WRITING_INSTRUCTIONS, markSent, lastEmailTouchByContact, contactKeyOf, daysAgoLabel, greetingLine, thanksSentence, CLOSE_OUT_LINE, callWhenPhrase, groupOutcomes, NO_OUTCOME, looksLikeTranscript, draftBasis, type ApolloCall, type CallOutcomeFacet,
 } from "../../src/lib/followups";
 
 let bad = 0;
@@ -204,6 +204,24 @@ console.log("\nShort first call (real shape: Scott)");
   chk("CRM phrasing in a draft is flagged", findBannedPhrases("Since no meeting was set, I'll send an overview.").includes("talks about the notes/recording"));
   const pr = buildDraftPrompt(sc, "Jack");
   chk("prompt: short call rule, no invented commitments, no CRM wording", /short or early call/.test(pr) && /Never add a commitment/.test(pr) && /Never copy CRM or summary wording/.test(pr));
+}
+
+console.log("\nFollow-up board");
+{
+  const now = new Date(2026, 11, 2, 10);
+  const base = { ...f, status: "new" as const };
+  const sent = { ...base, callId: "s1", status: "sent" as const, sentAt: now.toISOString() };
+  const skipped = { ...base, callId: "k1", apolloContactId: "other", status: "skipped" as const };
+  const fresh = { ...base, callId: "n1", apolloContactId: "fresh" };
+  const hand = newManualFollowUp({ name: "Morgan Hand", company: "Hand Co" }, now);
+  chk("emailed and hand-added are on the board", onBoard(sent) && onBoard(hand));
+  chk("not yet emailed or skipped are not", !onBoard(fresh) && !onBoard(skipped));
+  chk("default column is Emailed, waiting", boardStageOf(sent) === "waiting" && boardStageOf(hand) === "waiting");
+  chk("a next touch date puts it in Next touch set", boardStageOf({ ...sent, nextTouchAt: "2026-12-05" }) === "next");
+  chk("due today or earlier, not when closed", touchDue({ ...sent, nextTouchAt: "2026-12-02" }, now) && !touchDue({ ...sent, nextTouchAt: "2026-12-03" }, now) && !touchDue({ ...sent, nextTouchAt: "2026-11-01", boardStage: "closed" }, now));
+  const older = { ...sent, callId: "s0", callAt: "2026-10-01T10:00:00Z" };
+  chk("one card per person, newest call wins", boardCards([older, sent, hand]).length === 2 && boardCards([older, sent]).find((c) => c.callId === "s1"));
+  chk("hand-added card is marked manual with a unique id", hand.manual === true && hand.callId.startsWith("manual_") && hand.firstName === "Morgan");
 }
 
 console.log("\nTemplate draft (Jack's structure)");

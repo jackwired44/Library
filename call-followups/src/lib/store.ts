@@ -108,3 +108,15 @@ export async function saveSetting(key: string, value: string | null): Promise<vo
     else localStorage.setItem(`followups.setting.${key}`, value);
   } catch { /* private window: setting lasts this page load only */ }
 }
+
+export async function deleteRow(callId: string): Promise<void> {
+  const col = await cloud();
+  if (col) { await col.doc(`fu_${callId}`).delete(); return; }
+  const db = await openIdb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(IDB_STORE, "readwrite");
+    tx.objectStore(IDB_STORE).delete(callId);
+    tx.oncomplete = () => { db.close(); resolve(); };
+    tx.onerror = () => { db.close(); reject(tx.error); };
+  });
+}

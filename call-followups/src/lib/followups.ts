@@ -278,7 +278,21 @@ export interface FollowUp {
   sentVia?: "manual" | "outlook" | "apollo";
   // Every email the team has sent this person, from Apollo + Outlook.
   emailHistory?: EmailHistory;
+
+  // Follow-up board. Anyone emailed lands on it; anyone can be added by hand.
+  boardStage?: BoardStage;
+  nextTouchAt?: string; // YYYY-MM-DD, local
+  boardNote?: string;
+  manual?: boolean; // added by hand, not from an Apollo call
 }
+
+export type BoardStage = "waiting" | "next" | "replied" | "closed";
+export const BOARD_STAGES: { key: BoardStage; label: string; hint: string }[] = [
+  { key: "waiting", label: "Emailed, waiting", hint: "Follow up went out, nothing back yet" },
+  { key: "next", label: "Next touch set", hint: "A date to reach out again" },
+  { key: "replied", label: "They replied", hint: "In conversation" },
+  { key: "closed", label: "Closed", hint: "Done for now" },
+];
 
 export interface PastEmail {
   at: string;
@@ -323,6 +337,7 @@ export function toFollowUp(call: ApolloCall, count: number, facets: CallOutcomeF
 const STICKY: (keyof FollowUp)[] = [
   "status", "pastedNotes", "draftSubject", "draftBody", "draftSource", "draftBasis",
   "draftedAt", "outlookDraftId", "outlookWebLink", "sentAt", "sentSubject", "sentVia", "emailHistory",
+  "boardStage", "nextTouchAt", "boardNote", "manual",
 ];
 
 // A refresh updates what Apollo knows (summary, contact details, call
@@ -411,6 +426,74 @@ export function emailedBy(h: EmailHistory | undefined): { by: string; count: num
     m.set(k, cur);
   }
   return [...m.values()].map((x) => ({ ...x, sources: [...x.sources] })).sort((a, b) => b.lastAt.localeCompare(a.lastAt));
+}
+
+/* ------------------------------------------------------------------ */
+/* Follow-up board                                                     */
+/* ------------------------------------------------------------------ */
+
+// On the board: anyone emailed (Sent, by button or found in Outlook/Apollo)
+// and anyone added by hand. Skipped rows never.
+export function onBoard(r: FollowUp): boolean {
+  if (r.status === "skipped" && !r.manual) return false;
+  return r.status === "sent" || !!r.manual || !!r.boardStage;
+}
+
+export function boardStageOf(r: FollowUp): BoardStage {
+  if (r.boardStage) return r.boardStage;
+  return r.nextTouchAt ? "next" : "waiting";
+}
+
+export const todayKey = (now: Date = new Date()) =>
+  `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+
+// A next touch due today or earlier, on a card that's still open.
+export function touchDue(r: FollowUp, now: Date = new Date()): boolean {
+  return !!r.nextTouchAt && boardStageOf(r) !== "closed" && r.nextTouchAt <= todayKey(now);
+}
+
+// One board per person: if the same contact has several rows, the newest
+// call wins (older ones stay in the sent log).
+export function boardCards(rows: FollowUp[]): FollowUp[] {
+  const best = new Map<string, FollowUp>();
+  for (const r of rows) {
+    if (!onBoard(r)) continue;
+    const k = contactKeyOf(r);
+    const cur = best.get(k);
+    if (!cur || (r.callAt || "") > (cur.callAt || "")) best.set(k, r);
+  }
+  return [...best.values()];
+}
+
+export function newManualFollowUp(
+  input: { name: string; company?: string; email?: string; title?: string; note?: string; stage?: BoardStage; nextTouchAt?: string; userId?: string | null; callerName?: string },
+  now: Date = new Date()
+): FollowUp {
+  const name = input.name.trim();
+  return {
+    callId: `manual_${now.getTime().toString(36)}${Math.random().toString(36).slice(2, 7)}`,
+    apolloContactId: null,
+    userId: input.userId ?? null,
+    callerName: input.callerName || "",
+    outcomeId: null,
+    outcomeLabel: "Added by hand",
+    firstName: name.split(/\s+/)[0] || "",
+    name,
+    title: (input.title || "").trim(),
+    company: (input.company || "").trim(),
+    email: (input.email || "").trim(),
+    timeZone: null,
+    callAt: now.toISOString(),
+    callCount: 0,
+    summary: "",
+    trellusUrl: null,
+    leadNote: "",
+    status: "new",
+    manual: true,
+    boardStage: input.stage || (input.nextTouchAt ? "next" : "waiting"),
+    nextTouchAt: input.nextTouchAt || undefined,
+    boardNote: (input.note || "").trim() || undefined,
+  };
 }
 
 export function mergeFollowUp(existing: FollowUp | undefined, fresh: FollowUp): FollowUp {
