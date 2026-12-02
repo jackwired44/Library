@@ -553,6 +553,7 @@ export function buildDraftPrompt(f: FollowUp, senderFirstName: string, now: Date
     `- NEVER mention the notes, the recording, a transcript, a link, or anything you couldn't find or don't know. Never say you don't want to put words in their mouth. The prospect must not be able to tell what you were working from. Just write the email from what you have.`,
     ...(transcript
       ? [
+          `- Speech to text often misspells names. Always call them ${greetingName || "by the greeting name"} exactly as given above, never a spelling from the transcript or summary.`,
           `- This is a raw transcript. Build the recap and next steps from what ${greetingName || "the prospect"} actually said, in their phrasing. A detail they cared about (a system, a date, a number, a problem in their words) is worth more than a general summary.`,
           `- Ignore greetings, small talk, voicemail, hold music and transcription glitches. Something the rep proposed only counts as a next step if the prospect agreed to it on the call.`,
         ]
@@ -606,21 +607,37 @@ const PRODUCT_SUBJECTS: [RegExp, string][] = [
 export function toSecondPerson(summary: string, f: FollowUp, senderFirstName: string): string {
   let s = summary.trim();
   const first = f.firstName;
-  if (senderFirstName && first) {
-    // "Jack reached Dana, who is evaluating…" → "you're evaluating…"
-    const lead = new RegExp(`^${senderFirstName}\\s+(?:reached|spoke with|spoke to|talked to|talked with|called|connected with)\\s+${first}\\s*,?\\s*(?:who\\s+(is|was|has|wants|needs)\\s+)?`, "i");
-    s = s.replace(lead, (_m, verb?: string) => {
-      const v = (verb || "").toLowerCase();
-      return v === "is" ? "you're " : v === "was" ? "you were " : v === "has" ? "you have " : v === "wants" ? "you want " : v === "needs" ? "you need " : "";
-    });
+  // Trellus often misspells the prospect's name ("Alita" for Oleta), so the
+  // lead sentence matches ANY name, and whatever name it carried is treated
+  // as the prospect from then on, alongside the Apollo first name.
+  const names = [first].filter(Boolean) as string[];
+  if (senderFirstName) {
+    const NAME = `([A-Z][\\w'.]*(?:\\s[A-Z][\\w'.]*)?)`;
+    const VERB = `(?:reached|spoke with|spoke to|talked to|talked with|called|connected with)`;
+    // "Jack reached Alita to discuss Microsoft Dynamics." → "we talked about Microsoft Dynamics."
+    const topic = new RegExp(`^${senderFirstName}\\s+${VERB}\\s+${NAME}\\s*,?\\s*to\\s+(?:discuss|talk about|go over)\\s+`, "i");
+    const tm = s.match(topic);
+    if (tm) {
+      if (tm[1] && !names.includes(tm[1])) names.push(tm[1]);
+      s = s.replace(topic, "we talked about ");
+    } else {
+      // "Jack reached Dana, who is evaluating…" → "you're evaluating…"
+      const lead = new RegExp(`^${senderFirstName}\\s+${VERB}\\s+${NAME}\\s*,?\\s*(?:who\\s+(is|was|has|wants|needs)\\s+)?`, "i");
+      const lm = s.match(lead);
+      if (lm && lm[1] && !names.includes(lm[1])) names.push(lm[1]);
+      s = s.replace(lead, (_m, _n: string, verb?: string) => {
+        const v = (verb || "").toLowerCase();
+        return v === "is" ? "you're " : v === "was" ? "you were " : v === "has" ? "you have " : v === "wants" ? "you want " : v === "needs" ? "you need " : "";
+      });
+    }
   }
-  if (first) {
+  for (const n of names) {
     s = s
-      .replace(new RegExp(`\\b${first}\\s+is\\b`, "g"), "you're")
-      .replace(new RegExp(`\\b${first}\\s+was\\b`, "g"), "you were")
-      .replace(new RegExp(`\\b${first}\\s+has\\b`, "g"), "you have")
-      .replace(new RegExp(`\\b${first}'s\\b`, "g"), "your")
-      .replace(new RegExp(`\\b${first}\\b`, "g"), "you");
+      .replace(new RegExp(`\\b${n}\\s+is\\b`, "g"), "you're")
+      .replace(new RegExp(`\\b${n}\\s+was\\b`, "g"), "you were")
+      .replace(new RegExp(`\\b${n}\\s+has\\b`, "g"), "you have")
+      .replace(new RegExp(`\\b${n}'s\\b`, "g"), "your")
+      .replace(new RegExp(`\\b${n}\\b`, "g"), "you");
   }
   s = s
     .replace(/\b(He|She|They) (is|are)\b/g, "You're")
@@ -657,7 +674,7 @@ export function templateDraft(f: FollowUp, senderFirstName: string, now: Date = 
     .split(/(?<=[.?!])\s+/)
     .map((x) => x.trim())
     .filter(Boolean);
-  const isNextStep = (x: string) => /follow[- ]?up|next step|reconnect|send|demo|call back|meeting|schedule|after/i.test(x);
+  const isNextStep = (x: string) => /follow[- ]?up|next step|reconnect|send|demo|call back|meeting|schedule|after|check(?:ing)? (?:back|in)|next (?:year|quarter|month|week)|\bq[1-4]\b|email|reach out/i.test(x);
   const isPain = (x: string) => /frustrat|struggl|issue|problem|hard|difficult|slow|manual|limit|can'?t|cannot|unable|lack|pain|challenge|locked|outgrow|improve|replace|legacy|not working|waiting/i.test(x);
   const notStep = sentences.filter((x) => !isNextStep(x));
   const overview = notStep.find((x) => !isPain(x)) || notStep[0] || "";
@@ -668,8 +685,8 @@ export function templateDraft(f: FollowUp, senderFirstName: string, now: Date = 
   const painList = pains ? pains.split(/(?<=[.?!])\s+/) : [];
   const stepList = steps ? steps.split(/(?<=[.?!])\s+/) : [];
   const build = (pl: string[], sl: string[]) => {
-    const p1 = [thanksSentence(callWhenPhrase(f.callAt, now)), overview ? `We talked about how ${lowerFirst(overview)}` : "", pl.length ? `It sounded like ${lowerFirst(pl.join(" "))}` : ""].filter(Boolean).join(" ");
-    const p2 = [sl.length ? `For next steps, ${lowerFirst(sl.join(" "))} I'll check in with our team on my end and follow up.` : `For next steps, I'll check in with our team on my end. ${CALL_OFFER_LINE}`, CLOSE_OUT_LINE].join(" ");
+    const p1 = [thanksSentence(callWhenPhrase(f.callAt, now)), overview ? (/^we talked about /i.test(overview) ? `We${overview.slice(2)}` : `We talked about how ${lowerFirst(overview)}`) : "", pl.length ? `It sounded like ${lowerFirst(pl.join(" "))}` : ""].filter(Boolean).join(" ");
+    const p2 = [sl.length ? `For next steps, ${lowerFirst(sl.join(" "))}${/\b(I'll|I will|we'll|we will)\b/i.test(sl.join(" ")) ? "" : " I'll follow up on our end."}` : `For next steps, I'll check in with our team on my end. ${CALL_OFFER_LINE}`, CLOSE_OUT_LINE].join(" ");
     return stripDashes([greetingLine(f.firstName), p1, p2, senderFirstName || ""].filter(Boolean).join("\n\n"));
   };
   const attempts: [string[], string[]][] = [

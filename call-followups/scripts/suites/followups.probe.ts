@@ -126,13 +126,22 @@ console.log("\nNever talk about the notes");
   chk("real summary still counts", hasDraftSource(f));
 }
 
+console.log("\nReal-call shape: misspelled name, 'to discuss' lead, Q4 next step");
+{
+  const r = templateDraft({ ...f, firstName: "Oleta", summary: "Jack reached Alita to discuss Microsoft Dynamics. Alita confirmed they have considered it but won't make any switches for about a year. She agreed to receive a high-level email and suggested checking back in Q4 of next year." }, "Jack");
+  chk("transcript's misspelled name never appears", !/Alita/.test(r.body), r.body);
+  chk("'to discuss' becomes 'We talked about'", /We talked about Microsoft Dynamics\./.test(r.body), r.body);
+  chk("Q4 check back is kept as the next step", /Q4 of next year/.test(r.body) && /^For next steps/m.test(r.body), r.body);
+  chk("prompt tells Claude to use the Apollo name, not the transcript spelling", /misspells names/.test(buildDraftPrompt({ ...f, pastedNotes: ["00:01 Jack: Hi, is this Dana?","00:03 Dana: Speaking, who is this?","00:05 Jack: It is Jack, calling about Microsoft Dynamics and your inventory reporting today.","00:09 Dana: Sure, send me something short over email and we can talk after our demo next week.","00:12 Jack: Will do, I will send a short overview today and check back after the demo."].join("\n") }, "Jack")));
+}
+
 console.log("\nTemplate draft (Jack's structure)");
 const NOW = new Date(f.callAt); NOW.setDate(NOW.getDate() + 1);
 const t = templateDraft(f, "Jack", NOW);
 const paras = t.body.split("\n\n");
 chk("greeting on its own line", paras[0] === greetingLine("Dana"), paras[0]);
 chk("para 1: thanks + when + recap + pains", paras[1].startsWith("Thanks for taking the time to talk yesterday. We talked about how you're currently evaluating NetSuite") && /It sounded like/.test(paras[1]), paras[1]);
-chk("para 2: next steps (theirs and ours) + close-out", paras[2].startsWith("For next steps,") && /demo/i.test(paras[2]) && /our team/.test(paras[2]) && paras[2].endsWith(CLOSE_OUT_LINE), paras[2]);
+chk("para 2: next steps (theirs and ours) + close-out", paras[2].startsWith("For next steps,") && /demo/i.test(paras[2]) && /our (team|end)/.test(paras[2]) && paras[2].endsWith(CLOSE_OUT_LINE), paras[2]);
 chk("greeting, two paragraphs, name", paras.length === 4 && paras[3] === "Jack", String(paras.length));
 chk("no sales paragraph about Dynamics", !/tends to do well/.test(t.body), t.body);
 chk("90 words max", wordCount(t.body) <= 90, String(wordCount(t.body)));
