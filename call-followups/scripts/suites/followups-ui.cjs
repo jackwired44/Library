@@ -18,12 +18,12 @@ const MOCK = () => {
   const contact = (id, first, last, company, email) => ({ id, first_name: first, last_name: last, name: `${first} ${last}`, title: 'Controller', organization_name: company, email, time_zone: 'America/Chicago', typed_custom_fields: { '68abe2198cb839001d7d67c3': 'Wants Business Central (40 users).' } });
   const SUM = 'Jack reached Dana, who is evaluating NetSuite and Business Central to replace Dynamics SL. Dana is looking to improve inventory reporting. She requested a follow-up email and suggested reconnecting after her NetSuite demo.';
   const page1 = [
-    { id: 'c1', user_id: 'u-jack', contact_id: 'p1', phone_call_outcome_id: 'o-info', start_time: iso(1), note_text: SUM + '\nCalled +13125550100 (MOBILE). Recording: https://app.trellus.ai/transcripts?id=aaa', caller_name: 'Jack Test', contact: contact('p1', 'Dana', 'Reed', 'Acme Mfg', 'dana@acmemfg.com') },
-    { id: 'c2', user_id: 'u-jack', contact_id: 'p2', phone_call_outcome_id: 'o-na', start_time: iso(2), note_text: 'Called +13125550101 (WORK). Recording: https://app.trellus.ai/transcripts?id=bbb', caller_name: 'Jack Test', contact: contact('p2', 'Omar', 'Lee', 'Birch Co', 'omar@birch.co') },
-    { id: 'c3', user_id: 'u-jack', contact_id: 'p3', phone_call_outcome_id: 'o-info', start_time: iso(30), note_text: 'Called +13125550102 (WORK). Recording: https://app.trellus.ai/transcripts?id=ccc', caller_name: 'Jack Test', contact: contact('p3', 'Priya', 'Shah', 'Cedar LLC', 'priya@cedar.io') },
+    { id: 'c1', user_id: '68bf4ba5f68a0600194acd11', contact_id: 'p1', phone_call_outcome_id: 'o-info', start_time: iso(1), note_text: SUM + '\nCalled +13125550100 (MOBILE). Recording: https://app.trellus.ai/transcripts?id=aaa', caller_name: 'Jack Test', contact: contact('p1', 'Dana', 'Reed', 'Acme Mfg', 'dana@acmemfg.com') },
+    { id: 'c2', user_id: '68bf4ba5f68a0600194acd11', contact_id: 'p2', phone_call_outcome_id: 'o-na', start_time: iso(2), note_text: 'Called +13125550101 (WORK). Recording: https://app.trellus.ai/transcripts?id=bbb', caller_name: 'Jack Test', contact: contact('p2', 'Omar', 'Lee', 'Birch Co', 'omar@birch.co') },
+    { id: 'c3', user_id: '68bf4ba5f68a0600194acd11', contact_id: 'p3', phone_call_outcome_id: 'o-info', start_time: iso(30), note_text: 'Called +13125550102 (WORK). Recording: https://app.trellus.ai/transcripts?id=ccc', caller_name: 'Jack Test', contact: contact('p3', 'Priya', 'Shah', 'Cedar LLC', 'priya@cedar.io') },
   ];
   const page2 = [
-    { id: 'c4', user_id: 'u-jack', contact_id: 'p4', phone_call_outcome_id: 'o-info', start_time: iso(24 * 40), note_text: 'Old call', contact: contact('p4', 'Old', 'Lead', 'Old Co', 'old@old.co') },
+    { id: 'c4', user_id: '68bf4ba5f68a0600194acd11', contact_id: 'p4', phone_call_outcome_id: 'o-info', start_time: iso(24 * 40), note_text: 'Old call', contact: contact('p4', 'Old', 'Lead', 'Old Co', 'old@old.co') },
   ];
   const facets = [
     { value: 'active', display_name: 'Active Calls', count: 0 },
@@ -44,8 +44,8 @@ const MOCK = () => {
     },
     async callTool(server, tool, input) {
       window.__calls.push({ server, tool, input });
-      if (tool === 'apollo_users_api_profile') return { payload: { id: 'u-jack', first_name: 'Jack', last_name: 'Test' } };
-      if (tool === 'apollo_users_search') return { payload: { pagination: { total_pages: 1 }, users: [{ id: 'u-jack', name: 'Jack Test' }, { id: 'u-carly', name: 'Carly Test' }] } };
+      if (tool === 'apollo_users_api_profile') return { payload: { id: window.__profileId || '68bf4ba5f68a0600194acd11', first_name: window.__profileId ? 'Pat' : 'Jack', last_name: 'Test' } };
+      if (tool === 'apollo_users_search') return { payload: { pagination: { total_pages: 1 }, users: [{ id: '68bf4ba5f68a0600194acd11', name: 'Jack Test' }, { id: 'u-carly', name: 'Carly Test' }] } };
       if (tool === 'apollo_phone_calls_search') {
         const pg = input.page || 1;
         if (input.per_page === 1) return { payload: { pagination: { per_page: 1, total_pages: 99 }, phone_calls: [page1[0]], faceting: { phone_call_stats_facets: facets } } };
@@ -105,7 +105,7 @@ const MOCK = () => {
   await page.click('button:has-text("Pull calls")'); await sleep(1500);
   t = await page.locator('main').innerText();
   const calls = await page.evaluate(() => window.__calls.filter((c) => c.tool === 'apollo_phone_calls_search'));
-  ok('pulled newest-first, scoped to me', calls[0].input.sort_by_field === 'start_time' && calls[0].input.sort_ascending === false && calls[0].input.user_id === 'u-jack', JSON.stringify(calls[0]?.input));
+  ok('pulled newest-first, scoped to me', calls[0].input.sort_by_field === 'start_time' && calls[0].input.sort_ascending === false && calls[0].input.user_id === '68bf4ba5f68a0600194acd11', JSON.stringify(calls[0]?.input));
   ok('stopped paging once past the range start', calls.length === 2, String(calls.length));
   ok('disposition defaulted to Info Requested', /^Info Requested/.test(await page.locator('button[aria-label="Dispositions"]').innerText()));
   ok('shows the two Info Requested leads', /Dana Reed/.test(t) && /Priya Shah/.test(t), t.slice(0, 600));
@@ -240,7 +240,15 @@ const MOCK = () => {
   ok('sent log survives reload', /Sent follow ups \(2\)/.test(await page.locator('.fu-sentlog').innerText()));
   ok('disposition choice survives reload', /^Info Requested/.test(await page.locator('button[aria-label="Dispositions"]').innerText()));
 
-  ok('no sign-in screen', (await page.locator('input[type=password]').count()) === 0);
+  ok('no password screen', (await page.locator('input[type=password]').count()) === 0);
+  ok('shows who is signed in', /Signed in as Jack Test/.test(await page.locator('.topbar').innerText()));
+
+  // Someone other than Jack or Carly
+  const other = await ctx.newPage();
+  await other.addInitScript(() => { window.__profileId = 'someone-else'; });
+  await other.goto(BASE); await sleep(1200);
+  const ot = await other.locator('main').innerText();
+  ok('anyone else is turned away', /This tool is for Jack and Carly/.test(ot) && (await other.locator('button:has-text("Pull calls")').count()) === 0, ot.slice(0, 200));
   ok('no page errors', errs.length === 0, errs.slice(0, 2).join(' | '));
   console.log(`\n${pass}/${pass + fail} passed`);
   await b.close(); process.exit(fail ? 1 : 0);

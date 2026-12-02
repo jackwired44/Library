@@ -146,3 +146,6 @@ textarea.field { padding: 8px 10px; resize: vertical; }
 .fu-pop-foot { display: flex; justify-content: space-between; gap: 8px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
 .fu-check input { accent-color: var(--brand); width: 15px; height: 15px; }
 .fu-sentlog { margin-top: 14px; }
+
+.fu-gate { max-width: 520px; margin: 80px auto; text-align: center; }
+.fu-gate .page-title { margin-bottom: 8px; }

@@ -336,3 +336,29 @@ export function describeSampleError(err: unknown): string {
   const m = (err as { message?: string })?.message;
   return m ? `Draft failed: ${m}` : "Draft failed.";
 }
+
+/* ------------------------------------------------------------------ */
+/* Access: Jack and Carly only                                         */
+/* ------------------------------------------------------------------ */
+
+export type AccessCheck =
+  | { status: "ok"; user: ApolloUser }
+  | { status: "denied"; user: ApolloUser | null }
+  | { status: "unavailable" | "error"; message: string };
+
+// Who is this, according to their own Apollo connector? Only the Apollo
+// users in KNOWN_REPS (Jack, Carly) get in. claude.ai sharing still decides
+// who can open the page at all; this narrows it to the two of them.
+export async function checkAccess(): Promise<AccessCheck> {
+  const mcp = await getMcp();
+  if (!mcp) return { status: "unavailable", message: "Open this from claude.ai with your Apollo connector connected." };
+  try {
+    const prof = await requireApollo(mcp, "users_api_profile");
+    const p = payloadOf(await mcp.callTool(prof.server, prof.tool, {}));
+    if (typeof p.id !== "string") return { status: "error", message: "Apollo didn't say who you are. Try again." };
+    const user: ApolloUser = { id: p.id, name: `${p.first_name || ""} ${p.last_name || ""}`.trim() || "you" };
+    return KNOWN_REPS.some((u) => u.id === p.id) ? { status: "ok", user } : { status: "denied", user };
+  } catch (err) {
+    return { status: "error", message: err instanceof FollowUpError ? err.message : describeApolloError(err) };
+  }
+}
