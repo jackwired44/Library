@@ -1,7 +1,7 @@
 import {
   parseTrellusNote, resolveRange, filterCalls, latestCallPerContact, toFollowUp, mergeFollowUp,
   findBannedPhrases, checkDraft, templateDraft, buildDraftPrompt, parseDraftJson, findOutcomeByName,
-  hasDraftSource, wordCount, applyEmailHistory, emailedBy, fillPromptPlaceholders, DEFAULT_WRITING_INSTRUCTIONS, markSent, lastEmailTouchByContact, contactKeyOf, daysAgoLabel, greetingLine, thanksSentence, CLOSE_OUT_LINE, callWhenPhrase, groupOutcomes, NO_OUTCOME, looksLikeTranscript, draftBasis, type ApolloCall, type CallOutcomeFacet,
+  hasDraftSource, wordCount, theyGaveCallbackTiming, applyEmailHistory, emailedBy, fillPromptPlaceholders, DEFAULT_WRITING_INSTRUCTIONS, markSent, lastEmailTouchByContact, contactKeyOf, daysAgoLabel, greetingLine, thanksSentence, CLOSE_OUT_LINE, callWhenPhrase, groupOutcomes, NO_OUTCOME, looksLikeTranscript, draftBasis, type ApolloCall, type CallOutcomeFacet,
 } from "../../src/lib/followups";
 
 let bad = 0;
@@ -192,6 +192,14 @@ console.log("\nShort first call (real shape: Scott)");
   chk("keeps his next step: he'll look and call back", /take a look at us and call back if it looks like a good fit/.test(r.body), r.body);
   chk("doesn't push a meeting when he owns the next step", !/set up a call|15 minute/i.test(r.body) && /reply here or call me/.test(r.body), r.body);
   chk("no 'before then' without a date", !/before then/.test(r.body), r.body);
+  chk("a call by length is always flagged", ["a 15 minute call next week would be easy", "happy to do a quick 15-min chat", "twenty minutes on the phone"].every((x) => findBannedPhrases(x, "Call me next week.").includes("timed call ask")));
+  const noTiming = "Scott said he would take a look and call back if it is a good fit.";
+  chk("call suggestion flagged when they gave no timing", ["Let's get on a call next week.", "Happy to set up a call.", "We can reconnect soon."].every((x) => findBannedPhrases(x, noTiming).includes("suggests a call they didn't time")));
+  chk("allowed when they said when", !findBannedPhrases("Let's get on a call next week.", "Dana said to call her next week.").includes("suggests a call they didn't time") && !findBannedPhrases("I'll reconnect in Q4 like you suggested.", "Suggested checking back in Q4 of next year.").includes("suggests a call they didn't time") && !findBannedPhrases("We'll reconnect after your demo.", "Let's talk after the NetSuite demo.").includes("suggests a call they didn't time"));
+  chk("timing detection", theyGaveCallbackTiming("Give me a call in two weeks") && theyGaveCallbackTiming("check back in Q4") && !theyGaveCallbackTiming(noTiming) && !theyGaveCallbackTiming("Busy next week with an audit."));
+  chk("template never offers a call when nothing was agreed", !/set up a call/.test(templateDraft({ ...sc, summary: "Jack reached Scott to discuss Microsoft Dynamics." }, "Jack").body));
+  chk("dates and times alone are not flagged", !findBannedPhrases("We can talk after your demo on the 9th at 2:30.").includes("timed call ask"));
+  chk("prompt: no call by length, calls only on their timing", /Never offer a call by length/.test(buildDraftPrompt(sc, "Jack")) && /Only suggest a call or reconnecting if they said/.test(buildDraftPrompt(sc, "Jack")));
   chk("CRM phrasing in a draft is flagged", findBannedPhrases("Since no meeting was set, I'll send an overview.").includes("talks about the notes/recording"));
   const pr = buildDraftPrompt(sc, "Jack");
   chk("prompt: short call rule, no invented commitments, no CRM wording", /short or early call/.test(pr) && /Never add a commitment/.test(pr) && /Never copy CRM or summary wording/.test(pr));

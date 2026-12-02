@@ -527,7 +527,17 @@ export const BANNED_PHRASES = [
   "hope this finds you", "just wanted to", "i'd love to", "excited to",
 ];
 
-export function findBannedPhrases(text: string): string[] {
+// Did THEY say when to talk again? ("call me next week", "check back in
+// Q4", "reconnect after the demo"). Per Jack: a draft may only suggest a
+// call or reconnecting when they did, and then in their timing.
+const CALL_WORD_RE = /\b(call|reconnect|check(?:ing)? (?:back|in)|talk|speak|connect|circle|reach out|follow(?:ing)? up|touch|meet|demo)/i;
+const TIMING_RE = /\bnext (?:week|month|quarter|year)\b|\b(?:mon|tues|wednes|thurs|fri)day\b|\bq[1-4]\b|\btomorrow\b|\bin (?:a|an|one|two|three|a few|a couple(?: of)?|\d+) (?:days?|weeks?|months?)\b|\bafter (?:the|their|your|our|his|her)\b|\b\d{1,2}\/\d{1,2}\b|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? \d|\bend of (?:the )?(?:week|month|quarter|year)\b|\b(?:early|later|end of) (?:this|next) (?:week|month|year)\b|\bthe new year\b|\bjanuary|february|march|april|june|july|august|september|october|november|december\b/i;
+export function theyGaveCallbackTiming(source: string): boolean {
+  return (source || "").split(/(?<=[.?!\n])\s*/).some((x) => CALL_WORD_RE.test(x) && TIMING_RE.test(x));
+}
+const CALL_SUGGEST_RE = /\b(?:get|hop|jump) on a call\b|\b(?:set up|schedule|book|grab) (?:a |some )?(?:call|time|meeting|chat)\b|\bquick (?:call|chat)\b|\ba call (?:next|this)\b|\breconnect|\bcircle back\b|\bcatch up\b|\bconnect again\b|\btalk (?:again )?(?:next|this) (?:week|month)\b/i;
+
+export function findBannedPhrases(text: string, source?: string): string[] {
   const lower = text.toLowerCase();
   const hits = BANNED_PHRASES.filter((p) => {
     const re = new RegExp(`(^|[^a-z])${p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^a-z]|$)`, "i");
@@ -536,6 +546,10 @@ export function findBannedPhrases(text: string): string[] {
   // A draft must never talk about its own sources or what it couldn't find.
   // Jack, on a draft that did: "never say this".
   if (META_RES.some((re) => re.test(text))) hits.push("talks about the notes/recording");
+  // Jack: "no 15 minute call next week". No timed call asks at all.
+  if (TIMED_CALL_RE.test(text)) hits.push("timed call ask");
+  // Jack: only suggest a call/reconnecting if THEY said when to call back.
+  if (source !== undefined && CALL_SUGGEST_RE.test(text) && !theyGaveCallbackTiming(source)) hits.push("suggests a call they didn't time");
   // Jack: "do not mention users" (no user/seat/license counts, no "users").
   if (USERS_RE.test(text)) hits.push("mentions users");
   // Jack: "no dashes ever" (em, en, or hyphen).
@@ -544,6 +558,7 @@ export function findBannedPhrases(text: string): string[] {
   return hits;
 }
 
+const TIMED_CALL_RE = /\b(?:\d{1,2}|fifteen|ten|twenty|thirty|five)[\s-]*(?:minute|min)s?\b/i;
 const USERS_RE = /\busers?\b|\b\d[\d,]*\s*(?:seats?|licen[cs]es?)\b/i;
 // Strips "for 25 users" / "- 40 seats" style counts out of source text the
 // template quotes, so a count never lands in a draft.
@@ -585,7 +600,7 @@ export const MAX_WORDS = 90;
 export function checkDraft(subject: string, body: string, f: FollowUp): DraftCheck {
   const problems: string[] = [];
   const words = wordCount(body);
-  const banned = findBannedPhrases(`${subject}\n${body}`);
+  const banned = findBannedPhrases(`${subject}\n${body}`, `${draftSource(f)}\n${f.summary}`);
   const hasUrl = /https?:\/\/|www\./i.test(body);
   if (banned.length) problems.push(`Avoid: ${banned.join(", ")}`);
   if (hasUrl) problems.push("Has a link");
@@ -641,7 +656,7 @@ export const DEFAULT_WRITING_INSTRUCTIONS = [
   `STRUCTURE (plain text). Greeting line, then EXACTLY TWO short paragraphs that read as normal flowing prose, then your name. Do not split ideas into one-sentence paragraphs.`,
   `- Greeting on its own line, exactly: "{{greeting}}"`,
   `- Paragraph 1: start exactly "{{thanks}}" then a sentence on what the call was about at a high level, then the specific pains or frustrations they described, in their words ("It sounded like the biggest frustration is…"). Only what's in the notes. If it was a short or early call and they didn't describe any problem, skip the pains: say in one plain sentence why you called and how they left it. Never pad with trivial details from the call (that they asked your company name, where you're located, that you left a voicemail).`,
-  `- Paragraph 2: next steps, who does what and when: what they're doing (checking in with their team, finishing a demo, reviewing your company, calling you back), what you're doing on our side (only what you actually said you'd do), and any dates from the notes. If a date has already passed (compare to today), ask plainly how it went ("Where did the comparison land?"). If THEY said they'd look into it and get back to you, respect that: don't push a meeting, just make it easy to reply or call. Only if nothing at all was agreed, offer one low key way to keep talking. Never invent a date, meeting, price or commitment. End with a short natural close; use "{{close_out}}" only when there's a dated next step for "before then" to point to.`,
+  `- Paragraph 2: next steps, who does what and when: what they're doing (checking in with their team, finishing a demo, reviewing your company, calling you back), what you're doing on our side (only what you actually said you'd do), and any dates from the notes. If a date has already passed (compare to today), ask plainly how it went ("Where did the comparison land?"). Only suggest a call or reconnecting (\"let's get on a call next week\", \"I'll check back in Q4\") if THEY said when to talk again, and use their timing. If they didn't give a time, don't suggest any call, meeting or reconnect: if they said they'd look into it and get back to you, respect that and just make it easy to reply. Never invent a date, meeting, price or commitment. End with a short natural close; use "{{close_out}}" only when there's a dated next step for "before then" to point to.`,
   `- Sign off with just your first name on its own line: "{{sender}}"`,
   `Do not add a paragraph selling Dynamics or explaining why it fits. The only product claim ever allowed is that Dynamics works with the Microsoft tools they already use, and only when they themselves raised integration or other Microsoft tools.`,
   ``,
@@ -667,7 +682,9 @@ export const ALWAYS_RULES = [
   `- No fear or urgency language. No made-up pain points, numbers, or claims about competitors.`,
   `- Never mention users, user counts, seat counts or license counts, even if the call notes include them.`,
   `- Use ONLY what came from this call. Never mention Apollo, CRM records or lead notes.`,
-  `- Never add a commitment or offer that isn't in the call (sending an overview, a deck, pricing, "a 15 minute call next week") unless the rep actually said it on the call or the notes say they agreed to it.`,
+  `- Never offer a call by length ("a 15 minute call", "20 minutes"). Not ever.`,
+  `- Only suggest a call or reconnecting if they said on the call when to talk again, and then use exactly their timing. No timing from them means no call or reconnect suggestion at all.`,
+  `- Never add a commitment or offer that isn't in the call (sending an overview, a deck, pricing) unless the rep actually said it on the call or the notes say they agreed to it.`,
   `- Never copy CRM or summary wording into the email: no "no meeting was scheduled", "since no meeting was set", "reached out regarding", "the prospect", "the rep", "call back if he sees a good match". Write it the way you'd say it to them.`,
   `- NEVER mention the notes, the recording, a transcript, a link, or anything you couldn't find or don't know. Never say you don't want to put words in their mouth. The prospect must not be able to tell what you were working from.`,
 ];
@@ -855,7 +872,7 @@ export function templateDraft(f: FollowUp, senderFirstName: string, now: Date = 
     const p2 = [
       sl.length
         ? `For next steps, ${lowerFirst(stepText)}${ours ? "" : theyOwn ? " Feel free to reply here or call me whenever it makes sense." : " I'll follow up on our end."}`
-        : `For next steps, I'll check in with our team on my end. ${CALL_OFFER_LINE}`,
+        : `For next steps, I'll check in with our team on my end. Feel free to reply here with any questions.`,
       dated ? CLOSE_OUT_LINE : "",
     ].filter(Boolean).join(" ");
     return stripDashes([greetingLine(f.firstName), p1, p2, senderFirstName || ""].filter(Boolean).join("\n\n"));

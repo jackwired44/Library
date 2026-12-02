@@ -757,7 +757,7 @@ function DraftPanel({
           const prompt = buildDraftPrompt(working, senderFirst, new Date(), instructions);
           out = parseDraftJson(await sample.json(prompt, { modelTier: "default", cache: false }));
           if (out) {
-            const banned = findBannedPhrases(`${out.subject}\n${out.body}`);
+            const banned = findBannedPhrases(`${out.subject}\n${out.body}`, `${draftSource(working)}\n${working.summary}`);
             if (banned.length) {
               const retry = parseDraftJson(
                 await sample.json(`${prompt}\n\nYour last draft used these, which are not allowed: ${banned.join(", ")}. Rewrite it without them.`, { modelTier: "default", cache: false })
@@ -766,9 +766,10 @@ function DraftPanel({
             }
             // A draft that still talks about its own notes/recording never
             // reaches the editor. Jack: "never say this".
-            if (findBannedPhrases(`${out.subject}\n${out.body}`).includes("talks about the notes/recording")) {
+            const stillBad = findBannedPhrases(`${out.subject}\n${out.body}`, `${draftSource(working)}\n${working.summary}`);
+            if (stillBad.some((h) => h === "talks about the notes/recording" || h === "timed call ask" || h === "suggests a call they didn't time")) {
               out = null;
-              setMsg("Claude's draft talked about the call notes instead of the call, so this is the template draft. Paste the transcript and redraft for a better one.");
+              setMsg(`Claude's draft broke one of your rules (${stillBad.join(", ")}), so this is the template draft. Regenerate to try again.`);
             } else {
               used = "ai";
             }
