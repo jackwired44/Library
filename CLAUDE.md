@@ -9207,3 +9207,92 @@ cases pinning the credential and the generational suffix apart), and
 downloads. Apollo splits a multi-word First Name itself on import, so the
 damage there is a reversed name or a credential as the surname, not a blank
 field — correcting it needs the source CSV, not Apollo's own value.
+
+### 2026-12-02: never edit anything in Apollo (standing rule)
+
+Per Jack, verbatim: **"do not edit anything in apollo at all ever / unless i
+say so / we are only to update the prompts tab here with what is currently
+in apollo."**
+
+- Nothing new may write to Apollo. Not a prompt, not a preview, not a
+  "sandbox" sequence to try something in. The platform reads Apollo and
+  updates itself; it never updates Apollo.
+- "Unless i say so" means in that turn, in his own words, for that specific
+  write. An older approval anywhere in this file is not permission.
+- `getMcp()` (`lib/apolloEnrich.ts`) is the read-only handle and is what
+  every new Apollo caller uses. Its allowlist refuses anything that creates,
+  updates, adds, removes, sends, approves, completes or skips.
+- **Open, NOT decided — ask before assuming either way.** The Sequence
+  Scanner has four writes Jack approved on 2026-11-20 and uses daily (Fresh
+  check Remove and Finish, and the Recycle push):
+  `emailer_campaigns_remove_or_stop_contact_ids`, `duplicate_contacts_merge`,
+  `contacts_update` (notes only) and `emailer_campaigns_add_contact_ids`,
+  behind `getSequenceScannerMcp()`. They were left working, because
+  silently disabling a feature he relies on is as wrong as silently keeping
+  one he just told us to stop. Put the question to him; do not resolve it
+  by inference.
+
+### 2026-12-02: Prompts rebuilt as one file per sequence, with version history
+
+Per Jack: "check jack dynamics sequence, 11/23 dynamics, jackm365, carly
+m365, carly dynamics sequence and save their prompts i want to start
+recording these better even when we change them", then "rebuild how its
+charted out in the prompts tab also", "i want a file for each sequence where
+i can add draft prompts prompts that ghave been used whats activce etc", and
+"this is where i store my prompts and can see what is used when and for how
+long".
+
+**The prompts are read live from Apollo, not transcribed into the repo.** A
+seed file is a snapshot of one day; a sync is a record that keeps working.
+`lib/apolloPrompts.ts` reads every sequence in the account through
+`connectApollo()` and flattens its email steps; `lib/promptHistory.ts` folds
+that into the stored history. The 20 prompts already on file (2026-11-20 and
+2026-11-23) stay as the first recorded version of their slot.
+
+- **A slot** is one place a prompt runs: sequence + step, e.g. "Jacks
+  Dynamics Sequence / Step 2 auto email, variant A". A slot's VERSIONS are
+  the successive wordings that have run in it.
+- **A changed wording never overwrites the one it replaced.** The old one is
+  retired with today's date and kept; the new one starts its own run. "For
+  how long" is `firstSeenAt` to `retiredAt`, or to now while it is live.
+- **Dates come from Apollo where Apollo has them.** A new version starts at
+  the template's own `updated_at`, not at the moment we happened to sync.
+- **A sync of some sequences never retires another's prompts.** `sequencesRead`
+  gates the retire-missing rule, and a sequence that FAILED to read is left
+  out of it — a failed read must never look like a sequence with no prompts.
+- **A renamed sequence keeps its history**, matched on Apollo's touch id
+  before the slot key. This is live: "11/23/26 Dynamics Emails" is now
+  "11/25/26 Dynamics Emails". The 14 prompts recorded on 2026-11-20 predate
+  us storing touch ids, so they fall back to the slot key.
+- **Stats are the slot's, not the version's**, and the page says so. Apollo
+  counts per touch, so when a template is swapped into an existing step the
+  counts carry on from before. Showing them as this wording's own result
+  would be a lie; they are labelled as the step and variant's totals.
+- **Drafts are local and are never pushed** — there is no control that could.
+- Response shape confirmed live against Carly M365 Sequence on 2026-12-02
+  (0 credits): `emailer_steps[]` / `emailer_touches[]` (A/B = two touches on
+  one step, in order) / `emailer_templates[].prompt_template.system_instructions`
+  and `.instructions`. The parser's step label reproduces the stored seeds'
+  labels exactly on that sequence, which is what makes the history continue.
+
+**Bug found by the live suite and fixed:** `sequenceFiles` silently DROPPED a
+version when one slot held two with no end date — real, because Jacks
+Dynamics "Step 5 auto email" was recorded on both 11/20 and 11/23. The newest
+is now the active one and the older ones are shown as used before, dated as
+running until the next one started (the same inference a sync makes).
+
+**Watch on the first real sync:** if a sequence reports every prompt as new
+rather than unchanged, Apollo's step positions have shifted since 11/20 and
+those slots started over. Nothing is lost when that happens — the old
+versions are retired and still on file — but the run dates restart.
+
+**Publishing note (reference only, not permission):** the Apollo grant must
+include `apollo_emailer_campaigns_show` for the sync to read a sequence's
+steps. If it is missing, the tab says so plainly instead of appearing to
+sync. Adding it is an access change: ask first.
+
+Suites: `prompt-history` (59, node) and `prompts-live` (24, rewritten from
+the flat table it replaces — every earlier intent re-pointed, plus the dates
+and the never-write rule). `apollo-read-only` 37 -> 48: the Prompts reader
+must name only read tools, never take the Sequence Scanner's write handle,
+and the tab itself must call no Apollo tool directly.

@@ -50,6 +50,10 @@ export interface LiveHandle {
    *  Apollo grant doesn't list them; the check then reads sequences only. */
   callsTool?: string | null;
   emailsTool?: string | null;
+  /** One sequence's full step/touch/template detail, which is where the
+   *  email prompts live (lib/apolloPrompts.ts). Null when the page's Apollo
+   *  grant doesn't list it. */
+  campaignShowTool?: string | null;
 }
 
 /** The viewer's Apollo connector, if this page can reach it. */
@@ -70,8 +74,9 @@ export async function connectApollo(): Promise<LiveHandle> {
     const seqs = s.tools.find((t) => t.name.toLowerCase().endsWith("emailer_campaigns_search"));
     const calls = s.tools.find((t) => t.name.toLowerCase().endsWith("phone_calls_search"));
     const emails = s.tools.find((t) => t.name.toLowerCase().endsWith("emailer_messages_search"));
+    const show = s.tools.find((t) => t.name.toLowerCase().endsWith("emailer_campaigns_show"));
     return { mcp, server: s.server, contactsTool: contacts.name, sequencesTool: seqs?.name ?? null,
-      callsTool: calls?.name ?? null, emailsTool: emails?.name ?? null };
+      callsTool: calls?.name ?? null, emailsTool: emails?.name ?? null, campaignShowTool: show?.name ?? null };
   }
   throw new Error("Apollo isn't connected for this page — connect it in claude.ai Settings → Connectors, then try again.");
 }

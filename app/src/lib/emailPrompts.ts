@@ -5,6 +5,7 @@
 // Local only, like every other store here; nothing is sent anywhere.
 import { STORE_EMAIL_PROMPTS, dbBulkPut, dbDelete, dbGetAll, dbPut } from "./db";
 import { PROMPT_SEEDS, PROMPT_SEEDS_AT } from "./emailPromptSeeds";
+import { slotKeyOf, withHistoryFields } from "./promptHistory";
 
 export type PromptVerdict = "live" | "testing" | "works" | "doesnt" | "retired";
 export const PROMPT_VERDICT_META: Record<PromptVerdict, { label: string; cls: string }> = {
@@ -39,6 +40,24 @@ export interface EmailPrompt {
   seedId?: string;
   createdAt: string;
   updatedAt: string;
+
+  // --- version history (2026-12-02, see lib/promptHistory.ts) --------------
+  // All optional: a prompt stored before this reads as a draft or, if it came
+  // from a seed, as the version that was running when it was recorded.
+  /** Which slot in which sequence this wording ran in — sequence + step. */
+  slot?: string;
+  /** "apollo": read out of Apollo. "draft": written here, never pushed. */
+  origin?: "apollo" | "draft";
+  /** When this exact wording started being the live one. */
+  firstSeenAt?: string;
+  /** The last sync that still found this wording live in Apollo. */
+  lastSeenAt?: string;
+  /** Set when a sync found this wording replaced or removed. null = live. */
+  retiredAt?: string | null;
+  sequenceId?: string;
+  apolloTouchId?: string;
+  /** The step sends a hand-written email, not an AI prompt. */
+  isLiteralBody?: boolean;
 }
 
 export function newEmailPrompt(patch: Partial<EmailPrompt> = {}): EmailPrompt {
@@ -67,11 +86,20 @@ export async function loadEmailPrompts(): Promise<EmailPrompt[]> {
     verdict: "live", apolloStatus: s.apolloStatus,
     notes: `Copied word for word from Apollo on ${PROMPT_SEEDS_AT}${s.apolloStatus === "to_be_reviewed" ? " (not approved in Apollo yet)" : ""}.`,
     createdAt: at, updatedAt: at,
+    // The seed IS the first recorded version of its slot: it was the live
+    // wording on the day it was copied out of Apollo.
+    slot: slotKeyOf(s.sequence, s.step), origin: "apollo",
+    firstSeenAt: at, lastSeenAt: at, retiredAt: null,
   }));
   if (add.length) await dbBulkPut(STORE_EMAIL_PROMPTS, add);
-  return [...have, ...add];
+  // Backfill history on anything stored before versions existed, and persist
+  // it so the dates are stable rather than recomputed on every load.
+  const old = have.map(withHistoryFields).filter((p, i) => p !== have[i]);
+  if (old.length) await dbBulkPut(STORE_EMAIL_PROMPTS, old);
+  return [...have.map(withHistoryFields), ...add];
 }
 export const saveEmailPrompt = (p: EmailPrompt) => dbPut(STORE_EMAIL_PROMPTS, p);
+export const saveEmailPrompts = (ps: EmailPrompt[]) => dbBulkPut(STORE_EMAIL_PROMPTS, ps);
 export async function deleteEmailPrompt(p: EmailPrompt) {
   if (p.seedId) dismissSeed(p.seedId);
   await dbDelete(STORE_EMAIL_PROMPTS, p.id);

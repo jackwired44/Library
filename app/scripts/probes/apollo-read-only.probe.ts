@@ -1,5 +1,8 @@
 // Per Jack: "nothing should be pushed to apollo make a rule". Every Apollo
 // call goes through getMcp(), which only lets read tools through.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+const srcFile = (f: string) => readFileSync(join(process.cwd(), "src", f), "utf8");
 import { isApolloReadOnlyTool, getMcp, getSequenceScannerMcp } from "../../src/lib/apolloEnrich";
 
 let pass = 0, fail = 0;
@@ -38,6 +41,29 @@ for (const t of ["apollo_contacts_create", "apollo_emailer_messages_send_now", "
 }
 let r2: any = null; try { await mcp!.callTool("Apollo.io", "apollo_duplicate_contacts_merge", {}); } catch (e) { r2 = e; }
 ok("the normal handle still blocks the scanner writes", r2?.code === "write_blocked");
+
+// --- Prompts tab, 2026-12-02 -----------------------------------------------
+// Per Jack, verbatim: "do not edit anything in apollo at all ever / unless i
+// say so / we are only to update the prompts tab here with what is currently
+// in apollo." The Prompts tab reads Apollo and must never write to it — not
+// even the four writes the Sequence Scanner is allowed.
+ok("reading a sequence's steps is a read", isApolloReadOnlyTool("apollo_emailer_campaigns_show"));
+ok("  ...and so is listing sequences", isApolloReadOnlyTool("apollo_emailer_campaigns_search"));
+{
+  const src = srcFile("lib/apolloPrompts.ts");
+  ok("the Prompts reader never takes the Sequence Scanner's write handle", !src.includes("getSequenceScannerMcp"));
+  // Every tool it names must pass the read-only test on its own.
+  const named = [...src.matchAll(/campaignShowTool|sequencesTool|"(apollo_[a-z_]+)"/g)].map((m) => m[1]).filter(Boolean) as string[];
+  ok("every Apollo tool it names is a read tool", named.every(isApolloReadOnlyTool), named.filter((t) => !isApolloReadOnlyTool(t)).join(", "));
+  for (const w of ["sequences_update", "update_step_content", "campaigns_approve", "add_contact_ids", "contacts_update"]) {
+    ok(`  ...and it never mentions ${w}`, !src.includes(w));
+  }
+}
+{
+  const ui = srcFile("components/EmailPrompts.tsx");
+  ok("the Prompts tab itself calls no Apollo tool directly", !/callTool/.test(ui));
+  ok("  ...and has no push-to-Apollo control", !/push|publish to apollo/i.test(ui.replace(/never pushed|is never pushed to apollo/gi, "")));
+}
 
 console.log(`\n${pass}/${pass + fail} checks passed`);
 if (fail) process.exit(1);
