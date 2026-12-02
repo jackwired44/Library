@@ -106,10 +106,9 @@ const mock = () => {
   await pg.click(".rule:has-text('Company already engaged') .switch");
   await nav("Review");
   ok(await count("REMOVE") === 3, "switching it back on restores it");
-  await pg.click("text=Contacts CSV");
-  await pg.click("text=Touchpoints CSV");
-  const dl = await pg.evaluate(() => window.__downloads.map((d) => [d.filename, d.data.split("\r\n").length]));
-  ok(dl.length === 2 && dl[0][1] === 5, `two CSVs, contacts CSV has header + 4 rows (${JSON.stringify(dl)})`);
+  ok(!(await pg.isVisible("text=Contacts CSV")) && !(await pg.isVisible("text=Touchpoints CSV")), "CSV download buttons are off for now");
+  ok(await pg.isVisible(".side >> text=Waiting on Apollo"), "Trellus follows Apollo (not allowed yet here, so Trellus waits)");
+  ok(await pg.isVisible("[title*='not a HubSpot or Apollo field']"), "Status says where it comes from");
   await nav("Apply");
   ok(await pg.isVisible("text=Nothing has been written to Apollo yet"), "summary before anything is written");
   await pg.click("text=Remove 4…");
@@ -120,6 +119,11 @@ const mock = () => {
   const w = await pg.evaluate(() => window.__writes);
   ok(w.length === 1 && w[0][1].mode === "remove" && w[0][1].contact_ids.length === 4, `one remove call, mode remove, 4 contacts (${JSON.stringify(w)})`);
   ok(await pg.isVisible("text=Re-add anyone removed by mistake"), "re-add offered");
+  ok(await pg.isVisible("text=4 people already done in Apollo"), "removed people come off the to-do list");
+  ok(!(await pg.isVisible("text=Remove 4…")), "no second Remove button for the same people");
+  await nav("Review");
+  ok((await pg.$$("text=Removed in Apollo")).length >= 1, "Review marks people removed in Apollo");
+  await nav("Apply");
   await pg.reload();
   await pg.waitForSelector("text=Past checks");
   const persisted = await pg.waitForSelector("button:has-text('Open')", { timeout: 5000 }).then(() => true, () => false);

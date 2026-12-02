@@ -128,6 +128,14 @@
       }
     }
   }
+  // Trellus has no connector of its own. Its AI summary and recording link are written into each
+  // Apollo call note, so Trellus is live in this tool exactly when Apollo is.
+  function trellusState() {
+    const a = connState("Apollo.io");
+    if (a.key === "ok") return { key: "ok", label: "Connected via Apollo", title: "Trellus summaries and recording links are read from Apollo call notes." };
+    if (a.key === "demo") return { key: "demo", label: "Example data", title: "" };
+    return { key: a.key, label: "Waiting on Apollo", title: "Trellus is read through Apollo call notes, so it works once Apollo is allowed." };
+  }
   function connState(server) {
     if (S.demo) return { key: "demo", label: "Example data" };
     const listed = S.servers[server];
@@ -713,13 +721,33 @@
     const meta = S.data.meta;
     const chosen = {};
     for (const p of S.result.people) { const dd = S.decisions[p.uid]; if (dd) chosen[p.uid] = dd; }
-    return R.planActions(S.result.people, chosen, { id: meta.targetId, name: meta.targetName }, { targetEverSent: meta.targetEverSent });
+    const full = R.planActions(S.result.people, chosen, { id: meta.targetId, name: meta.targetName }, { targetEverSent: meta.targetEverSent });
+    // Anyone already written to Apollo comes off the to-do lists, so a second click can't send them again.
+    const okLog = S.actionLog.filter((l) => l.ok);
+    const has = (uid, action) => okLog.some((l) => l.uid === uid && l.action === action);
+    const out = { ...full, done: { removeHere: 0, finishElsewhere: 0, moveTo: 0 } };
+    for (const [k, isDone] of [["removeHere", (x) => isRemoved(x.uid)], ["finishElsewhere", (x) => has(x.uid, `finished in ${seqName(x.sequenceId)}`)], ["moveTo", (x) => has(x.uid, `moved to ${seqName(x.sequenceId)}`)]]) {
+      out[k] = full[k].filter((x) => !isDone(x)); out.done[k] = full[k].length - out[k].length;
+    }
+    return out;
+  }
+  // Removed from the checked sequence, and not re-added since.
+  function isRemoved(uid) {
+    const last = S.actionLog.filter((l) => l.ok && l.uid === uid && (l.action.startsWith("removed") || l.action === "re-added")).pop();
+    return !!last && last.action.startsWith("removed");
+  }
+  function applyProgress(n) {
+    S.applying.done += n;
+    const el = $("#apply-run"); if (el) el.textContent = `${S.applying.label} ${Math.min(S.applying.done, S.applying.total)} of ${S.applying.total}…`;
   }
   async function execute(kind) {
     if (S.demo) { S.toast = "This is example data. Nothing was written."; S.confirm = null; render(); return; }
     const meta = S.data.meta, pl = plan();
     const col = new C.Collector({ mcp: S.mcp, store: S.store, cfg: S.cfg });
-    S.applying = true; S.confirm = null; render();
+    const total = { removeHere: pl.removeHere.length, finishElsewhere: pl.finishElsewhere.length, moveTo: pl.moveTo.length }[kind] || 0;
+    const label = { removeHere: "Removing", finishElsewhere: "Finishing", moveTo: "Moving" }[kind] || "Working";
+    S.applying = { kind, done: 0, total, label }; S.confirm = null; render();
+    const logStart = S.actionLog.length;
     const record = (items, action, ok, msg, extra = {}) => { for (const it of items) S.actionLog.push({ at: new Date().toISOString(), uid: it.uid, name: it.name, contactId: it.contactId, action, ok, msg, ...extra }); };
     const batches = (arr, n) => { const out = []; for (let i = 0; i < arr.length; i += n) out.push(arr.slice(i, i + n)); return out; };
     try {
@@ -728,6 +756,7 @@
           for (const b of batches(pl.removeHere.filter((x) => x.mode === mode), 50)) {
             try { await C.removeOrStop(col, b.map((x) => x.contactId), meta.targetId, mode, "Sequence Hygiene: contact already made or blocked"); record(b, `removed (${mode})`, true, ""); }
             catch (e) { record(b, `removed (${mode})`, false, e.message); }
+            applyProgress(b.length);
           }
         }
         for (const it of pl.removeHere) { const p = S.result.people.find((x) => x.uid === it.uid); const lg = S.actionLog.filter((l) => l.uid === it.uid && l.action.startsWith("removed")).pop(); if (lg && p) lg.mailbox = p.targetMailbox; }
@@ -738,6 +767,7 @@
         for (const [sid, items] of Object.entries(bySeq)) for (const b of batches(items, 50)) {
           try { await C.removeOrStop(col, b.map((x) => x.contactId), sid, "stop", b[0].reason); record(b, `finished in ${seqName(sid)}`, true, ""); }
           catch (e) { record(b, `finished in ${seqName(sid)}`, false, e.message); }
+          applyProgress(b.length);
         }
       }
       if (kind === "moveTo") {
@@ -756,10 +786,16 @@
               const skipped = new Set(((res.payload || {}).skipped_contact_ids) || []);
               for (const it of b) record([it], `moved to ${seqName(sid)}`, !skipped.has(it.contactId), skipped.has(it.contactId) ? "Apollo skipped this contact (opt-out or enrollment rule)" : "");
             } catch (e) { record(b, `moved to ${seqName(sid)}`, false, e.message); }
+            applyProgress(b.length);
           }
         }
       }
-    } finally { S.applying = false; await saveDecisions(); render(); }
+    } finally {
+      const fresh = S.actionLog.slice(logStart);
+      const okN = new Set(fresh.filter((l) => l.ok).map((l) => l.uid)).size, badN = new Set(fresh.filter((l) => !l.ok).map((l) => l.uid)).size;
+      S.toast = `${{ removeHere: "Removed", finishElsewhere: "Finished", moveTo: "Moved" }[kind] || "Done"}: ${peopleN(okN)}${badN ? ` · ${badN} failed (see below)` : ""}.`;
+      S.applying = false; await saveDecisions(); render();
+    }
   }
   async function reAdd(uids) {
     const meta = S.data.meta;
@@ -769,12 +805,13 @@
     const logs = S.actionLog.filter((l) => l.ok && l.action.startsWith("removed") && uids.includes(l.uid));
     const groups = {};
     for (const l of logs) (groups[l.mailbox || ""] = groups[l.mailbox || ""] || []).push(l);
-    S.applying = true; S.confirm = null; render();
+    S.applying = { kind: "reAdd", done: 0, total: logs.length, label: "Re-adding" }; S.confirm = null; render();
     const push = (l, ok, msg) => S.actionLog.push({ at: new Date().toISOString(), uid: l.uid, name: l.name, contactId: l.contactId, action: "re-added", ok, msg });
     for (const [mailbox, items] of Object.entries(groups)) {
       if (!mailbox) { items.forEach((l) => push(l, false, "No original mailbox on record")); continue; }
       try { await C.addToSequence(col, items.map((l) => l.contactId), meta.targetId, mailbox, status); items.forEach((l) => push(l, true, `Back in at step 1 (${status})`)); }
       catch (e) { items.forEach((l) => push(l, false, e.message)); }
+      applyProgress(items.length);
     }
     S.applying = false; await saveDecisions(); render();
   }
@@ -927,7 +964,7 @@
     ];
     const meta = S.data && S.data.meta;
     const conns = C.MANIFEST.map((m) => { const st = connState(m.server); return `<li><span class="dot d-${st.key}"></span>${esc(CONNECTOR_INFO[m.server].short)}<span class="conn-st">${esc(st.label)}</span></li>`; }).join("")
-      + `<li><span class="dot d-via"></span>Trellus<span class="conn-st">Via Apollo notes</span></li>`;
+      + (() => { const st = trellusState(); return `<li title="${esc(st.title)}"><span class="dot d-${st.key}"></span>Trellus<span class="conn-st">${esc(st.label)}</span></li>`; })();
     const needAllow = !S.demo && C.MANIFEST.some((m) => connState(m.server).key === "ask");
     return `<aside class="side"><div class="brand"><span class="mark" aria-hidden="true">${icon("check")}</span><div><div class="title">Sequence Hygiene</div><div class="by">Wired CIO</div></div></div>
       <nav class="nav" aria-label="Main">${items.map(([v, ic, label, badge, off]) => `<button class="nav-item ${S.view === v ? "on" : ""}" data-act="view" data-v="${v}" ${off ? "disabled" : ""}>${icon(ic)}<span>${label}</span>${badge}</button>`).join("")}</nav>
@@ -959,7 +996,7 @@
     let right = "";
     if (S.view === "review" && S.result) {
       const pl = plan();
-      right = `<button class="btn" data-act="export-contacts">${icon("download")}Contacts CSV${S.selected.size ? ` (${S.selected.size})` : ""}</button><button class="btn" data-act="export-touches">${icon("download")}Touchpoints CSV${S.selected.size ? ` (${S.selected.size})` : ""}</button><button class="btn primary" data-act="view" data-v="apply">${icon("send")}Review and apply${pl.removeHere.length ? ` (${pl.removeHere.length})` : ""}</button>`;
+      right = `<button class="btn primary" data-act="view" data-v="apply">${icon("send")}Review and apply${pl.removeHere.length ? ` (${pl.removeHere.length})` : ""}</button>`;
     }
     if (S.view === "rules" || S.view === "settings") right = `<span class="saved" id="saved" aria-live="polite">${esc(S.saved)}</span>`;
     return `<header class="pagebar"><div class="pb-text"><h1>${esc(t)}</h1>${sub ? `<p>${esc(sub)}</p>` : ""}</div><div class="pb-actions">${right}</div></header>`;
@@ -1064,7 +1101,7 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
         <button class="btn ${S.showFilters || nf ? "active" : ""}" data-act="toggle-filters" aria-expanded="${S.showFilters}">${icon("filter")}Filters${nf ? ` <span class="badge">${nf}</span>` : ""}</button>
       </div>
       ${S.showFilters ? `<div class="filters">
-        <label class="field"><span>Status</span><select id="f-status" class="input" data-act="filter" data-k="status"><option value="">Any</option>${Object.entries(R.STATUS_LABEL).map(([k, l]) => `<option value="${k}" ${f.status === k ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+        <label class="field"><span title="${esc(STATUS_TIP)}">Contact status (all sources)</span><select id="f-status" class="input" data-act="filter" data-k="status"><option value="">Any</option>${Object.entries(R.STATUS_LABEL).map(([k, l]) => `<option value="${k}" ${f.status === k ? "selected" : ""}>${l}</option>`).join("")}</select></label>
         <label class="field"><span>Reason</span><select id="f-rule" class="input" data-act="filter" data-k="rule"><option value="">Any</option>${rulesUsed.map((r) => `<option value="${r}" ${f.rule === String(r) ? "selected" : ""}>${r}. ${esc(R.RULE_LABEL[r])}</option>`).join("")}</select></label>
         ${steps.length ? `<label class="field narrow"><span>Step in this sequence</span><select id="f-step" class="input" data-act="filter" data-k="step"><option value="">Any</option>${steps.map(([st, n]) => `<option value="${esc(st)}" ${f.step === st ? "selected" : ""}>${st === "" ? "Not started" : `Step ${esc(st)}`} (${n})</option>`).join("")}</select></label>` : ""}
         <label class="field"><span>Other sequences</span><select id="f-other" class="input" data-act="filter" data-k="other">${[["", "Any"], ["active", `Active in another now (${otherCounts.active})`], ["past", `Been in another before (${otherCounts.past})`], ["any", `Either (${otherCounts.any})`], ["none", `Never in another (${otherCounts.none})`]].map(([v, l]) => `<option value="${v}" ${f.other === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>
@@ -1079,10 +1116,11 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
       ${S.selected.size ? decisionBar() : ""}
       <div class="table-wrap"><table class="grid"><thead><tr>
         <th class="cb"><input type="checkbox" id="sel-page" aria-label="Select all shown" data-act="sel-page" ${allSel ? "checked" : ""}></th>
-        ${th("name", "Person")}${th("status", "Status")}<th>Why</th>${th("touches", "Touches", "num")}${th("lastTouch", "Last touch", "num")}<th>Decision</th></tr></thead>
+        ${th("name", "Person")}${th("status", `Status <span class="info" title="${esc(STATUS_TIP)}">ⓘ</span>`)}<th>Why</th>${th("touches", "Touches", "num")}${th("lastTouch", "Last touch", "num")}<th>Decision</th></tr></thead>
         <tbody>${shown.map(rowHtml).join("") || `<tr><td colspan="7" class="empty">Nobody here with these filters.</td></tr>`}</tbody></table></div>
       ${list.length > S.limit ? `<div class="more"><button class="btn" data-act="more">Show ${Math.min(300, list.length - S.limit)} more</button></div>` : ""}`;
   }
+  const STATUS_TIP = "This tool's own reading, not a HubSpot or Apollo field: the furthest contact found for this person across Apollo calls and emails, Trellus summaries, HubSpot, Echo, Switchboard and Outlook.";
   function th(k, label, cls = "") {
     const on = S.filters.sort === k;
     return `<th class="${cls}" aria-sort="${on ? (S.filters.dir === "asc" ? "ascending" : "descending") : "none"}"><button class="sort ${on ? "on" : ""}" data-act="sort" data-k="${k}">${label}${on ? (S.filters.dir === "asc" ? " ↑" : " ↓") : ""}</button></th>`;
@@ -1095,7 +1133,7 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
     const other = d.action && d.action !== "remove" && d.action !== "keep";
     return `<tr class="${S.selected.has(p.uid) ? "sel" : ""}">
       <td class="cb"><input type="checkbox" data-act="sel" data-uid="${esc(p.uid)}" aria-label="Select ${esc(p.name)}" ${S.selected.has(p.uid) ? "checked" : ""}></td>
-      <td><div class="who"><span class="avatar">${esc(initials(p.name || p.email))}</span><div><button class="person" data-act="open" data-uid="${esc(p.uid)}">${esc(p.name || p.email)}</button><div class="sub">${esc(p.title)}${p.title && p.company ? " · " : ""}${esc(p.company)}</div>${p.companyPick ? `<span class="tag ok">Best at company</span>` : ""}${otherSeqTags(p)}</div></div></td>
+      <td><div class="who"><span class="avatar">${esc(initials(p.name || p.email))}</span><div><button class="person" data-act="open" data-uid="${esc(p.uid)}">${esc(p.name || p.email)}</button><div class="sub">${esc(p.title)}${p.title && p.company ? " · " : ""}${esc(p.company)}</div>${p.companyPick ? `<span class="tag ok">Best at company</span>` : ""}${isRemoved(p.uid) ? `<span class="tag bad">Removed in Apollo</span>` : ""}${otherSeqTags(p)}</div></div></td>
       <td><span class="status s-${p.status}">${esc(R.STATUS_LABEL[p.status])}</span></td>
       <td class="why">${f0 ? `<span class="rule-chip" title="${esc(R.RULE_LABEL[f0.rule])}">${f0.rule}</span>` : ""}${esc(why)}${more > 0 ? ` <button class="link small" data-act="open" data-uid="${esc(p.uid)}">+${more} more</button>` : ""}</td>
       <td class="num">${p.totals.touchpoints}<div class="sub">${p.totals.sequences ? plural(p.totals.sequences, "seq") : ""}${p.totals.furthestLabel ? ` · ${esc(p.totals.furthestLabel)}` : ""}</div></td>
@@ -1157,8 +1195,11 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
     const reAdded = new Set(S.actionLog.filter((l) => l.ok && l.action === "re-added").map((l) => l.uid));
     const canReAdd = removedOk.filter((l) => !reAdded.has(l.uid));
     const names = (items) => `<details class="names-wrap"><summary>Show ${plural(items.length, "contact")}</summary><ul class="names">${items.map((x) => `<li><span class="avatar sm">${esc(initials(x.name))}</span><div>${esc(x.name)}<div class="sub">${esc(x.company)} · ${esc(x.email)}${x.note ? ` · “${esc(x.note)}”` : ""}</div></div></li>`).join("")}</ul></details>`;
+    const running = (kind) => S.applying && S.applying.kind === kind;
+    const progress = (kind) => running(kind) ? `<div class="apply-run" role="status"><span class="spinner" aria-hidden="true"></span><span id="apply-run">${S.applying.label} ${S.applying.done} of ${S.applying.total}…</span><div class="pbar"><span style="width:${S.applying.total ? Math.round((100 * S.applying.done) / S.applying.total) : 0}%"></span></div></div>` : "";
+    const doneNote = (kind) => (pl.done && pl.done[kind]) ? `<p class="done-note">${icon("check")}${peopleN(pl.done[kind])} already done in Apollo.</p>` : "";
     const block = (n, kind, title, desc, items, btn) => `<section class="card apply-step"><div class="apply-n">${n}</div><div class="apply-body"><div class="card-head"><div><h2>${title}</h2><p class="muted">${desc}</p></div><span class="big-num">${items.length}</span></div>
-      ${items.length ? names(items) : ""}${btn && items.length ? `<div class="card-foot"><button class="btn primary" data-act="ask-confirm" data-kind="${kind}" ${S.applying ? "disabled" : ""}>${btn}</button></div>` : ""}</div></section>`;
+      ${progress(kind)}${doneNote(kind)}${items.length && !running(kind) ? names(items) : ""}${btn && items.length && !running(kind) ? `<div class="card-foot"><button class="btn primary" data-act="ask-confirm" data-kind="${kind}" ${S.applying ? "disabled" : ""}>${btn}</button></div>` : ""}</div></section>`;
     return `<div class="metrics">${metric("Remove here", pl.removeHere.length)}${metric("Finish elsewhere", pl.finishElsewhere.length)}${metric("Move", pl.moveTo.length)}${metric("Follow up", pl.tagged.length)}${metric("Keep", pl.kept.length)}${metric("Skip", pl.skipped.length)}</div>
       ${block(1, "removeHere", `Remove from “${esc(meta.targetName)}”`, meta.targetEverSent ? "This sequence has sent, so Apollo will stop them with a reason. Their history stays." : "This sequence has never sent, so Apollo removes them outright.", pl.removeHere, `Remove ${pl.removeHere.length}…`)}
       ${block(2, "finishElsewhere", "Finish them in other sequences", "Stops each person in the other sequences they're active or paused in.", pl.finishElsewhere, `Finish ${pl.finishElsewhere.length}…`)}
@@ -1312,7 +1353,7 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
     return `<section class="card"><div class="card-head"><div><h2>Sources</h2><p class="muted">Every call uses your own claude.ai connectors. This page holds no passwords or keys. Allow them once and choose “always” so checks never stop to ask.</p></div>
         ${S.demo ? "" : `<div class="row-gap"><button class="btn primary" data-act="allow-all">${icon("plug")}Allow all</button><button class="btn ghost" data-act="manage-perms">Manage permissions</button></div>`}</div>
         <ul class="sources">${C.MANIFEST.map((m) => { const st = connState(m.server); const info = CONNECTOR_INFO[m.server]; return `<li><span class="dot d-${st.key}"></span><div class="src-main"><strong>${esc(info.short)}</strong><span class="muted">${esc(info.what)}</span></div><div class="src-st"><span class="tag ${st.key === "ok" ? "ok" : st.key === "bad" ? "bad" : st.key === "ask" ? "warn" : ""}">${esc(st.label)}</span>${st.fix ? `<small class="muted">${esc(st.fix)}</small>` : ""}</div></li>`; }).join("")}
-          <li><span class="dot d-via"></span><div class="src-main"><strong>Trellus</strong><span class="muted">Not reachable as its own source yet. Trellus writes its AI summary and a recording and transcript link into each Apollo call note, and rule 2 reads that.</span></div><div class="src-st"><span class="tag">Read through Apollo</span></div></li></ul></section>
+          <li><span class="dot d-${trellusState().key}"></span><div class="src-main"><strong>Trellus</strong><span class="muted">Read through Apollo. Trellus writes its AI summary and a recording and transcript link into each Apollo call note, and rule 2 reads that.</span></div><div class="src-st"><span class="tag">${esc(trellusState().label)}</span></div></li></ul></section>
       <section class="card"><div class="card-head"><div><h2>Live call sequences</h2><p class="muted">Used by rules 13 and 14. Anyone ever in one is out of an email-only sequence for the same product, and a colleague active in one takes their company out.</p></div></div>
         <div class="two"><div><h3 class="h-sm">Dynamics 365</h3>${seqPick("dynamics")}</div><div><h3 class="h-sm">M365 / Azure</h3>${seqPick("m365")}</div></div></section>
       <section class="card"><div class="card-head"><div><h2>Apollo limits</h2><p class="muted">Checks pause at these and resume where they stopped.</p></div></div>

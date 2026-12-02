@@ -372,3 +372,13 @@ table { border-collapse: collapse; width: 100%; }
 .queue-list { margin: 8px 0 4px; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; }
 .queue-list li { display: flex; gap: 10px; align-items: center; }
 .queue-list li > span:first-child { flex: 1; }
+
+/* Apply progress */
+.apply-run { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 8px 0 4px; font-weight: 600; }
+.apply-run .pbar { flex: 1 1 100%; height: 6px; border-radius: 3px; background: var(--line, #e3e8ea); overflow: hidden; }
+.apply-run .pbar span { display: block; height: 100%; background: var(--brand, #0e7a72); transition: width .2s; }
+.spinner { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--line, #e3e8ea); border-top-color: var(--brand, #0e7a72); animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.done-note { display: flex; align-items: center; gap: 6px; margin: 6px 0; color: var(--ok, #1f7a4d); font-size: 13px; }
+.done-note svg { width: 14px; height: 14px; }
+.info { font-weight: 400; color: var(--muted); cursor: help; margin-left: 2px; }

@@ -17,8 +17,9 @@ Artifact's database under the viewer's private path.
   the sequence are checked; anyone already finished is skipped.
 - **Review**: buckets, reasons, per-person detail with every touchpoint. Filters: status, rule, source,
   step in this sequence, other sequences (active in another now / been in another before / never),
-  last-touch dates. One-click Remove/Keep, bulk actions, two CSV exports.
-- **Apply**: stop or remove people in the checked sequence, finish them in other sequences, move them,
+  last-touch dates. One-click Remove/Keep, bulk actions. Status is the tool's own reading: the furthest
+  contact found across every source, not a HubSpot or Apollo field.
+- **Apply**: shows progress while it writes, and anyone already done drops off the list. Stop or remove people in the checked sequence, finish them in other sequences, move them,
   re-add anyone removed by mistake. Every write asks first and lists everyone.
 - **Skip steps**: a sequence's open tasks grouped by step. Pick a whole step, all overdue, or people one
   by one, then complete that step (only for steps really done; Apollo moves them to the next step and
