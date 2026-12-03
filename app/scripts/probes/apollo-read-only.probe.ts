@@ -62,7 +62,20 @@ ok("  ...and so is listing sequences", isApolloReadOnlyTool("apollo_emailer_camp
 {
   const ui = srcFile("components/EmailPrompts.tsx");
   ok("the Prompts tab itself calls no Apollo tool directly", !/callTool/.test(ui));
-  ok("  ...and has no push-to-Apollo control", !/push|publish to apollo/i.test(ui.replace(/never pushed|is never pushed to apollo/gi, "")));
+  // 2026-12-03, re-pointed and STRENGTHENED. This used to grep the file
+  // for the word "push" with two exact disclaimer phrasings stripped out,
+  // so the tab's own honest "never pushed to Apollo" copy failed it the
+  // moment that sentence was reworded — it tested PROSE, not a control.
+  // What actually matters is structural: the tab may import exactly one
+  // thing that touches Apollo, and that thing only reads.
+  {
+    const imports = [...ui.matchAll(/import\s+\{([^}]*)\}\s+from\s+"([^"]+)"/g)]
+      .filter((m) => /apollo/i.test(m[2]))
+      .flatMap((m) => m[1].split(",").map((x) => x.replace(/\btype\b/, "").trim()).filter(Boolean));
+    ok("the Prompts tab imports exactly one Apollo function", imports.length === 1, imports.join(", "));
+    ok("  ...and it is the read-only puller", imports[0] === "pullApolloPrompts", imports[0]);
+    ok("  ...it never reaches the connector itself", !/getMcp|getSequenceScannerMcp|connectApollo|listTools/.test(ui));
+  }
 }
 
 console.log(`\n${pass}/${pass + fail} checks passed`);
