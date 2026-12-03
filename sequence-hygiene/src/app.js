@@ -1061,7 +1061,7 @@
       apply: ["Apply", "Nothing has been written to Apollo yet. Each step asks you to confirm, with every contact listed."],
       skip: ["Skip steps", "Pick a sequence, see its open tasks by step, and skip a step or take people out. Everything else stays in Apollo."],
       rules: ["Rules", "What gets someone removed, flagged or kept. Changes apply to the open check right away."],
-      settings: ["Settings", "Sources and live call sequences."],
+      settings: ["Settings", "Sources and live call sequences. Apollo credits used by this tool: none. It only reads your own Apollo records, and anything that would spend credits is blocked."],
       history: ["History", "Every check you've run, and everyone removed, finished, skipped or re-added, with why."],
     };
     const [t, sub] = titles[S.view];

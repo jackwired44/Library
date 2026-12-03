@@ -11,6 +11,9 @@
     psa: "WiredCIO PSA",
     m365: "Microsoft 365",
   };
+  // Apollo tools that spend credits (enrichment, reveals, people/company database search). This tool
+  // only reads your own Apollo records and sequences, which are free; anything matching is refused.
+  const CREDIT_TOOL_RE = /enrich|_match|reveal|mixed_people|mixed_companies|people_api_search|bulk_create|contacts_create|accounts_create|job_postings|email_validation|phone_validation|agent_/;
   const MANIFEST = [
     { server: SERVERS.apollo, tools: ["apollo_emailer_campaigns_search", "apollo_contacts_search", "apollo_phone_calls_search",
       "apollo_emailer_messages_search", "apollo_emailer_campaigns_remove_or_stop_contact_ids", "apollo_emailer_campaigns_add_contact_ids",
@@ -113,6 +116,7 @@
     // One connector call. Read-only calls get one retry when the error says a retry may work.
     async call(key, tool, input, { write = false } = {}) {
       if (this.stopFlag) throw new Stopped();
+      if (key === "apollo" && CREDIT_TOOL_RE.test(tool)) throw new Error(`Blocked: ${tool} spends Apollo credits, and this tool never does.`);
       const server = SERVERS[key];
       if (this.down[key]) throw new SourceDown(key, "down", this.down[key]);
       if (key === "apollo") {
@@ -653,6 +657,6 @@
 
   root.SH_COLLECT = {
     SERVERS, MANIFEST, ALWAYS_UNAVAILABLE, OWN_DOMAINS, Collector, pool, SourceDown, BudgetHit, Stopped, blocks,
-    listSequences, sequenceContacts, apolloPerson, companySources, bulkEcho, bulkHubspot, bulkCalls, bulkCallsFromItems, bulkMessageFlags, bulkStageContacts, hubspotPerson, calendarIndex, removeOrStop, addToSequence, sequenceTasks, skipTask, completeTask, listUsers,
+    listSequences, sequenceContacts, apolloPerson, companySources, bulkEcho, bulkHubspot, bulkCalls, bulkCallsFromItems, bulkMessageFlags, bulkStageContacts, hubspotPerson, calendarIndex, removeOrStop, addToSequence, sequenceTasks, skipTask, completeTask, listUsers, CREDIT_TOOL_RE,
   };
 })(typeof window !== "undefined" ? window : globalThis);

@@ -63,3 +63,13 @@ test("fast check: no activity on record means no call lookup; a saved result is 
   await C.apolloPerson(col, person({ lastActivity: "2026-11-29T00:00:00Z" }), { fast: true, dupLookup: false, callCache: cache });
   assert.equal(calls, 1, "newer activity: looked up again");
 });
+
+test("credits: no tool this page calls can spend Apollo credits, and a credit tool is refused before it reaches Apollo", async () => {
+  for (const m of C.MANIFEST) for (const tool of m.tools) assert.ok(!C.CREDIT_TOOL_RE.test(tool), `${tool} looks like a credit tool`);
+  let n = 0;
+  const col = new C.Collector({ mcp: { callTool: async () => { n += 1; return {}; } }, store: null, cfg });
+  for (const tool of ["apollo_people_match", "apollo_people_bulk_match", "apollo_organizations_enrich", "apollo_mixed_people_api_search"]) {
+    await assert.rejects(col.call("apollo", tool, {}), /spends Apollo credits/);
+  }
+  assert.equal(n, 0);
+});
