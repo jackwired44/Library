@@ -1193,7 +1193,7 @@ export default function App() {
     if (!pendingEnrich.length || companyEnriching) return;
     setCompanyEnriching(true);
     try {
-      const outcomes = await enrichCompaniesViaApollo(pendingEnrich.map((p) => p.domain));
+      const outcomes = await enrichCompaniesViaApollo(pendingEnrich.map((p) => p.domain), "Scanner upload");
       let working = companyProfiles;
       outcomes.forEach((o) => {
         if (o.status !== "found" || !o.fields) return;
@@ -1217,7 +1217,10 @@ export default function App() {
       // enriched passed the gate on no evidence; this is where that is
       // settled.
       await requalifyAll(working);
-      const done = new Set(outcomes.map((o) => o.domain));
+      // A company the credit budget stopped was never looked up, so it
+      // stays queued for next month rather than being cleared like a
+      // company Apollo actually answered about.
+      const done = new Set(outcomes.filter((o) => !o.budgetBlocked).map((o) => o.domain));
       setPendingEnrich((prev) => prev.filter((p) => !done.has(p.domain)));
     } catch (e) {
       setCompanyEnrichOutcomes(pendingEnrich.map((p) => ({ domain: p.domain, status: "error" as const, errorMessage: e instanceof Error ? e.message : String(e) })));
@@ -1237,7 +1240,7 @@ export default function App() {
     const need = companiesNeedingEnrichment(targets.map((l) => ({ company: l.company, email: l.email })), companyProfiles).slice(0, MAX_COMPANY_BATCH);
     if (!need.length) return { found: 0, missed: 0, errors: 0 };
     try {
-      const outcomes = await enrichCompaniesViaApollo(need.map((p) => p.domain));
+      const outcomes = await enrichCompaniesViaApollo(need.map((p) => p.domain), "All leads");
       let working = companyProfiles;
       for (const o of outcomes) {
         if (o.status !== "found" || !o.fields) continue;

@@ -9375,3 +9375,69 @@ shape. One `prompt-history` assertion was re-pointed, not loosened: it
 expected a step-named draft in the file's loose pile, which is exactly the
 behaviour Jack replaced; it now asserts the draft sits with its step AND
 that a draft with no step still stays loose.
+
+### 2026-12-03: Apollo credit budget — a running total with a hard stop
+
+Per Jack: "limit apollo credits use". Of the options put to him he picked
+the running budget that REFUSES once the cap is hit rather than one that
+only warns — "nothing can quietly drain credits."
+
+**Audited first: exactly ONE thing in this platform spends Apollo
+credits.** `enrichCompaniesViaApollo` (company data — 1 credit per company
+Apollo FINDS, 0 per miss), called from two places in `App.tsx`
+(`runPendingCompanyEnrichment`, `enrichCompaniesForLeads`), both behind an
+explicit click. Every other Apollo call here is free: contact search,
+sequence reads, call history, website visitors, the Prompts sync.
+`enrichContactsViaApollo` still exists in `apolloEnrich.ts` but is wired to
+no UI on this branch.
+
+- **`lib/apolloCredits.ts`** (new, `STORE_APOLLO_CREDITS`, `DB_VERSION`
+  25→26) — one record holding the monthly `cap` (default 500) and every
+  `CreditRun {at, asked, found, label}`. **`spent` is DERIVED from the
+  runs, never stored as its own number**, so there is no month-rollover
+  reset to get wrong and no way for a total to drift from the runs behind
+  it. The month is the LOCAL calendar month, the same rule `localDay`
+  follows for leads — an 8pm run on the 31st counts in the month Jack was
+  in.
+- **The stop is INSIDE `enrichCompaniesViaApollo`**, not at its two
+  callers, so a call site added later cannot spend without passing it —
+  the same chokepoint reasoning `stripGluedNull` follows in `parseCSVText`
+  and the last-name repair in `toCSV`. At 0 left it throws naming the
+  spend and the cap; below that it trims the batch to what is left and
+  returns the rest as `budgetBlocked: true` outcomes. Those stay QUEUED
+  (`runPendingCompanyEnrichment` clears only domains Apollo actually
+  answered about) rather than being cleared like a failed lookup.
+- **`MAX_COMPANY_BATCH` 100 → 25.** A smaller click is a smaller mistake;
+  the monthly budget is the real ceiling.
+- **Apollo's own balance is read, never invented.** Apollo's MCP server
+  instructions describe an `mcp_credits` block (estimated cost, actual
+  spend, credit balance), but **that block's shape has NOT been observed
+  from a build session**, so `readApolloBalance` searches defensively,
+  refuses a number that is merely near the word "credit" (an estimated
+  cost, a company's revenue), gives up past depth 6, and returns null when
+  it finds nothing. The meter then says Apollo has reported no balance
+  rather than showing a figure we made up.
+- **`components/CreditMeter.tsx`** — used this month / cap / left, a bar,
+  an inline cap editor, and the balance line. Rendered in both places that
+  spend (Scanner's Apollo company look-up panel, All leads → More
+  actions), reading one ledger, so there is no second counter to disagree.
+  A blank or negative cap box is a mid-edit state and is ignored; **0 is
+  accepted** and means stop everything, the same rule the qualify
+  threshold follows. All leads also checks the budget BEFORE the confirm
+  dialog, so Jack is never asked to approve a spend that will then be
+  refused, and the dialog names what is left.
+
+Suites: `credit-budget` (28, node — the derived total, the local month,
+every cap edge, overspend never reading as credit remaining, and eight
+balance-reader cases including the three that must return null) and
+`credit-budget-live` (19, a real browser and real IndexedDB). The live
+suite's load-bearing check is that it can tell the budget's refusal apart
+from Apollo simply being unavailable: the budget is checked before the
+connector is reached, so at the cap the message is "Apollo credit budget
+reached" and below it Apollo's own "Apollo enrichment isn't available in
+this view" — confirmed by capturing both. A stop that merely coincided
+with Apollo being down would fail it.
+
+**Not changed, still open:** "Backup everything" covers 3 of now 19
+stores; the ledger is not in it, like Contacts, Tasks, Sequences, Lists
+and Dispositions. Same long-standing gap, not widened here.

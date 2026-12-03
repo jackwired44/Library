@@ -22,6 +22,7 @@
 // publish manifest.
 import type { Contact } from "./contacts";
 import type { ClaudeMcpNamespace } from "./claudeRuntime";
+import { loadCreditLedger, saveCreditLedger, creditsLeft, spentInMonth, withRun, readApolloBalance } from "./apolloCredits";
 
 export type ApolloAvailability = "available" | "not-connected" | "unsupported";
 
@@ -270,6 +271,10 @@ export interface CompanyEnrichOutcome {
   status: "found" | "not-found" | "error";
   fields?: CompanyEnrichFields;
   errorMessage?: string;
+  /** The monthly credit budget stopped this one BEFORE it was looked up.
+   *  Flagged rather than left to a string match so a caller can keep it
+   *  queued for next month instead of treating it as a failed lookup. */
+  budgetBlocked?: true;
 }
 
 // Prefers Apollo's BULK organization endpoint (10 domains per call) and
@@ -325,11 +330,38 @@ function mapOrg(org: Record<string, unknown>): CompanyEnrichFields {
 // so a run is chunked. The per-click ceiling is the number of companies
 // the button will accept at once, not an Apollo limit.
 export const APOLLO_BULK_CHUNK = 10;
-export const MAX_COMPANY_BATCH = 100;
+// Lowered 100 -> 25 on 2026-12-03, per Jack: "limit apollo credits use".
+// A smaller click is a smaller mistake; the monthly budget below is the
+// real ceiling.
+export const MAX_COMPANY_BATCH = 25;
 
-export async function enrichCompaniesViaApollo(domains: string[]): Promise<CompanyEnrichOutcome[]> {
-  const unique = Array.from(new Set(domains.map((d) => d.trim().toLowerCase()).filter(Boolean))).slice(0, MAX_COMPANY_BATCH);
+export async function enrichCompaniesViaApollo(domains: string[], label?: string): Promise<CompanyEnrichOutcome[]> {
+  let unique = Array.from(new Set(domains.map((d) => d.trim().toLowerCase()).filter(Boolean))).slice(0, MAX_COMPANY_BATCH);
   if (unique.length === 0) return [];
+
+  // The budget is enforced HERE, not at the callers, so a call site added
+  // later cannot spend without passing it. Per Jack, 2026-12-03, it
+  // REFUSES rather than warns — "nothing can quietly drain credits".
+  const ledger = await loadCreditLedger();
+  const left = creditsLeft(ledger);
+  if (left <= 0) {
+    throw new Error(
+      `Apollo credit budget reached — ${spentInMonth(ledger).toLocaleString()} of ${ledger.cap.toLocaleString()} used this month. ` +
+      `Nothing was looked up. Raise the cap to continue.`,
+    );
+  }
+  // A credit is only spent on a company Apollo FINDS, so the worst case
+  // for N domains is N credits: trimming to what is left can overshoot
+  // the cap by nothing, and under-spends whenever Apollo misses.
+  const overBudget = unique.slice(left);
+  unique = unique.slice(0, left);
+  const blocked: CompanyEnrichOutcome[] = overBudget.map((domain) => ({
+    domain,
+    status: "error" as const,
+    budgetBlocked: true as const,
+    errorMessage: `Not looked up — only ${left.toLocaleString()} credit${left === 1 ? "" : "s"} left in this month's budget.`,
+  }));
+
   const mcp = await getMcp();
   if (!mcp) throw new Error("Apollo enrichment isn't available in this view.");
   let handle: { server: string; tool: string; bulk: boolean } | null;
@@ -341,6 +373,16 @@ export async function enrichCompaniesViaApollo(domains: string[]): Promise<Compa
   if (!handle) throw new Error("Apollo isn't connected — add it in claude.ai Settings → Connectors, then try again.");
 
   const out: CompanyEnrichOutcome[] = [];
+  // Apollo's own balance, if a response carries one. Never computed from
+  // our own spend — see readApolloBalance.
+  let balance: number | null = null;
+  const finish = async (): Promise<CompanyEnrichOutcome[]> => {
+    const found = out.filter((o) => o.status === "found").length;
+    let next = withRun(ledger, { at: new Date().toISOString(), asked: unique.length, found, label });
+    if (balance !== null) next = { ...next, balance, balanceAt: new Date().toISOString() };
+    await saveCreditLedger(next);
+    return [...out, ...blocked];
+  };
   const readOrg = (payload: unknown): Record<string, unknown> | null => {
     if (!payload || typeof payload !== "object") return null;
     const p = payload as Record<string, unknown>;
@@ -353,6 +395,7 @@ export async function enrichCompaniesViaApollo(domains: string[]): Promise<Compa
       const chunk = unique.slice(i, i + APOLLO_BULK_CHUNK);
       try {
         const result = await mcp.callTool(handle.server, handle.tool, { domains: chunk });
+        balance = readApolloBalance(result) ?? balance;
         const payload = result.payload as Record<string, unknown> | undefined;
         // Apollo returns the matches parallel to the input array, with a
         // null hole for anything it couldn't match — so read it BY INDEX
@@ -368,7 +411,7 @@ export async function enrichCompaniesViaApollo(domains: string[]): Promise<Compa
         chunk.forEach((domain) => out.push({ domain, status: "error", errorMessage: message }));
       }
     }
-    return out;
+    return finish();
   }
 
   // Single-domain fallback: sequential on purpose, so one failure part-way
@@ -376,12 +419,13 @@ export async function enrichCompaniesViaApollo(domains: string[]): Promise<Compa
   for (const domain of unique) {
     try {
       const result = await mcp.callTool(handle.server, handle.tool, { domain });
+      balance = readApolloBalance(result) ?? balance;
       const org = readOrg(result.payload);
       out.push(org ? { domain, status: "found", fields: mapOrg(org) } : { domain, status: "not-found" });
     } catch (err) {
       out.push({ domain, status: "error", errorMessage: describeApolloError(err) });
     }
   }
-  return out;
+  return finish();
 }
 

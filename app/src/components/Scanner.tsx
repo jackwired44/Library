@@ -57,6 +57,7 @@ import type { HistoryEntry } from "../lib/history";
 import { applyStickyState, buildContactIndex, lookupContact, type Contact } from "../lib/contacts";
 import { applyCompetitorDQ, type CompanyProfile } from "../lib/companyProfiles";
 import { MAX_COMPANY_BATCH } from "../lib/apolloEnrich";
+import CreditMeter from "./CreditMeter";
 import type { UploadedFile } from "../App";
 import type { StoredLead } from "../lib/leadStore";
 import { buildSeenIndex, seenFilesFor, seenLabel, storedLeadFor, type SeenFile } from "../lib/seenBefore";
@@ -287,6 +288,13 @@ export default function Scanner({
   // uploading." Decide once results are actually visible, not before.
   const [uploadMonthKey, setUploadMonthKey] = useState(() => monthKeyFromDate(new Date()));
   const [newFolderName, setNewFolderName] = useState("");
+  // Credits left this month, reported up by CreditMeter so this panel's
+  // own copy agrees with the meter beside it rather than keeping a second
+  // reading. null until the ledger loads.
+  const [creditsLeftNow, setCreditsLeftNow] = useState<number | null>(null);
+  // How many this click would actually look up: the companies waiting, the
+  // per-click ceiling, and what the month's budget still allows.
+  const enrichNow = Math.min(pendingEnrich.length, MAX_COMPANY_BATCH, creditsLeftNow ?? MAX_COMPANY_BATCH);
   const [filedNotice, setFiledNotice] = useState<string | null>(null);
   // The History entry this exact batch was recorded under — needed so a
   // later "Save to Lead Library" click can correctly link
@@ -1559,16 +1567,17 @@ export default function Scanner({
                   {autoEnrichCompanies && (
                     <div className="scan-enrich">
                       <div className="scan-enrich-head">Apollo company look-up</div>
+                      <div style={{ marginBottom: 8 }}><CreditMeter reloadToken={companyEnrichOutcomes?.length ?? 0} onLeft={setCreditsLeftNow} /></div>
                       {pendingEnrich.length > 0 ? (
                         <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
                           <span>
                             <strong>{pendingEnrich.length}</strong> compan{pendingEnrich.length === 1 ? "y" : "ies"} in this upload {pendingEnrich.length === 1 ? "has" : "have"} no
                             Apollo data yet. Enriching {pendingEnrich.length === 1 ? "it" : "them"} uses up to{" "}
-                            <strong>{Math.min(pendingEnrich.length, MAX_COMPANY_BATCH)} credit{Math.min(pendingEnrich.length, MAX_COMPANY_BATCH) === 1 ? "" : "s"}</strong> (none for any not found
-                            {pendingEnrich.length > MAX_COMPANY_BATCH ? `; first ${MAX_COMPANY_BATCH} per click` : ""}).
+                            <strong>{enrichNow} credit{enrichNow === 1 ? "" : "s"}</strong> (none for any not found
+                            {pendingEnrich.length > enrichNow ? `; first ${enrichNow} per click` : ""}).
                           </span>
-                          <button onClick={onRunCompanyEnrichment} disabled={companyEnriching} className="btn btn-sm btn-primary">
-                            {companyEnriching ? "Enriching…" : `Enrich ${Math.min(pendingEnrich.length, MAX_COMPANY_BATCH)} now`}
+                          <button onClick={onRunCompanyEnrichment} disabled={companyEnriching || enrichNow === 0} className="btn btn-sm btn-primary">
+                            {companyEnriching ? "Enriching…" : enrichNow === 0 ? "Budget reached" : `Enrich ${enrichNow} now`}
                           </button>
                           <span className="muted" style={{ fontSize: 11.5 }}>
                             {pendingEnrich.slice(0, 6).map((p) => p.companyName).join(" · ")}{pendingEnrich.length > 6 ? ` · +${pendingEnrich.length - 6} more` : ""}

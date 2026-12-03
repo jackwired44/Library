@@ -3,7 +3,7 @@
 // used. No server, no shared backend (see CLAUDE.md, Access & ownership).
 
 export const DB_NAME = "wiredCioUnifiedLeadScannerLibrary_v1";
-export const DB_VERSION = 25;
+export const DB_VERSION = 26;
 export const STORE_LIBRARY = "files";
 export const STORE_GROUPS = "groups";
 export const STORE_HISTORY = "history";
@@ -57,6 +57,10 @@ export const STORE_SCANNER2_RUNS = "scanner2Runs";
 // keep/reject survives re-uploading the same list — the same reasoning as
 // Scanner 1's sticky crossed-out/disposition state.
 export const STORE_SCANNER2_CURATION = "scanner2Curation";
+/** The Apollo credit budget — one record, id "apollo-credits". Holds the
+ *  monthly cap and every spend, so the running total is derived rather
+ *  than stored. See lib/apolloCredits.ts. */
+export const STORE_APOLLO_CREDITS = "apolloCredits";
 
 function openDB(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -96,6 +100,7 @@ function openDB(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(STORE_APOLLO_ROSTER)) db.createObjectStore(STORE_APOLLO_ROSTER, { keyPath: "key" });
       if (!db.objectStoreNames.contains(STORE_DELIVERABILITY)) db.createObjectStore(STORE_DELIVERABILITY, { keyPath: "email" });
       if (!db.objectStoreNames.contains(STORE_ENGAGEMENTS)) db.createObjectStore(STORE_ENGAGEMENTS, { keyPath: "id" });
+      if (!db.objectStoreNames.contains(STORE_APOLLO_CREDITS)) db.createObjectStore(STORE_APOLLO_CREDITS, { keyPath: "id" });
     };
     req.onsuccess = () => {
       const db = req.result;

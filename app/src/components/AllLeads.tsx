@@ -31,6 +31,8 @@ import { arrivalOf, isPreMaySheet, sheetNumberOf, monthLabelOf, viewMonthKey, sh
 import { engagementOf, engagementLabel, isCustomer, ENGAGEMENT_SOURCE_META, type EngagementMatch } from "../lib/engagements";
 import type { ParsedFile } from "../lib/detection";
 import { MAX_COMPANY_BATCH } from "../lib/apolloEnrich";
+import CreditMeter from "./CreditMeter";
+import { loadCreditLedger, creditsLeft, spentInMonth } from "../lib/apolloCredits";
 import { orgIdsOf, TRACKED_DOMAIN, type VisitProgress } from "../lib/webVisits";
 import { partnerStanceOf, dynamicsTabOfText, DYNAMICS_TAB_META, DYNAMICS_TAB_ORDER, type DynamicsTab, CATEGORY_META, PRIORITY_META, type Priority } from "../lib/detection";
 import { downloadCampaignCSV } from "../lib/campaignExport";
@@ -1244,18 +1246,31 @@ export default function AllLeads({
   // profile yet, looked up once each, credit cost stated before anything runs.
   const [enriching, setEnriching] = useState(false);
   const [enrichNote, setEnrichNote] = useState("");
+  // Bumped after each run so the credit meter re-reads the ledger.
+  const [enrichRuns, setEnrichRuns] = useState(0);
   const enrichTargets = useMemo(() => {
     const pool = selected.size ? leads.filter((l) => selected.has(l.key)) : filtered;
     return companiesNeedingEnrichment(pool.map((l) => ({ company: l.company, email: l.email })), companyProfiles);
   }, [selected, leads, filtered, companyProfiles]);
   async function runEnrich() {
     if (!onEnrichCompanies || enriching || !enrichTargets.length) return;
-    const n = Math.min(enrichTargets.length, MAX_COMPANY_BATCH);
-    if (!await confirmAction(`Enrich ${n.toLocaleString()} compan${n === 1 ? "y" : "ies"} from Apollo? This will consume up to ${n.toLocaleString()} Apollo credits (no charge for any not found).${enrichTargets.length > n ? ` The first ${n} of ${enrichTargets.length.toLocaleString()} per click.` : ""}`)) return;
+    // Ask the budget before asking Jack: refusing after he has confirmed a
+    // spend reads as a failure. The real stop is inside
+    // enrichCompaniesViaApollo; this just keeps the dialog honest.
+    const ledger = await loadCreditLedger();
+    const left = creditsLeft(ledger);
+    if (left <= 0) {
+      setEnrichNote(`Apollo credit budget reached — ${spentInMonth(ledger).toLocaleString()} of ${ledger.cap.toLocaleString()} used this month. Raise the cap below to continue.`);
+      setEnrichRuns((v) => v + 1);
+      return;
+    }
+    const n = Math.min(enrichTargets.length, MAX_COMPANY_BATCH, left);
+    if (!await confirmAction(`Enrich ${n.toLocaleString()} compan${n === 1 ? "y" : "ies"} from Apollo? This will consume up to ${n.toLocaleString()} Apollo credits (no charge for any not found).${enrichTargets.length > n ? ` The first ${n} of ${enrichTargets.length.toLocaleString()} per click.` : ""} You have ${left.toLocaleString()} left in this month's budget of ${ledger.cap.toLocaleString()}.`)) return;
     setEnriching(true); setEnrichNote("");
     const pool = selected.size ? leads.filter((l) => selected.has(l.key)) : filtered;
     const r = await onEnrichCompanies(pool);
     setEnriching(false);
+    setEnrichRuns((n) => n + 1);
     setEnrichNote(`Apollo: ${r.found} found, ${r.missed} not found${r.errors ? `, ${r.errors} failed${r.message ? ` (${r.message})` : ""}` : ""}.`);
   }
 
@@ -2260,6 +2275,7 @@ export default function AllLeads({
               {enriching ? "Enriching…" : `🏢 Enrich ${Math.min(enrichTargets.length, MAX_COMPANY_BATCH).toLocaleString()} compan${enrichTargets.length === 1 ? "y" : "ies"}${selected.size ? " (selected)" : ""}`}
             </button>
             {enrichNote && <span className="muted" style={{ fontSize: 12 }}>{enrichNote}</span>}
+            <div style={{ width: "100%" }}><CreditMeter reloadToken={enrichRuns} /></div>
           </>
           </div>
         )}
