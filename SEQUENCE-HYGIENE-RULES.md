@@ -177,7 +177,38 @@ ACTIONS (each behind a confirm listing every contact affected; nothing
 writes anywhere without my explicit OK):
   remove from this sequence · finish them in other sequences · move to
   another sequence (finish here, add there) · re-add anyone removed by
-  mistake · export the selection to CSV with full touchpoint history.
+  mistake · export the selection to CSV with full touchpoint history ·
+  push an approved email variant to its Apollo step.
+
+COPY & A/B VARIANTS (per sequence, per email step)
+- For every sequence I work in the tool, and every email step in it
+  (auto email, manual email, LinkedIn message), I can draft, store and
+  maintain variants: A, B, and more (C, D...). Each variant has: subject,
+  body, AI system prompt and user prompt (if the step is AI-written), the
+  product line / audience it's for, an owner, a status (Draft · Testing ·
+  Live in Apollo · Winner · Retired), notes, and a version history (every
+  edit kept with date and who made it — never overwrite).
+- Pull the copy that's live in Apollo right now for each step and A/B
+  variant, word for word, as the starting point; show which variant each
+  contact actually received.
+- Drafting help: generate new variants from a brief (product, pain point,
+  persona, tone) and from what's winning, in plain human language. My house
+  rules: no fear or urgency language, no hype words (streamline, synergy,
+  leverage, seamless, robust, cutting-edge, game changer, etc.), cold emails
+  under 90 words, plain text, no links, short lowercase curiosity subject
+  lines. Flag spam triggers and weak CTAs on every draft.
+- Tracking per variant, pulled from Apollo (and the tool's own data):
+  sent, delivered, opened, replied, positive replies, meetings booked,
+  bounced, unsubscribed, plus rates; date range and per-sequence filters;
+  side-by-side A vs B with how confident the difference is (say "not
+  enough data yet" below a sensible sample) and a suggested winner.
+- Link results back to contacts: from a variant I can see who got it and
+  what happened; from a contact's touchpoint history I can see which
+  variant of each step they got.
+- Pushing copy to Apollo (updating a step's template or adding a variant)
+  is a write: show the exact text and the sequence/step it replaces, and do
+  it only on my explicit OK. Drafts never leave the tool until then.
+- Export a variant library (CSV or doc) per sequence / product line.
 
 SOURCES — check ALL of them, every run. A source that can't be reached is
 reported as "not checked" on every affected row, never silently skipped.
@@ -293,6 +324,9 @@ REQUIREMENTS
   shows "step 4 of 6" with the 4 touches listed; an Echo meeting with a colleague at the
   same domain removes the whole company; a call result belonging to
   another contact is rejected; an unreachable source shows "not checked".
+- Variant tests: a draft never reaches Apollo without approval; editing a
+  variant keeps the old version; A vs B with tiny samples says "not enough
+  data yet" instead of picking a winner.
 - Every result row links back to its source record (Apollo, HubSpot,
   Echo, Switchboard, Outlook).
 - CSV export of REMOVE / REVIEW / KEEP with reason, source, status and
