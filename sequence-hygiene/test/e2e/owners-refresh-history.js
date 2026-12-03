@@ -49,6 +49,7 @@ const mock = () => {
   };
   const deepFreeze = (o) => { if (o && typeof o === "object") { Object.values(o).forEach(deepFreeze); Object.freeze(o); } return o; };
   const docs = { _m: JSON.parse(sessionStorage.getItem("mockdb") || "{}"), has(k) { return k in this._m; }, get(k) { return this._m[k]; }, set(k, v) { this._m[k] = v; sessionStorage.setItem("mockdb", JSON.stringify(this._m)); }, delete(k) { delete this._m[k]; sessionStorage.setItem("mockdb", JSON.stringify(this._m)); }, entries() { return Object.entries(this._m); } };
+  if (!sessionStorage.getItem("noActor") && !docs.has("data/users/u1/actor")) docs.set("data/users/u1/actor", { kind: "actor", id: "uJack", name: "Test Person" });
   const db = { collection: (p) => ({
     doc: (id) => ({ get: async () => ({ exists: docs.has(`${p}/${id}`), data: () => deepFreeze(JSON.parse(JSON.stringify(docs.get(`${p}/${id}`)))) }), set: async (v) => { docs.set(`${p}/${id}`, JSON.parse(JSON.stringify(v))); }, delete: async () => { docs.delete(`${p}/${id}`); } }),
     where: (k, op, v) => ({ get: async () => ({ docs: [...docs.entries()].filter(([key, d]) => key.startsWith(p + "/") && d[k] === v).map(([, d]) => ({ data: () => deepFreeze(JSON.parse(JSON.stringify(d))) })) }) }),
@@ -61,30 +62,45 @@ const mock = () => {
   const b = await chromium.launch();
   const pg = await b.newPage({ viewport: { width: 1400, height: 900 } });
   const errors = []; pg.on("pageerror", (e) => errors.push(e.message));
+  await pg.addInitScript(() => sessionStorage.getItem("seeded") || (sessionStorage.setItem("noActor", "1"), sessionStorage.setItem("seeded", "1")));
   await pg.addInitScript(mock);
   await pg.goto(path());
   const ok = (c, m) => { console.log(`${c ? "PASS" : "FAIL"}  ${m}`); if (!c) process.exitCode = 1; };
   const nav = (t) => pg.click(`button.nav-item:has-text("${t}")`);
   const opts = async () => (await pg.$$eval("#seq-pick option", (o) => o.map((x) => x.textContent))).filter((x) => !x.startsWith("Choose"));
+  // First open: asked who is using it, and only the team is offered.
+  await pg.waitForSelector(".actor-pick", { timeout: 15000 });
+  const people = await pg.$$eval(".actor-pick .actor-btns button", (x) => x.map((y) => y.textContent.trim()));
+  ok(people.length === 2 && /Jack/.test(people[0]) && /Carly/.test(people[1]), "asks who is using it, offering only Jack and Carly " + JSON.stringify(people));
+  await pg.click(".actor-pick button:has-text('Carly')");
+  ok(await pg.isVisible(".side-actor >> text=Carly"), "bottom left shows who is using it");
   await nav("Run a check");
-  await pg.waitForSelector("#seq-pick option[value='aaaaaaaaaaaaaaaaaaaaaaaa']", { state: "attached" });
-  ok(await pg.isVisible(".owner-switch >> text=Jack") && await pg.isVisible(".owner-switch >> text=Carly") && await pg.isVisible(".owner-switch >> text=Everyone"), "view switch lists Jack, Carly and Everyone by name");
-  await pg.click(".owner-switch button:has-text('Carly')");
-  ok(JSON.stringify(await opts()) === JSON.stringify(["Other Seq"]), "Carly view shows only Carly's sequences " + JSON.stringify(await opts()));
-  await pg.click(".owner-switch button:has-text('Jack')");
-  const jack = await opts();
-  ok(jack.length === 2 && jack.every((n) => n !== "Other Seq"), "Jack view shows only Jack's sequences " + JSON.stringify(jack));
-  await pg.reload(); await pg.waitForSelector(".owner-switch");
+  await pg.waitForSelector("#seq-pick option[value='bbbbbbbbbbbbbbbbbbbbbbbb']", { state: "attached" });
+  ok(JSON.stringify(await opts()) === JSON.stringify(["Other Seq"]), "Carly lands on her own sequences " + JSON.stringify(await opts()));
+  const owners = await pg.$$eval("select[data-act='owner-view'] option", (o) => o.map((x) => x.textContent));
+  ok(owners.length === 3 && /Mine \(Carly\)/.test(owners.join()) && /Jack's/.test(owners.join()) && /Both/.test(owners.join()), "sequence filter is Mine / Jack's / Both " + JSON.stringify(owners));
+  ok(!(await pg.isVisible(".owner-switch")), "no person strip across the top");
+  // Switch user, remembered across reloads.
+  await pg.click("button[data-act='actor-change']");
+  await pg.click(".actor-pick button:has-text('Jack')");
+  await pg.reload(); await pg.waitForSelector(".side-actor");
+  ok(!(await pg.isVisible(".actor-pick")) && await pg.isVisible(".side-actor >> text=Jack"), "the chosen person is remembered");
   await nav("Run a check"); await pg.waitForSelector("#seq-pick option[value='aaaaaaaaaaaaaaaaaaaaaaaa']", { state: "attached" });
-  ok(await pg.isVisible(".owner-switch button.on:has-text('Jack')"), "view choice is remembered");
+  const jack = await opts();
+  ok(jack.length === 2 && jack.every((n) => n !== "Other Seq"), "Jack sees his sequences " + JSON.stringify(jack));
+  await pg.selectOption("select[data-act='owner-view']", "team");
+  ok((await opts()).length === 3, "Both shows Jack's and Carly's");
+  // Sources collapse.
+  await pg.click("button[data-act='toggle-sources']");
+  ok(!(await pg.isVisible(".side-conn li")), "sources collapse");
+  await pg.click("button[data-act='toggle-sources']");
+  ok(await pg.isVisible(".side-conn li"), "and open again");
   // A sequence created in Apollo after the page loaded.
   await pg.evaluate(() => { window.__newSeq = true; });
-  await pg.click(".owner-switch button:has-text('Everyone')");
   await pg.click("button[data-act='load-seqs']");
   await pg.waitForSelector("text=new sequence from Apollo: Brand New Sequence", { timeout: 10000 });
   ok((await opts()).includes("Brand New Sequence"), "Refresh from Apollo picks up the new sequence");
-  // Remove with a typed reason, then History shows it.
-  await pg.click(".owner-switch button:has-text('Jack')");
+  // Remove with a typed reason; History shows it with who did it.
   await pg.selectOption("#seq-pick", "aaaaaaaaaaaaaaaaaaaaaaaa");
   await pg.click("text=Start check");
   await pg.waitForSelector(".buckets", { timeout: 20000 });
@@ -100,6 +116,7 @@ const mock = () => {
   await pg.waitForSelector("text=Removed and other changes");
   ok(await pg.isVisible("td:has-text('Target Emails (Dynamics)')"), "the check is listed");
   ok((await pg.$$("td.why:has-text('Already talking to them')")).length >= 1, "each removal shows the reason");
+  ok((await pg.$$(".hist-table td:has-text('Jack')")).length >= 1, "each removal shows who did it");
   ok(await pg.isVisible(".hist-table >> text=Beta Test"), "removed people are listed by name");
   await pg.fill("#hist-q", "beta");
   await pg.waitForTimeout(400);
@@ -108,8 +125,6 @@ const mock = () => {
   await pg.reload(); await pg.waitForSelector(".nav-item"); await nav("History");
   await pg.waitForSelector("text=Removed and other changes");
   ok((await pg.$$("td.why:has-text('Already talking to them')")).length >= 1, "history survives a reload");
-  await pg.click(".owner-switch button:has-text('Carly')");
-  ok(!(await pg.isVisible(".hist-table >> text=Beta Test")), "Carly's view hides Jack's removals");
   ok(errors.length === 0, "no page errors " + errors.join(" | "));
   await b.close(); server.close();
 })();

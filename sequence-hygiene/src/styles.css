@@ -395,3 +395,20 @@ table { border-collapse: collapse; width: 100%; }
 .hist-table .why { max-width: 360px; }
 .why-line { color: var(--ink-2, #3a5559); }
 .small { font-size: 12px; }
+
+/* Who is using it */
+.actor-pick { max-width: 460px; }
+.actor-btns { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0; }
+.actor-btns .btn { flex: 1 1 140px; justify-content: center; }
+.side-actor { display: flex; align-items: center; gap: 10px; margin: 10px 14px 14px; padding-top: 10px; border-top: 1px solid var(--side-line, #1b3532); }
+.side-actor .actor-name { color: var(--side-ink, #dcecea); font-weight: 600; font-size: 13px; }
+.side-actor .link { margin-left: auto; color: var(--side-accent, #5ad1c4); }
+/* Collapsible sources */
+.src-toggle { display: flex; width: 100%; justify-content: space-between; align-items: center; background: none; border: 0; padding: 0; cursor: pointer; color: inherit; font: inherit; text-align: left; }
+.src-sum { text-transform: none; letter-spacing: 0; }
+/* Whose sequences, next to the pickers */
+.owner-pick { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+.owner-pick .input.sm { padding: 4px 8px; min-height: 0; width: auto; }
+.seq-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.seq-head .lbl { margin: 0; }
+.seq-tools { display: flex; align-items: center; gap: 8px; white-space: nowrap; }

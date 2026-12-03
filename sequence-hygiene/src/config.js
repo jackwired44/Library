@@ -95,6 +95,8 @@
     // Older duplicate contact records are looked up (one Apollo contacts search per person) only when
     // the sequence has at most this many live people. Apollo allows 400 contacts searches an hour.
     dupLookupMax: 150,
+    // The people who use this tool. Picked when it opens; their name is saved on every History entry.
+    team: ["Jack Snellgrove", "Carly Parks"],
     // Wrong Number: "review" (default) or "remove".
     wrongNumber: "review",
   };

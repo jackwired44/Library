@@ -41,7 +41,8 @@
     filters: { bucket: "REMOVE", keep: "", q: "", status: "", rule: "", source: "", step: "", other: "", from: "", to: "", minDays: "", maxDays: "", sort: "lastTouch", dir: "desc" },
     showFilters: false, selected: new Set(), detail: null, progress: null, collector: null, toast: "", confirm: null, limit: 300,
     owners: {}, ownerView: (() => { try { return localStorage.getItem("ownerView") || "all"; } catch { return "all"; } })(), seqLoadedAt: 0,
-    history: null, historyQ: "", historySeq: "", applyReason: "",
+    history: null, historyQ: "", historySeq: "", applyReason: "", actor: null, actorAsk: false, actorOther: "",
+    sourcesOpen: (() => { try { return localStorage.getItem("sourcesOpen") !== "0"; } catch { return true; } })(),
     newRun: { seqId: "", product: "" }, queue: [], applying: false, saved: "", pendingDelete: null, ruleOpen: new Set(), readd: new Set(),
     bulk: { action: "remove", moveTo: "", note: "", finishElsewhere: false },
     // Skip steps screen: open tasks of one sequence, grouped by step.
@@ -90,6 +91,9 @@
     } else S.store = memoryStore();
     if (!mcp) { loadDemo(); return; }
     try { const saved = await S.store.get("settings"); if (saved) S.cfg = mergeCfg(saved); } catch { /* first visit */ }
+    try { const a = await S.store.get("actor"); if (a && a.name) S.actor = { id: a.id || null, name: a.name }; } catch { /* first visit */ }
+    if (!S.actor) S.actorAsk = true;
+    else if (S.actor.id && !(() => { try { return localStorage.getItem("ownerView"); } catch { return null; } })()) S.ownerView = S.actor.id;
     await refreshConnectors();
     await refreshRuns();
     render();
@@ -182,25 +186,59 @@
   // ----- whose sequences are shown -----
   const ownerName = (id) => (S.owners[id] || "").trim() || "Unknown owner";
   const firstName = (id) => ownerName(id).split(" ")[0];
+  // The people who use this tool (Settings → team). Matched to Apollo users by name for their ids.
+  function team() {
+    return (S.cfg.team || []).map((name) => {
+      const n = name.trim().toLowerCase();
+      const hit = Object.entries(S.owners).find(([, v]) => (v || "").trim().toLowerCase() === n) || Object.entries(S.owners).find(([, v]) => (v || "").toLowerCase().split(" ")[0] === n.split(" ")[0]);
+      return { id: hit ? hit[0] : `name:${name}`, name: hit ? hit[1] : name };
+    });
+  }
   function ownerChoices() {
     const n = {};
     for (const s of Object.values(S.sequences || {})) if (!s.archived && s.owner) n[s.owner] = (n[s.owner] || 0) + 1;
-    return Object.entries(n).sort((a, b) => b[1] - a[1]).map(([id, c]) => ({ id, count: c }));
+    return team().map((t) => ({ id: t.id, count: n[t.id] || 0 }));
+  }
+  // Whose sequences show: one person, or "team" (both). An id that owns nothing here falls back to the team.
+  function seqInView(sid) {
+    const s = S.sequences && S.sequences[sid];
+    if (!s) return true;
+    const ids = team().map((t) => t.id);
+    const owns = (id) => Object.values(S.sequences).some((x) => x.owner === id && !x.archived);
+    if (S.ownerView !== "team" && S.ownerView !== "all" && owns(S.ownerView)) return s.owner === S.ownerView;
+    return !ids.some(owns) || ids.includes(s.owner);
   }
   function viewSeqs() {
-    const all = S.sequences ? Object.values(S.sequences).filter((s) => !s.archived) : [];
-    const mine = S.ownerView === "all" ? all : all.filter((s) => s.owner === S.ownerView);
-    return mine.sort((a, b) => a.name.localeCompare(b.name));
+    const all = S.sequences ? Object.values(S.sequences).filter((s) => !s.archived && seqInView(s.id)) : [];
+    return all.sort((a, b) => a.name.localeCompare(b.name));
   }
   function ownerSwitch() {
-    const ch = ownerChoices();
-    if (ch.length < 2) return "";
-    const btn = (v, label, title) => `<button class="seg-btn ${S.ownerView === v ? "on" : ""}" data-act="owner-view" data-v="${esc(v)}" title="${esc(title)}">${esc(label)}</button>`;
-    return `<div class="owner-switch"><span class="lbl">View</span><div class="seg wrap">${ch.map((o) => btn(o.id, firstName(o.id), `${ownerName(o.id)} · ${plural(o.count, "sequence")}`)).join("")}${btn("all", "Everyone", "Every sequence in the account")}</div></div>`;
+    const ch = ownerChoices().filter((o) => o.count);
+    if (!ch.length) return "";
+    const mine = S.actor && S.actor.id;
+    const tn = Object.fromEntries(team().map((t) => [t.id, t.name.split(" ")[0]]));
+    const label = (id) => (id === mine ? `Mine (${tn[id]})` : `${tn[id]}'s`);
+    const sel = ch.some((o) => o.id === S.ownerView) ? S.ownerView : "team";
+    return `<label class="owner-pick"><span>Show</span><select class="input sm" data-act="owner-view" aria-label="Whose sequences to show">${ch.map((o) => `<option value="${esc(o.id)}" ${sel === o.id ? "selected" : ""}>${esc(label(o.id))} · ${o.count}</option>`).join("")}${ch.length > 1 ? `<option value="team" ${sel === "team" ? "selected" : ""}>Both</option>` : ""}</select></label>`;
+  }
+  function actorPicker() {
+    const people = team();
+    return `<div class="scrim"></div><div class="confirm actor-pick" role="dialog" aria-modal="true" aria-label="Who is using Sequence Hygiene"><h2>Who's using Sequence Hygiene?</h2>
+      <p class="muted">Every check and every change to Apollo is saved to History under this name. You can switch at the bottom left.</p>
+      <div class="actor-btns">${people.map((p) => `<button class="btn lg" data-act="set-actor" data-id="${esc(p.id)}" data-name="${esc(p.name)}">${esc(p.name)}</button>`).join("")}</div>
+      ${S.actor ? `<div class="card-foot"><button class="btn ghost" data-act="actor-cancel">Cancel</button></div>` : ""}</div>`;
+  }
+  async function setActor(id, name) {
+    S.actor = { id: id || null, name };
+    S.actorAsk = false;
+    if (id) { S.ownerView = id; try { localStorage.setItem("ownerView", id); } catch { /* preference only */ } }
+    try { await S.store.set("actor", { kind: "actor", id: id || null, name, at: Date.now() }); } catch { /* still used for this visit */ }
+    render();
   }
   function seqRefresh() {
     const ago = S.seqLoadedAt ? Math.round((Date.now() - S.seqLoadedAt) / 60000) : null;
-    return `<button class="btn sm ghost" data-act="load-seqs" ${S.seqLoading ? "disabled" : ""} title="Pick up sequences created in Apollo since this list was read">${S.seqLoading ? "Refreshing…" : "↻ Refresh from Apollo"}</button>${ago != null && !S.seqLoading ? `<span class="muted small">${ago < 1 ? "just now" : `${ago} min ago`}</span>` : ""}`;
+    const when = ago == null ? "" : ago < 1 ? " Last read just now." : ` Last read ${ago} min ago.`;
+    return `<button class="btn sm ghost seq-refresh" data-act="load-seqs" ${S.seqLoading ? "disabled" : ""} title="Pick up sequences created in Apollo since this list was read.${when}">${S.seqLoading ? "Refreshing…" : "↻ Refresh"}</button>`;
   }
 
   // ----- history: every write this tool makes, kept across checks -----
@@ -225,6 +263,8 @@
   }
   async function recordHistory(entries) {
     if (!entries.length || S.demo || !S.store) return;
+    const by = S.actor ? S.actor.name : "";
+    entries = entries.map((e) => ({ ...e, by: e.by || by, viewer: S.uid || null }));
     await loadHistory();
     S.history = entries.concat(S.history).slice(0, HIST_MAX);
     try { const n = await saveList("hist", S.history, HIST_PER); await S.store.set("histmeta", { kind: "histmeta", n, at: Date.now() }); }
@@ -354,7 +394,7 @@
       kind: "run", id, createdAt: new Date().toISOString(), targetId: seq.id, targetName: seq.name,
       product, targetEmailOnly: isEmailOnly(seq), targetEverSent: (seq.delivered || 0) > 0,
       phase: "sequences", cursor: 0, status: "running", notChecked: [], counts: {}, chunks: {},
-      callSequences: callSequencesFor(product, seq.id).ids,
+      callSequences: callSequencesFor(product, seq.id).ids, by: S.actor ? S.actor.name : "",
     };
     await S.store.set(`run__${id}`, meta);
     S.data = { meta, sequences: S.sequences, people: [], colleagues: [], companyFound: {} };
@@ -1013,7 +1053,7 @@
     const tw = el.querySelector(".table-wrap"), scroll = tw ? tw.scrollTop : 0;
     const db = el.querySelector(".drawer-body"), dscroll = db ? db.scrollTop : 0;
     el.innerHTML = `<div class="shell">${sidebar()}<div class="main">${pagebar()}<div class="content">${S.demo ? demoBanner() : ""}${S.toast ? `<div class="toast" role="status">${icon("check")}<span>${esc(S.toast)}</span><button class="icon-btn" data-act="toast-x" aria-label="Dismiss">${icon("x")}</button></div>` : ""}${
-      S.view === "check" ? viewCheck() : S.view === "review" ? viewReview() : S.view === "apply" ? viewApply() : S.view === "skip" ? viewSkip() : S.view === "rules" ? viewRules() : S.view === "history" ? viewHistory() : viewSettings()}</div></div></div>${S.detail ? drawer() : ""}${S.confirm ? confirmBox() : ""}`;
+      S.view === "check" ? viewCheck() : S.view === "review" ? viewReview() : S.view === "apply" ? viewApply() : S.view === "skip" ? viewSkip() : S.view === "rules" ? viewRules() : S.view === "history" ? viewHistory() : viewSettings()}</div></div></div>${S.detail ? drawer() : ""}${S.confirm ? confirmBox() : ""}${S.actorAsk && !S.demo ? actorPicker() : ""}`;
     const tw2 = el.querySelector(".table-wrap"); if (tw2) tw2.scrollTop = scroll;
     const db2 = el.querySelector(".drawer-body"); if (db2) db2.scrollTop = dscroll;
   }
@@ -1037,10 +1077,11 @@
     const conns = C.MANIFEST.map((m) => { const st = connState(m.server); return `<li><span class="dot d-${st.key}"></span>${esc(CONNECTOR_INFO[m.server].short)}<span class="conn-st">${esc(st.label)}</span></li>`; }).join("")
       + (() => { const st = trellusState(); return `<li title="${esc(st.title)}"><span class="dot d-${st.key}"></span>Trellus<span class="conn-st">${esc(st.label)}</span></li>`; })();
     const needAllow = !S.demo && C.MANIFEST.some((m) => connState(m.server).key === "ask");
-    return `<aside class="side"><div class="brand"><span class="mark" aria-hidden="true">${icon("check")}</span><div><div class="title">Sequence Hygiene</div><div class="by">Wired CIO</div></div></div>${ownerSwitch()}
+    return `<aside class="side"><div class="brand"><span class="mark" aria-hidden="true">${icon("check")}</span><div><div class="title">Sequence Hygiene</div><div class="by">Wired CIO</div></div></div>
       <nav class="nav" aria-label="Main">${items.map(([v, ic, label, badge, off]) => `<button class="nav-item ${S.view === v ? "on" : ""}" data-act="view" data-v="${v}" ${off ? "disabled" : ""}>${icon(ic)}<span>${label}</span>${badge}</button>`).join("")}</nav>
       ${meta ? `<div class="side-run"><div class="eyebrow">Open check</div><div class="run-name">${esc(meta.targetName)}</div><div class="run-meta">${esc(runStatusText(meta))}</div></div>` : ""}
-      <div class="side-conn"><div class="eyebrow">Sources</div><ul>${conns}</ul>${needAllow ? `<button class="btn sm block" data-act="allow-all">${icon("plug")}Allow all sources</button>` : ""}</div></aside>`;
+      <div class="side-conn"><button class="eyebrow src-toggle" data-act="toggle-sources" aria-expanded="${S.sourcesOpen}">Sources <span class="src-sum">${S.sourcesOpen ? "▾" : `▸ ${C.MANIFEST.filter((m) => connState(m.server).key === "ok").length}/${C.MANIFEST.length} on`}</span></button>${S.sourcesOpen ? `<ul>${conns}</ul>` : ""}${needAllow ? `<button class="btn sm block" data-act="allow-all">${icon("plug")}Allow all sources</button>` : ""}</div>
+      ${S.demo ? "" : `<div class="side-actor"><span class="avatar sm">${esc(initials(S.actor ? S.actor.name : "?"))}</span><div><div class="eyebrow">Using as</div><div class="actor-name">${esc(S.actor ? S.actor.name : "Not chosen")}</div></div><button class="link" data-act="actor-change">Change</button></div>`}</aside>`;
   }
   const isLive = (r) => S.collector && S.data && S.data.meta.id === r.id;
   const liveElsewhere = (r) => r.status === "running" && !isLive(r) && r.heartbeat && Date.now() - r.heartbeat < 120000;
@@ -1094,7 +1135,7 @@
     return `<div class="grid-2">
       <section class="card hero-card">
         ${S.demo ? `<p class="muted">Not available with example data.</p>` : `
-        <div class="row-gap"><label class="lbl" for="seq-pick">Which sequence?</label>${S.sequences ? seqRefresh() : ""}</div>
+        <div class="seq-head"><label class="lbl" for="seq-pick">Which sequence?</label>${S.sequences ? `<div class="seq-tools">${ownerSwitch()}${seqRefresh()}</div>` : ""}</div>
         ${S.sequences ? `<select id="seq-pick" class="input xl" data-act="pick-seq"><option value="">Choose an Apollo sequence…</option>${seqs.map((s) => `<option value="${esc(s.id)}" ${s.id === S.newRun.seqId ? "selected" : ""}>${esc(s.name)}${s.active ? "" : " (inactive)"}</option>`).join("")}</select>`
           : `<div class="input xl ghosted">${S.seqLoading ? "Loading your sequences…" : `<button class="link" data-act="load-seqs">Load my sequences</button>`}</div>`}
         ${pick ? `<div class="row-gap mt"><span class="lbl inline-lbl">Product</span><div class="seg" role="radiogroup" aria-label="Product">${[["dynamics", "Dynamics 365"], ["m365", "M365 / Azure"]].map(([v, l]) => `<button class="seg-btn ${product === v ? "on" : ""}" data-act="pick-product" data-v="${v}" role="radio" aria-checked="${product === v}">${l}</button>`).join("")}</div></div>
@@ -1303,7 +1344,7 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
     const seq = S.sequences && S.sequences[sk.seqId];
     const picker = `<section class="card"><div class="card-head"><div><h2>Sequence</h2><p class="muted">Reads every open task in the sequence. Nothing changes until you confirm.</p></div></div>
       <div class="skip-pick"><select class="input" data-act="skip-seq" aria-label="Sequence" ${sk.running ? "disabled" : ""}><option value="">${S.seqLoading ? "Loading your sequences…" : "Pick a sequence"}</option>${seqs.map((s) => `<option value="${esc(s.id)}" ${s.id === sk.seqId ? "selected" : ""}>${esc(s.name)}${s.active ? "" : " (paused)"}</option>`).join("")}</select>
-      ${sk.seqId ? `<button class="btn" data-act="skip-load" ${sk.loading || sk.running ? "disabled" : ""}>Reload tasks</button>` : ""}${S.sequences ? seqRefresh() : ""}</div>
+      ${sk.seqId ? `<button class="btn" data-act="skip-load" ${sk.loading || sk.running ? "disabled" : ""}>Reload tasks</button>` : ""}${S.sequences ? ownerSwitch() + seqRefresh() : ""}</div>
       ${sk.loading ? `<p class="muted" id="skip-prog" role="status">${esc(sk.progress)}</p>` : ""}${sk.err ? `<div class="banner warn" role="alert">${icon("alert")}<div>${esc(sk.err)}</div></div>` : ""}</section>`;
     if (!sk.loaded) return picker + skipLog();
     const all = sk.loaded.tasks;
@@ -1373,23 +1414,23 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
   // ----- History -----
   function viewHistory() {
     if (!S.history) return `<section class="card"><p class="muted">Loading history…</p></section>`;
-    const inView = (sid) => S.ownerView === "all" || !S.sequences || !S.sequences[sid] || S.sequences[sid].owner === S.ownerView;
+    const inView = (sid) => seqInView(sid);
     const runs = (S.runs || []).filter((r) => inView(r.targetId));
     const writesByRun = {};
     for (const h of S.history) if (h.runId && h.ok && /^(removed|finished)/.test(h.action)) writesByRun[h.runId] = (writesByRun[h.runId] || 0) + 1;
     const q = S.historyQ.trim().toLowerCase();
     const rows = S.history.filter((h) => inView(h.sequenceId) && (!S.historySeq || h.sequenceId === S.historySeq)
-      && (!q || [h.name, h.company, h.email, h.reason, h.sequenceName, h.action].some((v) => (v || "").toLowerCase().includes(q))));
+      && (!q || [h.name, h.company, h.email, h.reason, h.sequenceName, h.action, h.by].some((v) => (v || "").toLowerCase().includes(q))));
     const seqOpts = [...new Map(S.history.filter((h) => inView(h.sequenceId)).map((h) => [h.sequenceId, h.sequenceName])).entries()].filter(([id]) => id);
     const removedN = S.history.filter((h) => inView(h.sequenceId) && h.ok && /^(removed|taken out|Stopped|Removed)/i.test(h.action)).length;
     const owner = (sid) => (S.sequences && S.sequences[sid] && S.sequences[sid].owner ? firstName(S.sequences[sid].owner) : "");
     return `<div class="metrics">${metric("Checks run", runs.length)}${metric("People removed", removedN)}${metric("All writes", rows.length)}</div>
       <section class="card"><div class="card-head"><div><h2>Checks</h2><p class="muted">Every sequence check, newest first.</p></div></div>
-        ${runs.length ? `<div class="table-wrap short"><table class="mini"><thead><tr><th>When</th><th>Sequence</th><th>Owner</th><th class="num">People</th><th class="num">Removed / finished</th><th>Status</th><th></th></tr></thead><tbody>${runs.map((r) => `<tr><td class="nowrap">${esc(new Date(r.createdAt).toLocaleString([], { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" }))}</td><td>${esc(r.targetName)}</td><td>${esc(owner(r.targetId))}</td><td class="num">${(r.counts && r.counts.people) || "—"}</td><td class="num">${writesByRun[r.id] || 0}</td><td>${esc(runStatusText(r))}</td><td>${r.status === "done" ? `<button class="btn sm" data-act="hist-open" data-id="${esc(r.id)}">Open</button>` : ""}</td></tr>`).join("")}</tbody></table></div>` : `<p class="muted">No checks yet${S.ownerView !== "all" ? " for this view" : ""}.</p>`}</section>
+        ${runs.length ? `<div class="table-wrap short"><table class="mini"><thead><tr><th>When</th><th>Sequence</th><th>Owner</th><th>Run by</th><th class="num">People</th><th class="num">Removed / finished</th><th>Status</th><th></th></tr></thead><tbody>${runs.map((r) => `<tr><td class="nowrap">${esc(new Date(r.createdAt).toLocaleString([], { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" }))}</td><td>${esc(r.targetName)}</td><td>${esc(owner(r.targetId))}</td><td>${esc(r.by || "—")}</td><td class="num">${(r.counts && r.counts.people) || "—"}</td><td class="num">${writesByRun[r.id] || 0}</td><td>${esc(runStatusText(r))}</td><td>${r.status === "done" ? `<button class="btn sm" data-act="hist-open" data-id="${esc(r.id)}">Open</button>` : ""}</td></tr>`).join("")}</tbody></table></div>` : `<p class="muted">No checks yet for this view.</p>`}</section>
       <section class="card"><div class="card-head"><div><h2>Removed and other changes</h2><p class="muted">Everything this tool wrote to Apollo, with the reason recorded at the time.</p></div></div>
         <div class="row-gap hist-filters"><input id="hist-q" class="input" type="search" data-act="hist-q" value="${esc(S.historyQ)}" placeholder="Search name, company, email or reason" aria-label="Search history">
           <select class="input" data-act="hist-seq" aria-label="Sequence"><option value="">All sequences</option>${seqOpts.map(([id, n]) => `<option value="${esc(id)}" ${S.historySeq === id ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></div>
-        ${rows.length ? `<div class="table-wrap"><table class="mini hist-table"><thead><tr><th>When</th><th>Person</th><th>Sequence</th><th>What happened</th><th>Why</th><th>Result</th></tr></thead><tbody>${rows.slice(0, 1000).map((h) => `<tr><td class="nowrap">${esc(new Date(h.at).toLocaleString([], { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" }))}</td><td><strong>${esc(h.name || "")}</strong>${h.company ? `<div class="sub">${esc(h.company)}</div>` : ""}</td><td>${esc(h.sequenceName || "")}${h.step != null ? `<div class="sub">Step ${esc(h.step)}</div>` : ""}</td><td>${esc(h.action)}<div class="sub">${esc(h.via || "")}</div></td><td class="why">${h.reason ? esc(h.reason) : `<span class="muted">No reason recorded</span>`}</td><td>${h.ok ? `<span class="tag ok">Done</span>` : `<span class="tag bad">Failed</span> ${esc(h.msg || "")}`}</td></tr>`).join("")}</tbody></table></div>${rows.length > 1000 ? `<p class="muted">Showing the newest 1,000. Search to narrow it.</p>` : ""}` : `<p class="muted">${S.history.length ? "Nothing matches." : "Nothing has been written to Apollo from this tool yet."}</p>`}</section>`;
+        ${rows.length ? `<div class="table-wrap"><table class="mini hist-table"><thead><tr><th>When</th><th>Person</th><th>Sequence</th><th>What happened</th><th>Why</th><th>By</th><th>Result</th></tr></thead><tbody>${rows.slice(0, 1000).map((h) => `<tr><td class="nowrap">${esc(new Date(h.at).toLocaleString([], { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" }))}</td><td><strong>${esc(h.name || "")}</strong>${h.company ? `<div class="sub">${esc(h.company)}</div>` : ""}</td><td>${esc(h.sequenceName || "")}${h.step != null ? `<div class="sub">Step ${esc(h.step)}</div>` : ""}</td><td>${esc(h.action)}<div class="sub">${esc(h.via || "")}</div></td><td class="why">${h.reason ? esc(h.reason) : `<span class="muted">No reason recorded</span>`}</td><td>${esc(h.by || "—")}</td><td>${h.ok ? `<span class="tag ok">Done</span>` : `<span class="tag bad">Failed</span> ${esc(h.msg || "")}`}</td></tr>`).join("")}</tbody></table></div>${rows.length > 1000 ? `<p class="muted">Showing the newest 1,000. Search to narrow it.</p>` : ""}` : `<p class="muted">${S.history.length ? "Nothing matches." : "Nothing has been written to Apollo from this tool yet."}</p>`}</section>`;
   }
 
   // ----- Rules -----
@@ -1468,7 +1509,11 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
       case "view": S.view = t.dataset.v; S.detail = null;
         if (S.view === "history" && !S.history) { render(); await loadHistory(); render(); return; }
         if ((S.view === "settings" || S.view === "check" || S.view === "skip") && S.mcp && !S.demo && (!S.sequences || Date.now() - S.seqLoadedAt > 600000)) { render(); await loadSequences(); return; } break;
-      case "owner-view": S.ownerView = t.dataset.v; try { localStorage.setItem("ownerView", S.ownerView); } catch { /* preference only */ } break;
+      case "set-actor": await setActor(t.dataset.id, t.dataset.name); return;
+      case "set-actor-typed": if (S.actorOther.trim()) await setActor(null, S.actorOther.trim()); return;
+      case "actor-change": S.actorAsk = true; break;
+      case "actor-cancel": S.actorAsk = false; break;
+      case "toggle-sources": S.sourcesOpen = !S.sourcesOpen; try { localStorage.setItem("sourcesOpen", S.sourcesOpen ? "1" : "0"); } catch { /* preference only */ } break;
       case "hist-open": { const id = t.dataset.id; S.view = "review"; render(); await openRun(id); return; }
       case "toast-x": S.toast = ""; break;
       case "allow-all": await allowAll(); return;
@@ -1564,6 +1609,9 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
     if (!t) return;
     const act = t.dataset.act;
     if (act === "apply-reason") { S.applyReason = t.value; return; }
+    if (act === "owner-view") { S.ownerView = t.value; try { localStorage.setItem("ownerView", S.ownerView); } catch { /* preference only */ } render(); return; }
+    if (act === "set-actor-select" && t.value) { await setActor(t.value, ownerName(t.value)); return; }
+    if (act === "actor-other") { S.actorOther = t.value; return; }
     if (act === "hist-seq") { S.historySeq = t.value; render(); return; }
     if (act === "skip-seq") { Object.assign(S.skip, { seqId: t.value, loaded: null, err: "", sel: new Set(), open: new Set(), takenOut: new Set() }); render(); if (t.value) await loadSkipTasks(); return; }
     if (act === "skip-overdue") { S.skip.overdueOnly = t.checked; S.skip.sel = new Set(); render(); return; }

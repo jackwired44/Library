@@ -22,6 +22,7 @@ const mock = () => {
   const deepFreeze = (o) => { if (o && typeof o === "object") { Object.values(o).forEach(deepFreeze); Object.freeze(o); } return o; };
   const load = () => JSON.parse(sessionStorage.getItem("mockdb") || "{}");
   const save = (m) => sessionStorage.setItem("mockdb", JSON.stringify(m));
+  { const m = load(); if (!m["data/users/u1/actor"]) { m["data/users/u1/actor"] = { kind: "actor", id: "uJack", name: "Test Person" }; save(m); } }
   const db = { collection: (p) => ({
     doc: (id) => ({ get: async () => { const m = load(); const k = `${p}/${id}`; return { exists: k in m, data: () => deepFreeze(JSON.parse(JSON.stringify(m[k]))) }; }, set: async (v) => { const m = load(); m[`${p}/${id}`] = JSON.parse(JSON.stringify(v)); save(m); }, delete: async () => { const m = load(); delete m[`${p}/${id}`]; save(m); } }),
     where: (k, op, v) => ({ get: async () => ({ docs: Object.entries(load()).filter(([key, d]) => key.startsWith(p + "/") && d[k] === v).map(([, d]) => ({ data: () => deepFreeze(JSON.parse(JSON.stringify(d))) })) }) }),

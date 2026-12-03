@@ -27,8 +27,12 @@ Artifact's database under the viewer's private path.
   removes are tagged and can be picked in one click.
 - **History**: every check run, and everyone removed, finished, skipped, completed or re-added, with the
   reason recorded at the time (a typed reason, or the person's own note or rule reason). Searchable.
-- **View switch** (sidebar): show one owner's sequences (Jack, Carly, ...) or everyone's. Remembered.
-  "Refresh from Apollo" picks up sequences created since the page loaded (also automatic after 10 minutes).
+- **Who's using it**: asked when the tool opens (Jack or Carly, set in `team` in config), shown bottom
+  left with Change. Every History entry and every check records that name. A label for the audit trail,
+  not a login: anyone who can open the page can pick either name.
+- **Show** (next to each sequence picker): Mine / the other person's / Both, by the sequence's Apollo owner.
+  "↻ Refresh" picks up sequences created since the page loaded (also automatic after 10 minutes).
+- **Sources** (bottom left) collapses; the choice is remembered.
 - **Rules** and **Settings**: every rule with an on/off switch and its settings; sources; call sequences.
 
 ## How a check runs (and why it is built this way)
