@@ -9296,3 +9296,82 @@ the flat table it replaces — every earlier intent re-pointed, plus the dates
 and the never-write rule). `apollo-read-only` 37 -> 48: the Prompts reader
 must name only read tools, never take the Sequence Scanner's write handle,
 and the tab itself must call no Apollo tool directly.
+
+### 2026-12-03: Prompts tab — folders, steps with A/B, a Drafts tab, tags
+
+Per Jack, across one thread: "re format the prompts tab i want it to be
+clearer and tied to each sequence i can save drafts for that sequence and
+tag its product lines and areas", then "each sequence should have its saved
+and drafts for different prompts to use both for user and system for
+different steps in the touchpoint process", "a/b also for steps", "can
+archvie them or leave them present make folders in the prompts tab even for
+different types of product out reach or practice areas like dynamics or m365
+or azure or mirgations", **"right now it is too clumped together and messy
+to sort through and look at"**, and finally the clearest statement of it:
+"click on sequence to see its current and past email prompts per steps but
+also have a tab view in that look for drafts we save as potenial new prompts
+or just ideas and tag them by dynamics azure ongoing support or whatever i
+name the tag".
+
+**Four levels, each collapsed until opened** — that is the answer to "too
+clumped together":
+
+```
+📁 Folder (Dynamics 365 / M365 Azure / "Migrations" / anything you name)
+   └ Sequence            [Steps (5)] [Drafts (3)]   Folder: ___  Archive
+      └ Step 2 auto email           A/B · 2 variants
+         ├ Variant A — live in Apollo, since Nov 20 · 13 days
+         │    Used before (1)
+         └ Variant B — live in Apollo
+```
+
+- **Folders** (`promptFolders`, `lib/promptHistory.ts`). Free text on the
+  prompt (`EmailPrompt.folder`), defaulting to the product line's own
+  label, so a practice area that is NOT a product line ("Migrations",
+  "Ongoing support") is a folder just the same — which is what Jack's own
+  list of "dynamics or m365 or azure or mirgations" mixes. Moved per
+  sequence from a datalist of folders already in use. A folder holding only
+  archived sequences sorts last and is marked, never hidden.
+- **Steps carry their A/B variants together** (`stepGroups` /
+  `splitStepLabel` / `stepLabelFor`). Apollo models an A/B test as two
+  touches on ONE step and the slot label already carried ", variant A", but
+  they rendered as two unrelated rows. A step with no A/B has a single
+  unlabelled entry. "+ Draft as variant C" picks the next free letter.
+- **Drafts are a TAB inside the sequence, not rows among the steps.** Jack
+  asked for this explicitly after seeing them interleaved. `PromptSlot`
+  gained `drafts`, so a draft naming a step belongs to that step and the
+  Steps tab just says "2 drafts for this one — see the Drafts tab"; a draft
+  naming none is an idea and sits at the foot. The Drafts tab lists them
+  all newest first, each labelled "For Step 2 auto email, variant A" or
+  "Idea — not tied to a step", with a chip row filtering by tag.
+- **Tags are two things, deliberately.** `areas` are the SCANNER'S own area
+  keys, imported from `DYNAMICS_TAB_META` / `M365_TOPIC_META` and never
+  retyped (`lib/promptTags.ts`) — so a prompt is filterable with the same
+  words a lead is graded with and "Copilot prompts" line up against
+  "Copilot leads". `tags` are free text, "or whatever i name the tag".
+  Power Platform has no scanner sub-areas, so it offers none rather than
+  borrowing another line's list, and says so.
+- **Archive keeps everything** — `archivedAt` on the prompt, per prompt or
+  a whole sequence at once. Hidden behind a "Show archived (N)" tick,
+  never deleted. "can archvie them or leave them present."
+- **Nothing migrates.** `withPromptTags` reads the old free-text
+  `productArea` into a line, and the values that were really an AREA
+  ("Licensing / CSP", "Security / MSP", "Azure build / app") carry that
+  area across rather than being dropped — that muddle is what Jack asked
+  to clean up.
+
+**A real UI ambiguity the live suite caught, not a test problem:** the row's
+"Archive" and the file's "Archive sequence" both matched a text locator, so
+the test archived the whole sequence. The row button now carries its own
+`aria-label` (`Archive <title>`), the same pattern Delete already used.
+
+Still read-only toward Apollo, enforced as before: `apollo-read-only` 48/48
+and the suite asserts the tab calls no Apollo tool directly.
+
+Suites: `prompt-history` 59 → **76** (A/B grouping, folders, a named
+practice-area folder, archived-still-present, and the draft-belongs-to-its-
+step rule) and `prompts-live` 24 → **29**, rewritten for the folder → tab
+shape. One `prompt-history` assertion was re-pointed, not loosened: it
+expected a step-named draft in the file's loose pile, which is exactly the
+behaviour Jack replaced; it now asserts the draft sits with its step AND
+that a draft with no step still stays loose.

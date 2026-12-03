@@ -7,8 +7,8 @@
 // it replaced. The old wording is kept, dated at both ends.
 import type { EmailPrompt } from "../../src/lib/emailPrompts";
 import {
-  promptTextOf, runDays, runLabel, sequenceFiles, slotKeyOf,
-  syncPromptsFromApollo, withHistoryFields, type ApolloPrompt,
+  promptFolders, promptTextOf, runDays, runLabel, sequenceFiles, slotKeyOf, splitStepLabel,
+  stepGroups, stepLabelFor, syncPromptsFromApollo, withHistoryFields, type ApolloPrompt,
 } from "../../src/lib/promptHistory";
 import { productAreaOf, promptsFromCampaign } from "../../src/lib/apolloPrompts";
 
@@ -112,7 +112,24 @@ const READ = ["Jacks Dynamics Sequence"];
   ok("a draft in the same slot is left alone", back.userPrompt === "draft user" && !back.retiredAt);
   ok("  ...and does not block the live version being recorded", r.added.length === 1);
   ok("  ...it is never counted as active in Apollo", sequenceFiles(r.prompts)[0].activeCount === 1);
-  ok("  ...it shows in the file's drafts", sequenceFiles(r.prompts)[0].drafts.length === 1);
+  // 2026-12-03, re-pointed: per Jack, "saved and drafts ... for different
+  // steps in the touchpoint process", so a draft NAMING a step now sits
+  // with that step rather than in a loose pile at the foot of the file.
+  {
+    const f = sequenceFiles(r.prompts)[0];
+    const slot = f.slots.find((s) => s.step === "Step 2 auto email, variant A")!;
+    ok("  ...a draft for a step sits with that step", slot.drafts.length === 1 && slot.drafts[0].id === "d1");
+    ok("  ...not in the file's loose drafts", f.drafts.length === 0);
+    ok("  ...and it is still counted", f.draftCount === 1);
+  }
+  {
+    // A draft naming no step has nowhere to sit, so it stays at the foot of
+    // the file rather than inventing a step the sequence does not have.
+    const loose = { ...draft, id: "d2", step: "" };
+    const f = sequenceFiles([...r.prompts, loose])[0];
+    ok("  ...a draft with no step stays at the foot of the file", f.drafts.length === 1 && f.drafts[0].id === "d2");
+    ok("  ...and does not create a step", f.slots.every((s) => s.step !== ""));
+  }
 }
 
 // -------------------------------------------------- stats ride along, honest
@@ -244,6 +261,50 @@ const READ = ["Jacks Dynamics Sequence"];
 }
 ok("the product line comes off the sequence name",
   productAreaOf("Jacks Dynamics Sequence") === "Dynamics 365" && productAreaOf("Carly M365 Sequence") === "M365 / Azure");
+
+
+// --- A/B steps group together (Jack: "a/b also for steps") -----------------
+{
+  const r = syncPromptsFromApollo([], [
+    apollo({ step: "Step 2 auto email, variant A", touchId: "a" }),
+    apollo({ step: "Step 2 auto email, variant B", touchId: "b", userPrompt: "B" }),
+    apollo({ step: "Step 5 auto email", touchId: "c", userPrompt: "C" }),
+  ], READ, T0);
+  const groups = stepGroups(sequenceFiles(r.prompts)[0]);
+  ok("A/B variants group under one step", groups.length === 2, groups.map((g) => g.base).join("|"));
+  const s2 = groups.find((g) => g.base === "Step 2 auto email")!;
+  ok("  ...both variants are on it", s2.variants.length === 2 && s2.activeCount === 2);
+  ok("  ...A before B", s2.variants.map((v) => v.variant).join("") === "AB");
+  const s5 = groups.find((g) => g.base === "Step 5 auto email")!;
+  ok("  ...a step with no A/B has one unlabelled entry", s5.variants.length === 1 && s5.variants[0].variant === "");
+  ok("the step label round-trips", stepLabelFor("Step 2 auto email", "b") === "Step 2 auto email, variant B");
+  ok("  ...and splits back", splitStepLabel("Step 2 auto email, variant A").base === "Step 2 auto email");
+  ok("  ...a plain step has no variant", splitStepLabel("Step 5 auto email").variant === "");
+}
+
+// --- folders (Jack: "too clumped together and messy to sort through") ------
+{
+  const r = syncPromptsFromApollo([], [
+    apollo({ sequence: "Jacks Dynamics Sequence", touchId: "a" }),
+    apollo({ sequence: "Carly M365 Sequence", touchId: "b", userPrompt: "B" }),
+  ], ["Jacks Dynamics Sequence", "Carly M365 Sequence"], T0);
+  const folders = promptFolders(sequenceFiles(r.prompts));
+  ok("a sequence files under its product line", folders.length === 2, folders.map((f) => f.name).join("|"));
+  ok("  ...Dynamics and M365 are separate folders",
+    folders.some((f) => /dynamics/i.test(f.name)) && folders.some((f) => /m365/i.test(f.name)));
+  ok("  ...each counts what is live in it", folders.every((f) => f.activeCount === 1));
+  // A folder is free text, so a practice area that is not a product line
+  // ("Migrations") is a folder just the same.
+  const moved = r.prompts.map((p) => (p.sequence === "Carly M365 Sequence" ? { ...p, folder: "Migrations" } : p));
+  const f2 = promptFolders(sequenceFiles(moved));
+  ok("a sequence can be moved to a named practice area", f2.some((f) => f.name === "Migrations"));
+  // Archived stays present, just marked.
+  const arch = r.prompts.map((p) => ({ ...p, archivedAt: p.sequence === "Carly M365 Sequence" ? T1 : null }));
+  const f3 = promptFolders(sequenceFiles(arch));
+  const archived = f3.find((f) => f.files[0].sequence === "Carly M365 Sequence")!;
+  ok("an archived sequence is still on file", !!archived && archived.files[0].archived);
+  ok("  ...and its folder sorts below the live one", f3[f3.length - 1].archived && !f3[0].archived);
+}
 
 console.log(`${pass} / ${pass + fail}`);
 if (fail) process.exit(1);

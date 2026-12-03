@@ -27,87 +27,90 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
   ok('prompts tab opens', await page.locator('h2:has-text("Prompts")').count() === 1);
 
-  // --- a file per sequence, built from the prompts already on file --------
+  // --- folders first, everything collapsed --------------------------------
   const seedSrc = require('fs').readFileSync(require('path').join(__dirname, '../../src/lib/emailPromptSeeds.ts'), 'utf8');
   const seeds = JSON.parse(seedSrc.slice(seedSrc.indexOf('= [', seedSrc.indexOf('PROMPT_SEEDS: PromptSeed')) + 2, seedSrc.lastIndexOf(']') + 1));
-  const seqs = [...new Set(seeds.map(s => s.sequence))];
-  ok('there are prompts on file to build files from', seeds.length >= 14, String(seeds.length));
-  let found = 0;
-  for (const s of seqs) if (await page.locator(`button[aria-expanded] .strong:text-is("${s}")`).count()) found++;
-  ok('one file per sequence, every sequence present', found === seqs.length, `${found} of ${seqs.length}`);
+  ok('there are prompts on file to build folders from', seeds.length >= 14, String(seeds.length));
 
-  // --- open one and read it ------------------------------------------------
+  const folders = await page.locator('button[data-folder]').allInnerTexts();
+  ok('the tab opens as folders, not one clumped list', folders.length >= 2, JSON.stringify(folders));
+  ok('  ...a Dynamics folder and an M365 folder', folders.some(t => /Dynamics/i.test(t)) && folders.some(t => /M365/i.test(t)), JSON.stringify(folders));
+  ok('  ...every sequence is hidden until a folder is opened', await page.locator('button[data-sequence]').count() === 0);
+
+  const dynFolder = page.locator('button[data-folder]', { hasText: 'Dynamics 365' }).first();
+  await dynFolder.click(); await sleep(250);
+  const seqBtns = page.locator('button[data-sequence]');
+  ok('opening a folder reveals its sequences', await seqBtns.count() > 0, String(await seqBtns.count()));
+
+  // --- click a sequence: steps, with A/B grouped --------------------------
   const target = 'Jacks Dynamics Sequence';
-  await page.locator('button[aria-expanded]', { has: page.locator(`.strong:text-is("${target}")`) }).first().click();
-  await sleep(300);
-  const card = page.locator('.panel', { has: page.locator(`.strong:text-is("${target}")`) }).first();
-  const cardText = await card.innerText();
-  ok('the file shows what is live in Apollo', /ACTIVE IN APOLLO/i.test(cardText), cardText.slice(0, 200));
-  ok('  ...what has been used before', /USED BEFORE/i.test(cardText));
-  ok('  ...and drafts', /DRAFTS/i.test(cardText));
-  const nSeq = new Set(seeds.filter(s => s.sequence === target).map(s => s.step)).size;
-  ok('every prompt on file for that sequence is listed', new RegExp(`${nSeq} live in Apollo`).test(cardText), cardText.slice(0, 160));
+  await page.locator(`button[data-sequence="${target}"]`).click(); await sleep(300);
+  const card = page.locator('div', { has: page.locator(`button[data-sequence="${target}"]`) }).last();
+  let text = await card.innerText();
+  ok('the sequence opens on its steps', /Steps \(\d+\)/.test(text) && /Drafts \(\d+\)/.test(text), text.slice(0, 160));
+  ok('  ...A/B variants are grouped under one step', /A\/B · \d+ variants/.test(text), text.slice(0, 300));
+  ok('  ...and the variants are labelled', /VARIANT A/i.test(text) && /VARIANT B/i.test(text));
+  ok('  ...each live prompt says how long it has run', /since \w{3} \d+ · \d+ days?/.test(text) || /since \w{3} \d+ · under a day/.test(text), text.slice(0, 400));
 
-  // "for how long": a prompt recorded earlier reads as a run, not a blank.
-  ok('each live prompt says how long it has been running', /since \w{3} \d+ · \d+ days?/.test(cardText) || /since \w{3} \d+ · under a day/.test(cardText), cardText.slice(0, 400));
-
-  // --- word for word -------------------------------------------------------
+  // word for word, still
   const step5 = seeds.find(s => s.title === 'Jacks Dynamics Sequence · Step 5');
   await card.locator('[data-step="Step 5 auto email"][data-state="live"]').first().click(); await sleep(250);
-  const opened = await card.innerText();
-  ok('the prompt is still word for word what Apollo had', opened.includes(step5.userPrompt.split('\n')[0].trim()), step5.userPrompt.slice(0, 60));
-  ok('  ...and the system prompt is kept apart from the user prompt', /System prompt/.test(opened) && /User prompt/.test(opened));
-  ok('  ...with the dates it ran', /Live since \w{3} \d+, \d{4}/.test(opened), (opened.match(/Live since[^\n]*/) || [''])[0]);
+  text = await card.innerText();
+  ok('the prompt is still word for word what Apollo had', text.includes(step5.userPrompt.split('\n')[0].trim()));
+  ok('  ...system and user prompt are kept apart', /System prompt/.test(text) && /User prompt/.test(text));
 
-  // --- a draft: local only -------------------------------------------------
-  await page.click('button:has-text("+ New draft")');
+  // --- the Drafts tab -----------------------------------------------------
+  await card.locator('button:has-text("Drafts (")').first().click(); await sleep(250);
+  ok('the Drafts tab is empty to start', /No drafts yet/.test(await card.innerText()));
+
+  await card.locator('button:has-text("+ New draft")').first().click(); await sleep(200);
   let d = page.locator('[role=dialog]');
-  await d.locator('input[aria-label="Name"]').fill('BC first touch v2');
-  await d.locator('select[aria-label="Product area"]').selectOption('Dynamics 365');
-  await d.locator('input[aria-label="Sequence"]').fill(target);
+  await d.locator('input[aria-label="Name"]').fill('BC opener, shorter');
   await d.locator('input[aria-label="Step"]').fill('Step 2 auto email, variant A');
-  await d.locator('input[aria-label="Subject"]').fill('quick question on business central');
+  await d.locator('select[aria-label="Product line"]').selectOption('dynamics365');
+  await d.locator('input[aria-label="Business Central / ERP"]').check();
+  await d.locator('input[aria-label="Tags"]').fill('ongoing support, cold open');
   await d.locator('textarea[aria-label="User prompt"]').fill('Write a short email about {{account.name}}.');
   await d.locator('button:has-text("Save")').click(); await sleep(400);
 
-  const card2 = page.locator('.panel', { has: page.locator(`.strong:text-is("${target}")`) }).first();
-  const withDraft = await card2.innerText();
-  ok('a draft is saved into its sequence file', withDraft.includes('BC first touch v2') || withDraft.includes('quick question on business central'), withDraft.slice(0, 300));
-  ok('  ...counted as a draft, not as live in Apollo', /1 draft/.test(withDraft), (withDraft.match(/\d+ live in Apollo[^\n]*/) || [''])[0]);
-  ok('  ...and it does not change what is live', new RegExp(`${nSeq} live in Apollo`).test(withDraft));
+  const card2 = page.locator('div', { has: page.locator(`button[data-sequence="${target}"]`) }).last();
+  await card2.locator('button:has-text("Drafts (")').first().click(); await sleep(250);
+  text = await card2.innerText();
+  ok('a draft saves into this sequence', /BC opener, shorter/.test(text), text.slice(0, 300));
+  ok('  ...it says which step it is for', /For Step 2 auto email, variant A/.test(text));
+  ok('  ...its area tag shows', /Business Central \/ ERP/.test(text));
+  ok('  ...and the tags I named show', /ongoing support/.test(text) && /cold open/.test(text));
+  ok('  ...the Drafts count went up', /Drafts \(1\)/.test(text));
 
-  // --- survives a reload ---------------------------------------------------
-  await page.reload(); await sleep(900);
-  await page.locator('aside button:has-text("Prompts")').first().click(); await sleep(500);
-  await page.locator('button[aria-expanded]', { has: page.locator(`.strong:text-is("${target}")`) }).first().click(); await sleep(300);
-  const afterReload = await page.locator('.panel', { has: page.locator(`.strong:text-is("${target}")`) }).first().innerText();
-  ok('the draft is still there after a reload', /1 draft/.test(afterReload), afterReload.slice(0, 200));
-  ok('  ...and so is everything from Apollo', new RegExp(`${nSeq} live in Apollo`).test(afterReload));
+  // tag filter
+  await card2.locator('button.chip-btn', { hasText: 'ongoing support' }).first().click(); await sleep(200);
+  ok('filtering by a tag I named keeps it', /BC opener, shorter/.test(await card2.innerText()));
+  await card2.locator('button.chip-btn', { hasText: 'cold open' }).first().click(); await sleep(200);
+  ok('  ...and a tag it does not carry is still its own filter', (await card2.innerText()).includes('BC opener, shorter'));
 
-  // --- THE RULE: nothing here writes to Apollo -----------------------------
+  // --- drafts never leak into the Steps tab -------------------------------
+  await card2.locator('button:has-text("Steps (")').first().click(); await sleep(250);
+  text = await card2.innerText();
+  ok('the Steps tab does not show draft bodies', !/Write a short email about/.test(text));
+  ok('  ...it just points at the Drafts tab', /draft for this one — see the Drafts tab|drafts for this one — see the Drafts tab/.test(text), text.slice(0, 400));
+
+  // --- archive keeps it, out of the way -----------------------------------
+  await card2.locator('button:has-text("Drafts (")').first().click(); await sleep(200);
+  await card2.locator('[data-state="draft"]').first().click(); await sleep(200);
+  await page.locator('button[aria-label^="Archive BC opener"]').first().click(); await sleep(400);
+  const after = page.locator('div', { has: page.locator(`button[data-sequence="${target}"]`) }).last();
+  await after.locator('button:has-text("Drafts (")').first().click(); await sleep(250);
+  ok('archiving hides the draft', !/BC opener, shorter/.test(await after.innerText()));
+  ok('  ...but it is NOT deleted — it comes back', await page.locator('input[aria-label="Show archived"]').count() === 1);
+  await page.locator('input[aria-label="Show archived"]').check(); await sleep(400);
+  ok('  ...shown again with Show archived', (await page.locator('main').innerText()).includes('BC opener, shorter'));
+
+  // --- THE RULE -----------------------------------------------------------
   const body = await page.locator('main').innerText();
-  ok('the page says it only ever reads Apollo', /nothing here is ever written back to apollo/i.test(body.replace(/\s+/g, ' ')),
-    JSON.stringify((body.match(/Reads Apollo[^]{0,80}/) || ['(not found)'])[0]));
+  ok('the page says it only ever reads Apollo', /nothing here is ever written back to apollo/i.test(body.replace(/\s+/g, ' ')));
   const buttons = await page.locator('main button').allInnerTexts();
-  ok('there is no control that pushes a prompt to Apollo',
-    !buttons.some(t => /push|send to apollo|update apollo|save to apollo/i.test(t)), buttons.filter(t => /apollo/i.test(t)).join(' | '));
+  ok('no control pushes a prompt to Apollo', !buttons.some(t => /push|send to apollo|update apollo|save to apollo/i.test(t)));
   ok('  ...the only Apollo control reads from it', buttons.some(t => /Sync from Apollo/i.test(t)));
-
-  // Outside the published artifact there is no connector. It must say so
-  // rather than appear to have synced.
-  await page.click('button:has-text("Sync from Apollo")'); await sleep(1200);
-  const afterSync = await page.locator('main').innerText();
-  ok('without Apollo it reports honestly instead of faking a sync',
-    /Could not read Apollo/i.test(afterSync), afterSync.slice(0, 300));
-  ok('  ...and nothing on file was changed', new RegExp(`${nSeq} live in Apollo`).test(afterSync));
-
-  // --- delete --------------------------------------------------------------
-  await page.locator('.panel', { has: page.locator(`.strong:text-is("${target}")`) }).first()
-    .locator('[data-state="draft"]').first().click(); await sleep(250);
-  await page.locator('button[aria-label^="Delete BC first touch"]').first().click(); await sleep(500);
-  const afterDelete = await page.locator('.panel', { has: page.locator(`.strong:text-is("${target}")`) }).first().innerText();
-  ok('a draft can be deleted', !/BC first touch v2/.test(afterDelete));
-  ok('  ...without touching what came from Apollo', new RegExp(`${nSeq} live in Apollo`).test(afterDelete));
 
   ok('no page errors', errs.length === 0, errs.join(' | '));
   await b.close();

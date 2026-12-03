@@ -13,6 +13,7 @@
 // the Prompts tab, writes to Apollo. The sync reads Apollo and updates the
 // Vault; a draft written here is local and is never pushed.
 import type { EmailPrompt } from "./emailPrompts";
+import { lineFromSequenceName, lineLabel } from "./promptTags";
 
 /** What a slot is: one place a prompt lives in a sequence — e.g.
  *  "Jacks Dynamics Sequence" / "Step 2 auto email, variant A". A slot's
@@ -125,6 +126,8 @@ function versionFrom(a: ApolloPrompt, now: string, startedAt: string): EmailProm
     apolloStatus: a.apolloStatus,
     apolloTouchId: a.touchId,
     isLiteralBody: a.isLiteralBody,
+    line: lineFromSequenceName(a.sequence), areas: [], tags: [],
+    folder: lineLabel(lineFromSequenceName(a.sequence)), archivedAt: null,
     notes: "",
     firstSeenAt: startedAt,
     lastSeenAt: now,
@@ -226,6 +229,11 @@ export interface PromptSlot {
   step: string;
   active: EmailPrompt | null;
   past: EmailPrompt[];      // newest first
+  /** Drafts written for THIS step. Per Jack (2026-12-03): "saved and drafts
+   *  for different prompts to use both for user and system for different
+   *  steps in the touchpoint process" — a draft belongs to the step it is
+   *  being written for, so it sits with the wording it would replace. */
+  drafts: EmailPrompt[];
   /** Every version in this slot with no end date. Normally one; more than
    *  one means the same step was recorded on separate days before versions
    *  existed. Only the newest stays `active`. */
@@ -235,11 +243,60 @@ export interface SequenceFile {
   sequence: string;
   sequenceId?: string;
   slots: PromptSlot[];
+  /** Drafts not written for any one step. */
   drafts: EmailPrompt[];
   activeCount: number;
   pastCount: number;
+  /** Every draft in the file, per step and loose. */
+  draftCount: number;
+  /** The folder this sequence sits in — its prompts' own `folder`, which
+   *  defaults to the product line's label. */
+  folder: string;
+  /** True when every prompt in the file is archived. */
+  archived: boolean;
+  archivedCount: number;
   /** The most recent sync that still saw this sequence live in Apollo. */
   lastSeenAt: string | null;
+}
+
+/** Apollo models an A/B test as two touches on ONE step, and the slot label
+ *  carries that as ", variant A". Per Jack (2026-12-03) "a/b also for
+ *  steps": a step and its variants belong together, so they are grouped
+ *  rather than rendered as two unrelated rows. */
+export function splitStepLabel(step: string): { base: string; variant: string } {
+  const m = /^(.*?),\s*variant\s+(\S+)\s*$/i.exec(String(step || "").trim());
+  return m ? { base: m[1].trim(), variant: m[2].toUpperCase() } : { base: String(step || "").trim(), variant: "" };
+}
+/** The step label for a base step and an optional variant — the inverse, so
+ *  a draft written as "variant B" lands in the same slot Apollo would use. */
+export const stepLabelFor = (base: string, variant: string) =>
+  variant.trim() ? `${base.trim()}, variant ${variant.trim().toUpperCase()}` : base.trim();
+
+export interface StepGroup {
+  base: string;
+  /** One entry per variant, A before B; a step with no A/B has a single
+   *  entry whose `variant` is "". */
+  variants: { variant: string; slot: PromptSlot }[];
+  activeCount: number;
+  draftCount: number;
+}
+
+/** The touchpoint process for one sequence, in order, each step carrying
+ *  its variants. */
+export function stepGroups(file: SequenceFile): StepGroup[] {
+  const out: StepGroup[] = [];
+  for (const slot of file.slots) {
+    const { base, variant } = splitStepLabel(slot.step);
+    let g = out.find((x) => x.base.toLowerCase() === base.toLowerCase());
+    if (!g) { g = { base, variants: [], activeCount: 0, draftCount: 0 }; out.push(g); }
+    g.variants.push({ variant, slot });
+  }
+  for (const g of out) {
+    g.variants.sort((a, b) => a.variant.localeCompare(b.variant));
+    g.activeCount = g.variants.filter((v) => v.slot.active).length;
+    g.draftCount = g.variants.reduce((n, v) => n + v.slot.drafts.length, 0);
+  }
+  return out;  // file.slots is already in step order
 }
 
 const stepRank = (s: string) => {
@@ -256,12 +313,24 @@ export function sequenceFiles(prompts: EmailPrompt[]): SequenceFile[] {
     const p = withHistoryFields(raw);
     const name = p.sequence || "No sequence";
     let f = files.get(name.toLowerCase());
-    if (!f) { f = { sequence: name, slots: [], drafts: [], activeCount: 0, pastCount: 0, lastSeenAt: null }; files.set(name.toLowerCase(), f); }
+    if (!f) { f = { sequence: name, slots: [], drafts: [], activeCount: 0, pastCount: 0, draftCount: 0, folder: "", archived: false, archivedCount: 0, lastSeenAt: null }; files.set(name.toLowerCase(), f); }
     if (p.sequenceId) f.sequenceId = p.sequenceId;
-    if (isDraft(p)) { f.drafts.push(p); continue; }
+    if (!f.folder && p.folder) f.folder = p.folder;
+    if (p.archivedAt) f.archivedCount++;
     const key = slotOf(p);
+    // A draft naming a step joins that step; one naming none (or a step
+    // this sequence doesn't have) stays at the foot of the file rather
+    // than inventing a step that isn't in the touchpoint process.
+    if (isDraft(p)) {
+      if (p.step?.trim()) {
+        let slot = f.slots.find((s) => s.key === key);
+        if (!slot) { slot = { key, step: p.step, active: null, past: [], drafts: [], live: [] }; f.slots.push(slot); }
+        slot.drafts.push(p);
+      } else f.drafts.push(p);
+      continue;
+    }
     let slot = f.slots.find((s) => s.key === key);
-    if (!slot) { slot = { key, step: p.step || "—", active: null, past: [], live: [] }; f.slots.push(slot); }
+    if (!slot) { slot = { key, step: p.step || "—", active: null, past: [], drafts: [], live: [] }; f.slots.push(slot); }
     if (isActive(p)) slot.live.push(p); else slot.past.push(p);
     if (p.lastSeenAt && (!f.lastSeenAt || p.lastSeenAt > f.lastSeenAt)) f.lastSeenAt = p.lastSeenAt;
   }
@@ -280,10 +349,15 @@ export function sequenceFiles(prompts: EmailPrompt[]): SequenceFile[] {
         s.past.push({ ...s.live[i], retiredAt: next.firstSeenAt || next.createdAt });
       }
       s.past.sort((a, b) => String(b.retiredAt || "").localeCompare(String(a.retiredAt || "")));
+      s.drafts.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
     }
     f.drafts.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
     f.activeCount = f.slots.filter((s) => s.active).length;
     f.pastCount = f.slots.reduce((n, s) => n + s.past.length, 0);
+    f.draftCount = f.drafts.length + f.slots.reduce((n, s) => n + s.drafts.length, 0);
+    const total = f.drafts.length + f.slots.reduce((n, s) => n + s.past.length + s.drafts.length + (s.active ? 1 : 0), 0);
+    f.archived = total > 0 && f.archivedCount >= total;
+    if (!f.folder) f.folder = lineLabel(lineFromSequenceName(f.sequence));
   }
   // Sequences still live in Apollo first, then by name.
   return [...files.values()].sort((a, b) => (b.activeCount ? 1 : 0) - (a.activeCount ? 1 : 0) || a.sequence.localeCompare(b.sequence));
@@ -310,4 +384,37 @@ export function runLabel(p: EmailPrompt, nowIso = new Date().toISOString()): str
   const on = (s?: string | null) => { const t = parse(s); return t == null ? "?" : new Date(t).toLocaleDateString(undefined, { month: "short", day: "numeric" }); };
   if (p.retiredAt) return `${on(p.firstSeenAt)} to ${on(p.retiredAt)}${span ? ` · ${span}` : ""}`;
   return `since ${on(p.firstSeenAt)}${span ? ` · ${span}` : ""}`;
+}
+
+// --------------------------------------------------------------- folders
+
+export interface PromptFolder {
+  name: string;
+  files: SequenceFile[];
+  activeCount: number;
+  draftCount: number;
+  archived: boolean;
+}
+
+/** Group the sequence files into folders. Per Jack (2026-12-03), the tab
+ *  was "too clumped together and messy to sort through": a folder is the
+ *  first cut, a sequence the second, a step the third.
+ *
+ *  A folder holding nothing but archived sequences is marked so the UI can
+ *  keep it out of the way without hiding it — "can archvie them or leave
+ *  them present" means archived stays reachable, never deleted. */
+export function promptFolders(files: SequenceFile[]): PromptFolder[] {
+  const out: PromptFolder[] = [];
+  for (const f of files) {
+    const name = f.folder || "Unfiled";
+    let g = out.find((x) => x.name.toLowerCase() === name.toLowerCase());
+    if (!g) { g = { name, files: [], activeCount: 0, draftCount: 0, archived: true }; out.push(g); }
+    g.files.push(f);
+    g.activeCount += f.activeCount;
+    g.draftCount += f.draftCount;
+    if (!f.archived) g.archived = false;
+  }
+  // Live folders first, then by name — an archived folder never sits above
+  // one being worked.
+  return out.sort((a, b) => Number(a.archived) - Number(b.archived) || a.name.localeCompare(b.name));
 }

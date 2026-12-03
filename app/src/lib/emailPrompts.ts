@@ -6,6 +6,7 @@
 import { STORE_EMAIL_PROMPTS, dbBulkPut, dbDelete, dbGetAll, dbPut } from "./db";
 import { PROMPT_SEEDS, PROMPT_SEEDS_AT } from "./emailPromptSeeds";
 import { slotKeyOf, withHistoryFields } from "./promptHistory";
+import { readLegacyProductArea, lineFromSequenceName, lineLabel, type PromptLine } from "./promptTags";
 
 export type PromptVerdict = "live" | "testing" | "works" | "doesnt" | "retired";
 export const PROMPT_VERDICT_META: Record<PromptVerdict, { label: string; cls: string }> = {
@@ -58,6 +59,40 @@ export interface EmailPrompt {
   apolloTouchId?: string;
   /** The step sends a hand-written email, not an AI prompt. */
   isLiteralBody?: boolean;
+
+  // --- product line and areas (2026-12-03, see lib/promptTags.ts) ---------
+  // Per Jack: "tag its product lines and areas". All optional; a prompt
+  // stored before this reads its line out of the old free-text
+  // `productArea` and carries any area that string implied.
+  /** Which line this prompt sells: a CategoryKey, or "general". */
+  line?: PromptLine;
+  /** Scanner area keys ("dyn:bc", "m365:copilot") — the same words a lead
+   *  is graded with, so prompts and leads cross-filter. */
+  areas?: string[];
+  /** Free text you type: "cold open", "renewal push". */
+  tags?: string[];
+  /** Which folder in the Prompts tab this sits in. Per Jack (2026-12-03):
+   *  "make folders in the prompts tab even for different types of product
+   *  out reach or practice areas like dynamics or m365 or azure or
+   *  mirgations". Defaults to the product line's own label; free text, so a
+   *  practice area that is not a product line ("Migrations") is a folder
+   *  just the same. */
+  folder?: string;
+  /** Archived: kept and still readable, just out of the way. Per Jack:
+   *  "can archvie them or leave them present". Never deleted by this. */
+  archivedAt?: string | null;
+}
+
+/** Fill in line/areas/tags for a prompt stored before they existed, from
+ *  the free-text `productArea` it already carries. Nothing is dropped: a
+ *  value like "Security / MSP" was really a LINE plus an AREA, so it
+ *  becomes both. */
+export function withPromptTags(p: EmailPrompt): EmailPrompt {
+  if (p.line && p.areas && p.tags && p.folder) return p;
+  const read = readLegacyProductArea(p.productArea);
+  const areas = p.areas ?? (read.area ? [read.area] : []);
+  const line = p.line ?? read.line;
+  return { ...p, line, areas, tags: p.tags ?? [], folder: p.folder || lineLabel(line) };
 }
 
 export function newEmailPrompt(patch: Partial<EmailPrompt> = {}): EmailPrompt {
@@ -65,7 +100,8 @@ export function newEmailPrompt(patch: Partial<EmailPrompt> = {}): EmailPrompt {
   return {
     id: `p-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
     title: "", productArea: "", sequence: "", step: "", subject: "", systemPrompt: "", userPrompt: "",
-    verdict: "testing", notes: "", createdAt: now, updatedAt: now, ...patch,
+    verdict: "testing", notes: "", line: "general", areas: [], tags: [], folder: "", archivedAt: null,
+    createdAt: now, updatedAt: now, ...patch,
   };
 }
 
@@ -90,13 +126,15 @@ export async function loadEmailPrompts(): Promise<EmailPrompt[]> {
     // wording on the day it was copied out of Apollo.
     slot: slotKeyOf(s.sequence, s.step), origin: "apollo",
     firstSeenAt: at, lastSeenAt: at, retiredAt: null,
+    line: lineFromSequenceName(s.sequence), areas: [], tags: [],
+    folder: lineLabel(lineFromSequenceName(s.sequence)), archivedAt: null,
   }));
   if (add.length) await dbBulkPut(STORE_EMAIL_PROMPTS, add);
   // Backfill history on anything stored before versions existed, and persist
   // it so the dates are stable rather than recomputed on every load.
-  const old = have.map(withHistoryFields).filter((p, i) => p !== have[i]);
+  const old = have.map((p) => withPromptTags(withHistoryFields(p))).filter((p, i) => p !== have[i]);
   if (old.length) await dbBulkPut(STORE_EMAIL_PROMPTS, old);
-  return [...have.map(withHistoryFields), ...add];
+  return [...have.map((p) => withPromptTags(withHistoryFields(p))), ...add];
 }
 export const saveEmailPrompt = (p: EmailPrompt) => dbPut(STORE_EMAIL_PROMPTS, p);
 export const saveEmailPrompts = (ps: EmailPrompt[]) => dbBulkPut(STORE_EMAIL_PROMPTS, ps);
