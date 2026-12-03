@@ -14,7 +14,7 @@
   const MANIFEST = [
     { server: SERVERS.apollo, tools: ["apollo_emailer_campaigns_search", "apollo_contacts_search", "apollo_phone_calls_search",
       "apollo_emailer_messages_search", "apollo_emailer_campaigns_remove_or_stop_contact_ids", "apollo_emailer_campaigns_add_contact_ids",
-      "apollo_tasks_search", "apollo_tasks_skip", "apollo_tasks_complete"] },
+      "apollo_tasks_search", "apollo_tasks_skip", "apollo_tasks_complete", "apollo_users_search"] },
     { server: SERVERS.hubspot, tools: ["search_crm_objects"] },
     { server: SERVERS.echo, tools: ["search_meetings"] },
     { server: SERVERS.switchboard, tools: ["get_company"] },
@@ -190,6 +190,18 @@
           delivered: s.unique_delivered || 0, scheduled: s.unique_scheduled || 0, link: s.sequence_url,
         };
       }
+      const pg = payload && payload.pagination;
+      if (!pg || page >= pg.total_pages) break;
+    }
+    return out;
+  }
+
+  // Teammates in the Apollo account, so each sequence can show its owner by name.
+  async function listUsers(col) {
+    const out = {};
+    for (let page = 1; page < 10; page++) {
+      const { payload } = await col.call("apollo", "apollo_users_search", { page, per_page: 100 });
+      for (const u of (payload && payload.users) || []) out[u.id] = u.name || [u.first_name, u.last_name].filter(Boolean).join(" ") || u.email || "";
       const pg = payload && payload.pagination;
       if (!pg || page >= pg.total_pages) break;
     }
@@ -641,6 +653,6 @@
 
   root.SH_COLLECT = {
     SERVERS, MANIFEST, ALWAYS_UNAVAILABLE, OWN_DOMAINS, Collector, pool, SourceDown, BudgetHit, Stopped, blocks,
-    listSequences, sequenceContacts, apolloPerson, companySources, bulkEcho, bulkHubspot, bulkCalls, bulkCallsFromItems, bulkMessageFlags, bulkStageContacts, hubspotPerson, calendarIndex, removeOrStop, addToSequence, sequenceTasks, skipTask, completeTask,
+    listSequences, sequenceContacts, apolloPerson, companySources, bulkEcho, bulkHubspot, bulkCalls, bulkCallsFromItems, bulkMessageFlags, bulkStageContacts, hubspotPerson, calendarIndex, removeOrStop, addToSequence, sequenceTasks, skipTask, completeTask, listUsers,
   };
 })(typeof window !== "undefined" ? window : globalThis);

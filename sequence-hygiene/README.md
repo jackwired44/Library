@@ -25,6 +25,10 @@ Artifact's database under the viewer's private path.
   by one, then complete that step (only for steps really done; Apollo moves them to the next step and
   can send its automatic email), skip it, or take people out. If a rules check of that sequence is open, its
   removes are tagged and can be picked in one click.
+- **History**: every check run, and everyone removed, finished, skipped, completed or re-added, with the
+  reason recorded at the time (a typed reason, or the person's own note or rule reason). Searchable.
+- **View switch** (sidebar): show one owner's sequences (Jack, Carly, ...) or everyone's. Remembered.
+  "Refresh from Apollo" picks up sequences created since the page loaded (also automatic after 10 minutes).
 - **Rules** and **Settings**: every rule with an on/off switch and its settings; sources; call sequences.
 
 ## How a check runs (and why it is built this way)
@@ -89,7 +93,7 @@ Republish `dist/sequence-hygiene.html` to the same Artifact URL, always with the
 - `mcp` with these servers and tools:
   - Apollo.io: apollo_emailer_campaigns_search, apollo_contacts_search, apollo_phone_calls_search,
     apollo_emailer_messages_search, apollo_emailer_campaigns_remove_or_stop_contact_ids,
-    apollo_emailer_campaigns_add_contact_ids, apollo_tasks_search, apollo_tasks_skip, apollo_tasks_complete
+    apollo_emailer_campaigns_add_contact_ids, apollo_tasks_search, apollo_tasks_skip, apollo_tasks_complete, apollo_users_search
   - HubSpot: search_crm_objects
   - Echo MCP: search_meetings
   - WiredCIO Switchboard: get_company

@@ -382,3 +382,16 @@ table { border-collapse: collapse; width: 100%; }
 .done-note { display: flex; align-items: center; gap: 6px; margin: 6px 0; color: var(--ok, #1f7a4d); font-size: 13px; }
 .done-note svg { width: 14px; height: 14px; }
 .info { font-weight: 400; color: var(--muted); cursor: help; margin-left: 2px; }
+
+/* Owner view switch (sidebar) */
+.owner-switch { margin: 4px 14px 10px; }
+.owner-switch .lbl { display: block; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--side-muted, #7fa39f); margin-bottom: 6px; }
+.owner-switch .seg { display: flex; flex-wrap: wrap; gap: 4px; }
+.owner-switch .seg-btn { flex: 1 1 auto; padding: 5px 8px; font-size: 12px; border-radius: 6px; background: transparent; color: var(--side-ink, #dcecea); border: 1px solid var(--side-line, #1b3532); cursor: pointer; }
+.owner-switch .seg-btn.on { background: var(--side-2, #10221f); border-color: var(--side-accent, #5ad1c4); color: var(--side-ink, #fff); font-weight: 600; }
+/* History */
+.hist-filters { margin-bottom: 10px; gap: 8px; flex-wrap: wrap; }
+.hist-filters .input { max-width: 340px; }
+.hist-table .why { max-width: 360px; }
+.why-line { color: var(--ink-2, #3a5559); }
+.small { font-size: 12px; }
