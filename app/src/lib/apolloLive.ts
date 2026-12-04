@@ -54,11 +54,22 @@ export interface LiveHandle {
    *  email prompts live (lib/apolloPrompts.ts). Null when the page's Apollo
    *  grant doesn't list it. */
   campaignShowTool?: string | null;
+  /** contacts_update. Null when the page's Apollo grant doesn't list it, in
+   *  which case the Lists push (lib/apolloPush.ts) says so rather than
+   *  appearing to work. Only ever reached through a WRITE handle. */
+  updateTool?: string | null;
 }
 
 /** The viewer's Apollo connector, if this page can reach it. */
 export async function connectApollo(): Promise<LiveHandle> {
-  const mcp = await getMcp();
+  return apolloHandleFrom(await getMcp());
+}
+
+/** The same server scan over a handle the caller chose. Read callers pass
+ *  getMcp(); the one write caller (lib/apolloPush.ts) passes
+ *  getSequenceScannerMcp(), so which tools are permitted is decided by the
+ *  handle, never by this function. */
+export async function apolloHandleFrom(mcp: ClaudeMcpNamespace | null): Promise<LiveHandle> {
   if (!mcp) throw new Error("Apollo can only be reached from the published page in Claude, not a downloaded copy.");
   await requestApolloConsent();
   let servers: { server: string; tools: { name: string }[] }[];
@@ -75,8 +86,10 @@ export async function connectApollo(): Promise<LiveHandle> {
     const calls = s.tools.find((t) => t.name.toLowerCase().endsWith("phone_calls_search"));
     const emails = s.tools.find((t) => t.name.toLowerCase().endsWith("emailer_messages_search"));
     const show = s.tools.find((t) => t.name.toLowerCase().endsWith("emailer_campaigns_show"));
+    const upd = s.tools.find((t) => t.name.toLowerCase().endsWith("contacts_update"));
     return { mcp, server: s.server, contactsTool: contacts.name, sequencesTool: seqs?.name ?? null,
-      callsTool: calls?.name ?? null, emailsTool: emails?.name ?? null, campaignShowTool: show?.name ?? null };
+      callsTool: calls?.name ?? null, emailsTool: emails?.name ?? null, campaignShowTool: show?.name ?? null,
+      updateTool: upd?.name ?? null };
   }
   throw new Error("Apollo isn't connected for this page — connect it in claude.ai Settings → Connectors, then try again.");
 }

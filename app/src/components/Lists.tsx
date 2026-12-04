@@ -12,6 +12,7 @@ import { normEmail, type StoredLead } from "../lib/leadStore";
 import { seenNameKey } from "../lib/seenBefore";
 import type { RosterIndex } from "../lib/apolloRoster";
 import { apolloDetailOf, NEEDS, STATUS_META, STATUS_ORDER, type Status } from "./ApolloStatus";
+import ListPushPanel from "./ListPushPanel";
 import { leadsDueForApollo } from "./ApolloSyncPanel";
 import { confirmAction } from "../lib/confirmBox";
 import type { ApolloRosterEntry } from "../lib/apolloRoster";
@@ -89,6 +90,13 @@ export default function ListsView({ lists, loading, error, onRename, onDelete, o
     return m;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lists, leadIndex, apolloIndex]);
+  /** Which list has its "push to Apollo" panel open. Per Jack, 2026-12-04:
+   *  a button he clicks, never anything that runs on its own. */
+  const [pushOpen, setPushOpen] = useState<string | null>(null);
+  const storedLeadsOf = (list: LeadList): StoredLead[] => {
+    const st = standings.get(list.id);
+    return [...new Map(list.rows.map((r) => st?.get(r.__rowKey)?.lead).filter((l): l is StoredLead => !!l).map((l) => [l.key, l])).values()];
+  };
   /** Lists showing only the leads ready for a sequence. */
   const [readyOnly, setReadyOnly] = useState<Set<string>>(new Set());
   const toggleReady = (id: string) => setReadyOnly((prev) => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
@@ -371,6 +379,17 @@ export default function ListsView({ lists, loading, error, onRename, onDelete, o
                             ↻ Refresh all from Apollo ({stored.length})
                           </button>
                         )}
+                        {/* Per Jack, 2026-12-04: "push an update in apollo for
+                            contacts names and notes on that list". The only
+                            control in the platform that edits Apollo data. */}
+                        {stored.length > 0 && (
+                          <button onClick={() => setPushOpen((cur) => (cur === list.id ? null : list.id))}
+                            aria-label={`Push ${list.name} names and notes to Apollo`}
+                            title="Fix contacts whose last name never came over, and overwrite their Apollo Note with the scanned one. Shows what would change before anything is written."
+                            style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 8, padding: "6px 12px" }}>
+                            ⬆ Push names &amp; notes{pushOpen === list.id ? " ▾" : ""}
+                          </button>
+                        )}
                       </>);
                     })()}
                     {onUpdateMeta && (
@@ -429,6 +448,9 @@ export default function ListsView({ lists, loading, error, onRename, onDelete, o
                   </div>
                 </div>
 
+                {pushOpen === list.id && (
+                  <ListPushPanel listName={list.name} leads={storedLeadsOf(list)} onClose={() => setPushOpen(null)} />
+                )}
                 {pickingId === list.id && onUpdateMeta && (
                   <SequencePicker list={list} known={known} onSearch={onSearchSequences} onClose={() => setPickingId(null)}
                     onPick={(sq) => {

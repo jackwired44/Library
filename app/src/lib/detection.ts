@@ -4892,6 +4892,13 @@ const NAME_CREDENTIAL_RE = /^(?:m\.?d|d\.?o|r\.?n|l\.?p\.?n|l\.?v\.?n|n\.?p|p\.?
 // the email address — 13 are a credential, and NOT ONE is "Last, First".
 // This function previously assumed Last, First, so it reversed all 8 and
 // made surnames of the credentials.
+/** Is this word a credential rather than a surname? "RN", "MD", "FAAFP".
+ *  Exported for lib/apolloPush.ts, which uses it to tell a BROKEN Apollo
+ *  name (a credential sitting in last_name) from a real one. */
+export function isNameCredential(word: string): boolean {
+  return NAME_CREDENTIAL_RE.test(word.trim());
+}
+
 export function splitFullName(full: string): [string, string] {
   let t = String(full || "").replace(/\s+/g, " ").trim();
   if (!t) return ["", ""];

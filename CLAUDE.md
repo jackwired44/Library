@@ -9574,3 +9574,88 @@ built. Regression after: note-order 22/22, lead-store 78/78, review-fixes
 51/51, previous-note-live 12/12, note-refresh-live 18/18, snippet-truth
 120/120, grade-fixes 27/27, qualification 72/72, audit-rules 43/43,
 all-leads 54/54.
+
+### 2026-12-04: push names and notes from a Lead List back into Apollo
+
+Per Jack: **"i want an ability from lists to push an update in apollo for
+contacts names and notes on that list since i had first name upload issues
+and new notes scanned"**, then **"need to fix names that didnt pull over the
+last name but also want this to be a button i click and override to push the
+new note over"**.
+
+**This is the standing rule being lifted, narrowly.** 2026-12-02 says nothing
+writes to Apollo "unless i say so"; he said so here, in this turn, for names
+and notes on a list. Nothing else was widened, and `getMcp()` still refuses
+every write everywhere else. `contacts_update` was already on
+`SEQUENCE_SCANNER_WRITE_TOOLS` from 11/20 (notes only, for the merge path) —
+this uses the same handle for names as well, on a second surface.
+
+**Two decisions were put to Jack before building**, and he took both
+recommendations: the scanned note **replaces** Apollo's Note field (the
+override he asked for — our note already carries its own "Previous note (…)"
+line, so the history travels with it), and a name is pushed **only where
+Apollo's own looks broken**, never merely because ours is spelled
+differently.
+
+**`lib/apolloPush.ts`** (new) is the only code in the platform that edits
+Apollo contact data. Apollo's own schema calls `contacts_update` destructive
+and says the overwrite "cannot be undone", so every guard is deliberate:
+- **`label_names` is NEVER sent.** Passing it REPLACES the contact's lists —
+  a silent, unrelated data loss. Asserted in both suites by reading the real
+  request body, not by reading the code.
+- **Only `id`, `first_name`, `last_name` and the Note custom field** go over
+  the wire. No email, stage, owner, phone, title or company, even though the
+  tool accepts them all.
+- **`nameFix`** fires on the four shapes the bad uploads actually produced:
+  the whole name sat in First Name, no last name at all, a credential (RN,
+  MD) as the surname, or a comma left in First Name. It returns null for a
+  name that is merely different — someone may have corrected it in Apollo —
+  and **null when our own source name is one word**, since pushing that would
+  BLANK their last name. It reuses `isNameCredential`, newly exported from
+  `detection.ts`, so it and the 11/30 download fix can never disagree.
+- **The contact id always comes from a `contacts_search` in the same run.**
+  Apollo's schema: "Never use an ID from memory, prior sessions, or
+  assumptions." A lead does not store one — `apollo.live` holds `orgId`, not
+  the contact id — so there was nothing to be tempted by.
+- `apolloHandleFrom(mcp)` was factored out of `connectApollo` so the read and
+  write paths share one server scan; **which tools are permitted is decided
+  by the handle passed in**, never by that function. The handle gained
+  `updateTool`, and the panel says plainly when the page's Apollo grant does
+  not include it rather than appearing to work.
+
+**`components/ListPushPanel.tsx`** — two clicks, never one. **1. Check what
+would change** is read-only and lists every contact with Apollo's current
+name beside ours, the reason it reads as broken, and the note it would
+replace. **2. Push N to Apollo** writes only the rows still ticked, behind a
+confirm that names them and says it cannot be undone. A pushed row is cleared
+from the pending list so a second click cannot send it twice. Nothing runs on
+open.
+
+**Republish note:** the live page's Apollo grant must include
+`apollo_contacts_update` or the panel reports it as unavailable. That is an
+access change — ask before making it.
+
+Suites: `apollo-push` (33, node — every nameFix negative, and the request
+body read back from a fake connector) and `apollo-push-live` (20, a real
+browser and a real list, Apollo mocked: the preview writes nothing, an
+unticked row is never sent, and the body carries no `label_names`).
+`apollo-read-only` 48 → 59 with the guard that matters most: **exactly two
+files may import the write handle** (`apolloSequences.ts`, `apolloPush.ts`)
+and no screen may import it at all, so a third one appearing is a test
+failure rather than something to notice later. It tests the IMPORT, not a
+mention — `apolloLive.ts` names the function in a comment, which is
+documentation, not access, the same false positive the isolation suite hit
+once before.
+
+**A real UI ambiguity the live suite caught**: the panel and its trigger
+button both carried an aria-label starting "Push …" and ending "… to
+Apollo", so a locator could grab either. Fixed in the app (`Push panel for
+…` / `Send … updates to Apollo`), not worked around in the test — same
+correction the Prompts tab's Archive button needed. `isolation` 26/26,
+`qualification` 72/72, `last-names` 20/20 and `audit-rules` 43/43 re-run
+green after the `detection.ts` export.
+
+**Not done, flagged:** the push updates Apollo only — it does not write
+anything back to the stored lead, so All leads still shows what it showed.
+And a contact Apollo has under a different email than the one on file is
+reported "Not found in Apollo" rather than guessed at.

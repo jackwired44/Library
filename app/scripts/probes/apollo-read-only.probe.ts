@@ -1,6 +1,6 @@
 // Per Jack: "nothing should be pushed to apollo make a rule". Every Apollo
 // call goes through getMcp(), which only lets read tools through.
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 const srcFile = (f: string) => readFileSync(join(process.cwd(), "src", f), "utf8");
 import { isApolloReadOnlyTool, getMcp, getSequenceScannerMcp } from "../../src/lib/apolloEnrich";
@@ -41,6 +41,45 @@ for (const t of ["apollo_contacts_create", "apollo_emailer_messages_send_now", "
 }
 let r2: any = null; try { await mcp!.callTool("Apollo.io", "apollo_duplicate_contacts_merge", {}); } catch (e) { r2 = e; }
 ok("the normal handle still blocks the scanner writes", r2?.code === "write_blocked");
+
+// --- Who may hold the write handle at all, 2026-12-04 ---------------------
+// The standing rule is that nothing writes to Apollo unless Jack says so in
+// that turn. He has said so exactly twice: the Sequence Scanner (2026-11-20)
+// and the Lists name/note push (2026-12-04). Those two files are the whole
+// list. A third one appearing here means someone widened Apollo write access
+// without being asked to — update this list only alongside Jack's own words.
+{
+  const MAY_WRITE = ["lib/apolloSequences.ts", "lib/apolloPush.ts"];
+  const all = readdirSync(join(process.cwd(), "src", "lib")).filter((f) => f.endsWith(".ts"));
+  // The IMPORT, not a mention: apolloLive.ts names the function in a comment
+  // explaining who may pass it, and that is documentation, not access. You
+  // cannot call it without importing it.
+  const imports = (src: string) => /import\s*\{[^}]*\bgetSequenceScannerMcp\b[^}]*\}\s*from/.test(src);
+  const holders = all.filter((f) => imports(srcFile(`lib/${f}`)))
+    .map((f) => `lib/${f}`).filter((f) => f !== "lib/apolloEnrich.ts");
+  ok("only the two approved files take the Apollo write handle",
+    holders.every((f) => MAY_WRITE.includes(f)), holders.join(", ") || "(none)");
+  ok("  ...and the Lists push is one of them", holders.includes("lib/apolloPush.ts"), holders.join(", "));
+  // No component may reach the write handle directly; it goes through a lib.
+  const comps = readdirSync(join(process.cwd(), "src", "components")).filter((f) => f.endsWith(".tsx"));
+  const bad = comps.filter((f) => imports(srcFile(`components/${f}`)));
+  ok("no screen takes the write handle directly", bad.length === 0, bad.join(", "));
+}
+
+// --- The Lists push, 2026-12-04 -------------------------------------------
+// Per Jack: "push an update in apollo for contacts names and notes on that
+// list". Names and notes, and nothing else — label_names in particular would
+// REPLACE the contact's Apollo lists.
+{
+  const src = srcFile("lib/apolloPush.ts");
+  ok("the push never sends label_names", !/\blabel_names\s*[:=]/.test(src),
+    "passing it replaces the contact's lists in Apollo");
+  for (const f of ["email_opt_out", "contact_stage_id", "owner_id", "call_opted_out"]) {
+    ok(`  ...nor ${f}`, !src.includes(f));
+  }
+  ok("contacts_update is the only write tool it can reach",
+    !/add_contact_ids|remove_or_stop|duplicate_contacts_merge|tasks_|sequences_update/.test(src));
+}
 
 // --- Prompts tab, 2026-12-02 -----------------------------------------------
 // Per Jack, verbatim: "do not edit anything in apollo at all ever / unless i
