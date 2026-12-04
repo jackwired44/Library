@@ -222,27 +222,27 @@ export default function ListsView({ lists, loading, error, onRename, onDelete, o
       {error && <div style={{ color: "#B5443B", marginBottom: 12, fontSize: 12.5 }}>{error}</div>}
 
       {onBuildMonthLists && (
-        <div className="panel" aria-label="Month lists" style={{ padding: "10px 14px", marginBottom: 12 }}>
+        <div className="panel" aria-label="Month and year lists" style={{ padding: "10px 14px", marginBottom: 12 }}>
           <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
-            <b>Month lists</b>
+            <b>Month &amp; year lists</b>
             <span className="muted" style={{ fontSize: 12.5 }}>
               {monthListCount > 0 ? `${monthListCount} on file · ` : ""}
-              one per month per product line, plus a Bad Leads list per month. They keep building by
-              themselves as later uploads land.
+              one per product line for each month AND each year, plus a Bad Leads list for each.
+              They keep building by themselves as later uploads land.
             </span>
             <button className="btn btn-sm btn-secondary" style={{ marginLeft: "auto" }}
               onClick={() => {
                 const r = onBuildMonthLists();
                 setMonthNote(
                   r.created
-                    ? `Built ${r.created} month list${r.created === 1 ? "" : "s"}${r.alreadyThere ? ` · ${r.alreadyThere} already there` : ""}.`
+                    ? `Built ${r.created} list${r.created === 1 ? "" : "s"}${r.alreadyThere ? ` · ${r.alreadyThere} already there` : ""}.`
                     : r.alreadyThere
-                      ? `Every month list already exists (${r.alreadyThere}).`
-                      : "No leads to build month lists from yet.",
+                      ? `Every month and year list already exists (${r.alreadyThere}).`
+                      : "No leads to build lists from yet.",
                 );
               }}
-              title="Creates a smart list for every month that has leads, split by product line, plus that month's Bad Leads. A list that already exists is left alone — nothing is duplicated or overwritten.">
-              ＋ Build month lists
+              title="Creates a smart list for every month AND every year that has leads, split by product line, plus a Bad Leads list for each. A list that already exists is left alone — nothing is duplicated or overwritten.">
+              ＋ Build month &amp; year lists
             </button>
           </div>
           {monthNote && <div style={{ marginTop: 6, fontSize: 12.5 }}>{monthNote}</div>}

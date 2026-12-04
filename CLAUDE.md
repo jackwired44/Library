@@ -9525,3 +9525,52 @@ no date at all** and fall back silently to the upload day, `Book82626.csv`
 among them; and two regexes disagree — the scan reads `-` only while the
 Files tab also reads `_` and `.`, so `Book 9.20.csv` shows September in
 Files while its leads sit under the upload month in All leads.
+
+### 2026-12-04: year lists beside the month ones; every CSV re-run with today's rules
+
+Two asks in one thread. Per Jack: **"add in the year so for now 2025 2026"**,
+then **"i want to re run each csv file in the platform and store it"** /
+**"new rules and everything"**.
+
+**Year lists.** `SmartRule.periods` already supported `kind: "year"`, so this
+is an addition to the planner (`lib/monthLists.ts`), not a rewrite.
+`PlannedMonthList` gained `scope: "month" | "year"` and its `monthKey` became
+`periodKey` (a month key or a bare year); `monthListSlug`/`monthListName`/
+`monthListRule`/`ruleTextFor` all take the scope. A year list is **the whole
+year's leads for that line, not a roll-up of the month lists** — same shape,
+one rule, so it refreshes itself the same way.
+- **The slug carries the scope** (`year:2026:dynamics` vs
+  `month:2026-11:dynamics`), so a year list can never collide with a month
+  one and renaming either by hand still never rebuilds a duplicate.
+- **A lead nothing could date gets a month list but NO year list.**
+  `yearOfMonth` returns `""` for the pre-May-2026 bucket (`0000-00~`), which
+  holds sheets nothing could place — guessing their year would be inventing
+  it. Asserted directly.
+- Years are listed before the months; both newest first.
+- Lists' panel is now "Month & year lists" / "＋ Build month & year lists".
+  One month of leads builds 6 lists (3 month + 3 year), confirmed live.
+
+**Re-running every CSV.** This needed no new mechanism: `refreshMainNotes`
+(`lib/noteRefresh.ts`) already re-scans every stored lead's saved CSV row
+through today's rules and writes the result back — a Main lead re-grades
+fully (tier, score, product line, Dynamics view, note), a Custom or CSP lead
+gets today's Main-format note and keeps its own grade, and a grade moved by
+hand always survives (`keepHandGrade`). It runs once automatically whenever
+`NOTE_RULES_VERSION` changes, in 12 ms slices so the page stays usable, and
+on demand from All leads' "↻ Refresh with today's rules".
+`NOTE_RULES_VERSION` = `2026-12-04-rerun-all`, so the whole archive re-runs
+on next open.
+- **A lead with no saved CSV row cannot be re-run** — it predates rows being
+  kept. Those are counted by file and All leads names the files to re-upload,
+  rather than being silently skipped.
+
+Suites: `month-lists` 26 → 40 (the scope, both naming forms, two years not
+merging, and the undatable case), `month-lists-live` 19 → 21. Two
+`month-lists-live` assertions were **re-pointed, not loosened** — both were
+mine and pinned the old counts and wording ("Built 3 month lists", "Every
+month list already exists (3)"); what they assert is unchanged, and two new
+checks were added beside them so a year list cannot silently stop being
+built. Regression after: note-order 22/22, lead-store 78/78, review-fixes
+51/51, previous-note-live 12/12, note-refresh-live 18/18, snippet-truth
+120/120, grade-fixes 27/27, qualification 72/72, audit-rules 43/43,
+all-leads 54/54.

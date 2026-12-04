@@ -4,7 +4,7 @@
 // i want to action those off into a campaign".
 import {
   plannedMonthLists, missingMonthLists, monthListSlug, monthListName,
-  monthListRule, MONTH_LIST_TAG, BAD_TAG, SIGNAL_TAG, MONTH_LIST_LINES,
+  monthListRule, MONTH_LIST_TAG, BAD_TAG, SIGNAL_TAG, MONTH_LIST_LINES, yearOfMonth,
 } from "../../src/lib/monthLists";
 import { ruleMatches, type RuleFacts, type ProductKey } from "../../src/lib/smartRules";
 import type { Verdict } from "../../src/lib/leadStatus";
@@ -76,8 +76,12 @@ ok("  ...and the bad list says so", monthListName("2026-11", { grade: "bad" }) =
 ok("every month list carries the month-list tag", planned.every((p) => p.tags.includes(MONTH_LIST_TAG)));
 ok("  ...and the two kinds tag apart",
   bySlug.get("month:2026-11:dynamics")!.tags.includes(SIGNAL_TAG) && bySlug.get("month:2026-11:bad")!.tags.includes(BAD_TAG));
-ok("the campaign is the month, so a month's lists group", planned.filter((p) => p.monthKey === "2026-11").every((p) => p.campaign === "Nov 2026"));
-ok("newest month is planned first", planned[0].monthKey === "2026-11" && planned[planned.length - 1].monthKey === "2026-10");
+ok("the campaign is the month, so a month's lists group",
+  planned.filter((p) => p.scope === "month" && p.periodKey === "2026-11").every((p) => p.campaign === "Nov 2026"));
+ok("newest month is planned first", (() => {
+  const ms = planned.filter((p) => p.scope === "month");
+  return ms[0].periodKey === "2026-11" && ms[ms.length - 1].periodKey === "2026-10";
+})());
 
 /* --- THE INVARIANT: a planned count is what its own rule returns ------ */
 // This is the one that matters. The plan is tallied straight from the facts
@@ -129,6 +133,54 @@ ok("a lead with no arrival month is skipped rather than guessed at", (() => {
   const f2 = new Map<string, RuleFacts>([["z", { ...facts.get("k1")!, arrivalMonth: "" }]]);
   return plannedMonthLists(l2, f2).length === 0;
 })());
+
+/* ====================== year lists ====================================== */
+// Per Jack 12/4: "add in the year so for now 2025 2026", and in his first
+// answer "at this point file for the year".
+const years = planned.filter((p) => p.scope === "year");
+const months = planned.filter((p) => p.scope === "month");
+ok("a year list is planned alongside the month ones", years.length > 0 && months.length > 0,
+  `${years.length} year, ${months.length} month`);
+ok("2026 Dynamics holds the whole year, not one month",
+  bySlug.get("year:2026:dynamics")?.count === 2, JSON.stringify(years.map((p) => [p.slug, p.count])));
+ok("  ...and the year's Bad Leads span every month in it",
+  bySlug.get("year:2026:bad")?.count === 3, "1 in November + 2 in October");
+ok("the year list reads as the year", monthListName("2026", { grade: "bad" }, "year") === "2026 — Bad Leads",
+  monthListName("2026", { grade: "bad" }, "year"));
+ok("  ...and a month list still reads as the month",
+  monthListName("2026-11", { grade: "bad" }, "month") === "Nov 2026 — Bad Leads");
+ok("a year rule asks for the year, not a month",
+  monthListRule("2026", { grade: "strong", line: "m365" }, "year").periods?.kind === "year");
+ok("a year slug cannot collide with a month slug",
+  monthListSlug("2026", { grade: "bad" }, "year") !== monthListSlug("2026-11", { grade: "bad" }, "month"));
+ok("years are listed before months", planned[0].scope === "year" && planned[planned.length - 1].scope === "month");
+
+// Two years of data, which is what Jack has ("for now 2025 2026").
+lead("2025-11", "strong", "dynamics");
+const twoYears = plannedMonthLists(leads, facts);
+const yrs = [...new Set(twoYears.filter((p) => p.scope === "year").map((p) => p.periodKey))].sort();
+ok("each year gets its own list, not one merged pile", yrs.join(",") === "2025,2026", yrs.join(","));
+ok("  ...and the 2026 count did not absorb 2025",
+  twoYears.find((p) => p.slug === "year:2026:dynamics")?.count === 2
+  && twoYears.find((p) => p.slug === "year:2025:dynamics")?.count === 1);
+
+/* ---- a lead with no knowable year gets no year list ------------------- */
+ok("the before-May-2026 bucket has no year to file under", yearOfMonth("0000-00~") === "");
+ok("  ...and a real month does", yearOfMonth("2026-03") === "2026");
+ok("a lead nothing could date gets a month list but NO year list", (() => {
+  const l3: StoredLead[] = [{ key: "u" } as StoredLead];
+  const f3 = new Map<string, RuleFacts>([["u", { ...facts.get("k1")!, arrivalMonth: "0000-00~" }]]);
+  const p3 = plannedMonthLists(l3, f3);
+  return p3.length === 1 && p3[0].scope === "month";
+})(), "guessing its year would be inventing one");
+
+/* ---- the invariant again, now across both scopes --------------------- */
+let drift2 = 0;
+for (const p of twoYears) {
+  const got = leads.filter((l) => { const f = facts.get(l.key); return !!f && ruleMatches(p.rule, l, f); }).length;
+  if (got !== p.count) { drift2++; console.log(`      ${p.slug}: planned ${p.count}, rule returns ${got}`); }
+}
+ok("every planned count still equals what its own rule returns, year lists too", drift2 === 0, `${drift2} disagreed`);
 
 console.log(`\n${pass}/${pass + fail} checks passed`);
 if (fail) process.exit(1);

@@ -50,14 +50,17 @@ const ok = (n, c, d = '') => { c ? (pass++, console.log('  ok   ' + n)) : (fail+
   // --- Lists: the panel is there, nothing built yet -----------------------
   await page.locator('.side-nav-btn', { hasText: 'Lists' }).first().click(); await sleep(900);
   let t = await main();
-  ok('the Month lists panel is on Lists', /Month lists/.test(t), t.slice(0, 200));
+  ok('the Month & year lists panel is on Lists', /Month & year lists/.test(t), t.slice(0, 200));
   ok('  ...and says they keep building by themselves', /keep building by\s*themselves/.test(t) || /keep building/.test(t));
   ok('nothing is built before the button is pressed', !/Nov 2026 — /.test(t), t.slice(0, 300));
 
   // --- build --------------------------------------------------------------
-  await page.locator('button', { hasText: 'Build month lists' }).first().click(); await sleep(1200);
+  await page.locator('button', { hasText: 'Build month' }).first().click(); await sleep(1200);
   t = await main();
-  ok('it reports what it built', /Built 3 month lists/.test(t), t.slice(0, 400));
+  ok('it reports what it built', /Built 6 lists/.test(t), t.slice(0, 400));
+  ok('  ...the year lists too, beside the month ones', /2026 — Dynamics 365/.test(t) && /Nov 2026 — Dynamics 365/.test(t), t.slice(0, 600));
+  ok('  ...and the year one is not just the month renamed',
+    (t.match(/2026 — Bad Leads/g) || []).length >= 1 && /Nov 2026 — Bad Leads/.test(t));
   ok('a Dynamics list for the month exists', /Nov 2026 — Dynamics 365/.test(t), t.slice(0, 500));
   ok('  ...an M365 / Azure one', /Nov 2026 — M365 \/ Azure/.test(t));
   ok('  ...and a Bad Leads one', /Nov 2026 — Bad Leads/.test(t));
@@ -77,9 +80,9 @@ const ok = (n, c, d = '') => { c ? (pass++, console.log('  ok   ' + n)) : (fail+
   ok('  ...and no Strong Signal lead', !/ACME CO/.test(card) && !/BRIDGE CO/.test(card));
 
   // --- a second build is a no-op -----------------------------------------
-  await page.locator('button', { hasText: 'Build month lists' }).first().click(); await sleep(1000);
+  await page.locator('button', { hasText: 'Build month' }).first().click(); await sleep(1000);
   t = await main();
-  ok('a second build creates nothing', /Every month list already exists \(3\)/.test(t), t.slice(0, 400));
+  ok('a second build creates nothing', /Every month and year list already exists \(6\)/.test(t), t.slice(0, 400));
   ok('  ...and does not duplicate a list', (t.match(/Nov 2026 — Dynamics 365/g) || []).length === 1);
 
   // --- it is a SMART list, so it keeps building ---------------------------

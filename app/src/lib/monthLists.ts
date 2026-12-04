@@ -42,11 +42,20 @@ export const MONTH_LIST_LINES: ProductKey[] = ["dynamics", "m365", "power"];
  *  action them off; splitting is a later call, not an assumption. */
 export type MonthListKind = { grade: "strong"; line: ProductKey } | { grade: "bad" };
 
+/** Per Jack, 2026-12-04: "add in the year so for now 2025 2026", and in his
+ *  first answer "i upload excel csv that say the date with the month but at
+ *  this point file for the year". So a month list and a YEAR list of the
+ *  same shape, side by side — the year one is the whole year's leads for
+ *  that line, not a roll-up of the month lists. */
+export type ListScope = "month" | "year";
+
 export interface PlannedMonthList {
-  /** Stable identity: the same month + kind always produces this. */
+  /** Stable identity: the same period + kind always produces this. */
   slug: string;
   name: string;
-  monthKey: string;
+  scope: ListScope;
+  /** A month key ("2026-11") or a year ("2026"). */
+  periodKey: string;
   kind: MonthListKind;
   rule: SmartRule;
   ruleText: string;
@@ -56,28 +65,42 @@ export interface PlannedMonthList {
   count: number;
 }
 
-export function monthListSlug(monthKey: string, kind: MonthListKind): string {
-  return kind.grade === "bad" ? `month:${monthKey}:bad` : `month:${monthKey}:${kind.line}`;
+export function monthListSlug(periodKey: string, kind: MonthListKind, scope: ListScope = "month"): string {
+  return `${scope}:${periodKey}:${kind.grade === "bad" ? "bad" : kind.line}`;
 }
 
-/** "Nov 2026 — Dynamics 365" / "Nov 2026 — Bad Leads". */
-export function monthListName(monthKey: string, kind: MonthListKind): string {
-  const m = shortMonthLabel(monthKey);
-  return kind.grade === "bad" ? `${m} — Bad Leads` : `${m} — ${PRODUCT_LABEL[kind.line]}`;
+/** The period as a person reads it: "Nov 2026" for a month, "2026" for a year. */
+export function periodLabel(periodKey: string, scope: ListScope): string {
+  return scope === "year" ? periodKey : shortMonthLabel(periodKey);
 }
 
-export function monthListRule(monthKey: string, kind: MonthListKind): SmartRule {
-  const periods = { kind: "month" as const, keys: [monthKey] };
+/** "Nov 2026 — Dynamics 365" / "2026 — Bad Leads". */
+export function monthListName(periodKey: string, kind: MonthListKind, scope: ListScope = "month"): string {
+  const p = periodLabel(periodKey, scope);
+  return kind.grade === "bad" ? `${p} — Bad Leads` : `${p} — ${PRODUCT_LABEL[kind.line]}`;
+}
+
+export function monthListRule(periodKey: string, kind: MonthListKind, scope: ListScope = "month"): SmartRule {
+  const periods = { kind: scope, keys: [periodKey] };
   return kind.grade === "bad"
     ? { periods, grades: ["bad"] }
     : { periods, grades: ["strong"], product: [kind.line] };
 }
 
-function ruleTextFor(monthKey: string, kind: MonthListKind): string {
-  const m = shortMonthLabel(monthKey);
+function ruleTextFor(periodKey: string, kind: MonthListKind, scope: ListScope): string {
+  const p = periodLabel(periodKey, scope);
+  const when = scope === "year" ? `during ${p}` : `in ${p}`;
   return kind.grade === "bad"
-    ? `Every Bad Lead received in ${m}`
-    : `Strong Signal ${PRODUCT_LABEL[kind.line]} leads received in ${m}`;
+    ? `Every Bad Lead received ${when}`
+    : `Strong Signal ${PRODUCT_LABEL[kind.line]} leads received ${when}`;
+}
+
+/** The year a month key belongs to, or "" when it is not knowable. The
+ *  "before May 2026" bucket holds sheets nothing could place, so they have
+ *  no year to file under — guessing one would be inventing it. */
+export function yearOfMonth(monthKey: string): string {
+  const m = /^(\d{4})-\d{2}/.exec(monthKey);
+  return m && m[1] !== "0000" ? m[1] : "";
 }
 
 /**
@@ -88,42 +111,52 @@ function ruleTextFor(monthKey: string, kind: MonthListKind): string {
  * the count here is the count the list will hold.
  */
 export function plannedMonthLists(leads: StoredLead[], facts: Map<string, RuleFacts>): PlannedMonthList[] {
-  // monthKey -> kind slug -> count
-  const tally = new Map<string, Map<string, number>>();
-  const bump = (month: string, slug: string) => {
-    let m = tally.get(month);
-    if (!m) { m = new Map(); tally.set(month, m); }
+  // scope -> periodKey -> kind slug -> count
+  const tally = { month: new Map<string, Map<string, number>>(), year: new Map<string, Map<string, number>>() };
+  const bump = (scope: ListScope, period: string, slug: string) => {
+    if (!period) return;
+    const t = tally[scope];
+    let m = t.get(period);
+    if (!m) { m = new Map(); t.set(period, m); }
     m.set(slug, (m.get(slug) ?? 0) + 1);
   };
   for (const l of leads) {
     const f = facts.get(l.key);
     if (!f || !f.arrivalMonth) continue;
-    if (f.verdict === "bad") bump(f.arrivalMonth, "bad");
-    else if (f.verdict === "strong" && MONTH_LIST_LINES.includes(f.product)) bump(f.arrivalMonth, f.product);
+    const slug = f.verdict === "bad" ? "bad"
+      : f.verdict === "strong" && MONTH_LIST_LINES.includes(f.product) ? f.product
+      : "";
+    if (!slug) continue;
+    bump("month", f.arrivalMonth, slug);
+    bump("year", yearOfMonth(f.arrivalMonth), slug);
   }
 
+  const ordered: MonthListKind[] = [
+    ...MONTH_LIST_LINES.map((line) => ({ grade: "strong" as const, line })),
+    { grade: "bad" as const },
+  ];
   const out: PlannedMonthList[] = [];
-  // Newest month first, which is the order Lists already shows things in.
-  for (const monthKey of [...tally.keys()].sort().reverse()) {
-    const kinds = tally.get(monthKey)!;
-    const ordered: MonthListKind[] = [
-      ...MONTH_LIST_LINES.map((line) => ({ grade: "strong" as const, line })),
-      { grade: "bad" as const },
-    ];
-    for (const kind of ordered) {
-      const count = kinds.get(kind.grade === "bad" ? "bad" : kind.line) ?? 0;
-      if (!count) continue; // never create an empty list
-      out.push({
-        slug: monthListSlug(monthKey, kind),
-        name: monthListName(monthKey, kind),
-        monthKey,
-        kind,
-        rule: monthListRule(monthKey, kind),
-        ruleText: ruleTextFor(monthKey, kind),
-        tags: [MONTH_LIST_TAG, kind.grade === "bad" ? BAD_TAG : SIGNAL_TAG],
-        campaign: shortMonthLabel(monthKey),
-        count,
-      });
+  // Years first, then months — the year list is the one Jack works a whole
+  // push from; both are newest first, which is how Lists already reads.
+  for (const scope of ["year", "month"] as const) {
+    for (const periodKey of [...tally[scope].keys()].sort().reverse()) {
+      const kinds = tally[scope].get(periodKey)!;
+      for (const kind of ordered) {
+        const count = kinds.get(kind.grade === "bad" ? "bad" : kind.line) ?? 0;
+        if (!count) continue; // never create an empty list
+        out.push({
+          slug: monthListSlug(periodKey, kind, scope),
+          name: monthListName(periodKey, kind, scope),
+          scope,
+          periodKey,
+          kind,
+          rule: monthListRule(periodKey, kind, scope),
+          ruleText: ruleTextFor(periodKey, kind, scope),
+          tags: [MONTH_LIST_TAG, kind.grade === "bad" ? BAD_TAG : SIGNAL_TAG],
+          campaign: periodLabel(periodKey, scope),
+          count,
+        });
+      }
     }
   }
   return out;
