@@ -80,7 +80,7 @@ const MOCK = () => {
   await page.click('button:has-text("Unlock")'); await sleep(1200);
 
   // --- run the check with no HubSpot data at all -------------------------
-  await page.locator('aside button:has-text("Sequence Scanner")').first().click(); await sleep(500);
+  await page.locator('button[aria-label="Retired tabs in Leads"][aria-expanded="false"]').click({ timeout: 2000 }).catch(() => {}); await page.locator('aside button:has-text("Sequence Scanner")').first().click(); await sleep(500);
   await page.click('button:has-text("Load sequences")'); await sleep(600);
   await page.locator('label:has-text("Jacks Dynamics Sequence") input').check();
   await page.click('button:has-text("Run check (1)")'); await sleep(1500);

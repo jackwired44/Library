@@ -133,12 +133,27 @@ const RETIRED_SCANNER_NAV: { key: View; label: string }[] = [
   { key: "scanner3", label: "CSP Scanner" },
 ];
 
-const NAV_GROUPS: { title: string; items: { key: View; label: string }[] }[] = [
+/** Per Jack, 2026-12-04: "remove sequence scanner and reps tabs". Same
+ *  treatment as the retired scanners above — out of the tab list, code and
+ *  suites kept, behind a closed toggle at the foot of the Leads group. A
+ *  rep signing in still lands on Reps (see the sign-in handler), and the
+ *  toggle opens itself whenever one of them is on screen, so neither view
+ *  can be reached and then stranded. */
+const NAV_GROUPS: {
+  title: string;
+  items: { key: View; label: string }[];
+  retired?: { label: string; title: string; items: { key: View; label: string }[] };
+}[] = [
   { title: "Leads", items: [
     { key: "allleads", label: "All leads" },
-    { key: "reps", label: "Reps" },
-    { key: "cleaner", label: "Sequence Scanner" },
-  ] },
+  ], retired: {
+    label: "Retired tabs",
+    title: "Reps and Sequence Scanner: kept but hidden.",
+    items: [
+      { key: "reps", label: "Reps" },
+      { key: "cleaner", label: "Sequence Scanner" },
+    ],
+  } },
   { title: "Archive", items: [
     { key: "lists", label: "Lists" },
     { key: "history", label: "History" },
@@ -202,6 +217,16 @@ export default function App() {
   function toggleRetired() {
     setRetiredOpen((v) => {
       try { localStorage.setItem("navRetiredScannersOpen", v ? "0" : "1"); } catch { /* preference only */ }
+      return !v;
+    });
+  }
+  // Retired tabs inside a nav group (Reps, Sequence Scanner). Same rule.
+  const [retiredTabsOpen, setRetiredTabsOpen] = useState(() => {
+    try { return localStorage.getItem("navRetiredTabsOpen") === "1"; } catch { return false; }
+  });
+  function toggleRetiredTabs() {
+    setRetiredTabsOpen((v) => {
+      try { localStorage.setItem("navRetiredTabsOpen", v ? "0" : "1"); } catch { /* preference only */ }
       return !v;
     });
   }
@@ -1425,6 +1450,32 @@ export default function App() {
                   )}
                 </button>
               ))}
+              {g.retired && !navCollapsed && (() => {
+                // Open whenever one of them is on screen, so a view reached
+                // from elsewhere (a rep's sign-in lands on Reps) is never
+                // left with no way back to it.
+                const shown = retiredTabsOpen || g.retired.items.some((i) => i.key === view);
+                return (
+                  <>
+                    <button className="side-nav-retired" onClick={toggleRetiredTabs}
+                            aria-label={`${g.retired.label} in ${g.title}`} aria-expanded={shown}
+                            title={g.retired.title}>
+                      {shown ? "▾" : "▸"} {g.retired.label}
+                    </button>
+                    {shown && g.retired.items.map((item) => (
+                      <button
+                        key={item.key}
+                        className={`side-nav-btn side-nav-sub${view === item.key ? " active" : ""}`}
+                        onClick={() => setView(item.key)}
+                        title={item.label}
+                      >
+                        <NavIcon name={item.key} />
+                        <span className="side-nav-label">{item.label}</span>
+                      </button>
+                    ))}
+                  </>
+                );
+              })()}
             </div>
           ))}
         </nav>

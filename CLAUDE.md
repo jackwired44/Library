@@ -9659,3 +9659,29 @@ green after the `detection.ts` export.
 anything back to the stored lead, so All leads still shows what it showed.
 And a contact Apollo has under a different email than the one on file is
 reported "Not found in Apollo" rather than guessed at.
+
+### 2026-12-04: Sequence Scanner and Reps off the sidebar
+
+Per Jack: "remove sequence scanner and reps tabs". Same treatment as the
+retired scanners, which is his own precedent from 2026-10-29 ("do not delete
+them, but instead just hide them") — **out of the tab list, nothing
+deleted**. Both views still work exactly as before, and their suites still
+cover them (`sequence-cleaner` 69, `reps-live` 24, `carly-login-live` 14,
+`hubspot-lock-live` 22); bringing either back is moving one line in
+`NAV_GROUPS`.
+
+- `NAV_GROUPS`' Leads group is now just All leads, with an optional
+  `retired` block beside `items` — rendered as a closed "▸ Retired tabs"
+  toggle at the foot of the group (`navRetiredTabsOpen`, a display
+  preference, so localStorage). The shape is generic rather than a
+  special case on "Leads", so a second group can retire a tab the same way.
+- **The toggle opens itself whenever one of its views is on screen**, which
+  is load-bearing, not polish: a rep signing in with a non-Jack account
+  still lands straight on Reps (`App.tsx`'s sign-in handler is unchanged),
+  and without that rule they would land on a page with no sidebar entry and
+  no way back to it once they left.
+- Suites reach them the way the retired-scanner suites already do — click
+  `button[aria-label="Retired tabs in Leads"][aria-expanded="false"]` with a
+  `.catch(() => {})`, then the nav button. `reps-live` has a `nav()` helper,
+  so it is one line there rather than per call site. Not a loosened
+  assertion anywhere: every check is unchanged and still passes.

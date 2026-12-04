@@ -40,7 +40,7 @@ const signIn = async (page, email, pw) => {
   await page.setInputFiles('input[type=file]', FILE);
   await page.waitForFunction(() => !!document.querySelector('.data-table tbody tr')); await sleep(600);
   await page.locator('button[aria-label="Save to platform"]').first().click(); await sleep(900);
-  await page.locator('.side-nav-btn', { hasText: 'Reps' }).first().click(); await sleep(600);
+  await page.locator('button[aria-label="Retired tabs in Leads"][aria-expanded="false"]').click({ timeout: 2000 }).catch(() => {}); await page.locator('.side-nav-btn', { hasText: 'Reps' }).first().click(); await sleep(600);
   await page.locator('[aria-label="Rep"] button', { hasText: 'Unassigned' }).click(); await sleep(500);
   const head = await page.locator('table[aria-label="Unassigned\'s leads"] thead').innerText();
   ok('her lead table shows first, last, company, email, phone, signal and scanned note',

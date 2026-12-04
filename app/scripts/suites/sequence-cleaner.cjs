@@ -98,7 +98,7 @@ const MOCK = () => {
   await page.goto(BASE);
   await page.fill('input[aria-label="Email"]', 'jack@wiredcio.com'); await page.fill('input[type=password]', 'changeme');
   await page.click('button:has-text("Unlock")'); await sleep(900);
-  await page.locator('aside button:has-text("Sequence Scanner")').first().click(); await sleep(400);
+  await page.locator('button[aria-label="Retired tabs in Leads"][aria-expanded="false"]').click({ timeout: 2000 }).catch(() => {}); await page.locator('aside button:has-text("Sequence Scanner")').first().click(); await sleep(400);
   ok('cleaner screen opens', await page.locator('h2:has-text("Sequence Scanner")').count() === 1);
   await page.click('button:has-text("Load sequences")'); await sleep(500);
   ok('sequences listed', await page.locator('label:has-text("Jack M365 Sequence")').count() === 1 && await page.locator('label:has-text("Jacks Dynamics Sequence")').count() === 1);

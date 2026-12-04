@@ -65,6 +65,8 @@ const ok = (n, c, d = '') => { c ? (pass++, console.log('  ok   ' + n)) : (fail+
   const errs = []; page.on('pageerror', e => errs.push(e.message)); page.on('dialog', d => d.accept());
   page.setDefaultTimeout(120000);
   const nav = async (name, sub) => {
+    // Reps sits behind the Leads group's "Retired tabs" toggle (Jack, 2026-12-04).
+    await page.locator('button[aria-label="Retired tabs in Leads"][aria-expanded="false"]').click({ timeout: 2000 }).catch(() => {});
     await page.locator('.side-nav-btn', { hasText: name }).first().click(); await sleep(500);
     if (sub) { await page.locator('.seg-btn', { hasText: sub }).first().click(); await sleep(500); }
   };
