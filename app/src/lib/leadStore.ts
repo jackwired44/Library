@@ -404,15 +404,32 @@ export function combineNotes(prevCombined: string, incoming: string, when: strin
 
   // The newest keeps its ask; everything older loses the scaffolding, and
   // an older segment that becomes empty once stripped is dropped.
-  const older = kept
-    .map((s) => {
-      const body = stripAsk(s.text);
+  const older = kept;
+
+  // Per Jack (12/4): "make sure previous notes go into effect to build off
+  // the oldest file we have back in the 40s from titles". `when` is the
+  // FILE's own date now (see mergeLeads), not the moment of upload — so
+  // back-filling the old archive drops each note where it belongs in the
+  // timeline instead of on top of a newer one. Which means the incoming
+  // note is NO LONGER necessarily the newest, so the order is decided by
+  // date rather than assumed, and the ask is kept by whichever segment is
+  // actually current.
+  const all = [{ date: day, text: fresh }, ...older];
+  // An undated segment (written before segments carried dates) sorts
+  // oldest: we genuinely do not know when it was written, and treating it
+  // as current would demote a note we DO have a date for. Sort is stable,
+  // so on the same day the incoming note stays newest — two uploads on one
+  // day are the same sitting.
+  all.sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+  const out = all
+    .map((s, i) => {
+      // The current note keeps its ask; everything older loses the
+      // scaffolding, and a segment that empties out once stripped is gone.
+      const body = i === 0 ? s.text : stripAsk(s.text);
       if (!body) return null;
       return s.date ? `${s.date} · ${body}` : body;
     })
     .filter((x): x is string => x !== null);
-
-  const out = [`${day} · ${fresh}`, ...older];
   // Cap by dropping the OLDEST first — the newest note is the one a rep
   // reads, so it must never be the part that gets cut.
   while (out.length > 1 && out.join(NOTE_SEP).length > NOTE_COMBINED_MAX) out.pop();
@@ -574,7 +591,7 @@ export function mergeLeads(
         mobilePhone: inc.mobilePhone,
         productArea: inc.productArea,
         tier: inc.tier,
-        notes: combineNotes("", inc.notes, now),
+        notes: combineNotes("", inc.notes, inc.receivedOn || now),
         score: inc.score,
         firstSeenAt: now,
         lastSeenAt: now,
@@ -608,7 +625,7 @@ export function mergeLeads(
       ...(inc.dynamicsView ? { dynamicsView: inc.dynamicsView } : inc.productArea && inc.productArea !== prev.productArea ? { dynamicsView: undefined } : {}),
       tier: nextTier(prev.tier, inc.tier),
       // The one scan-derived field that accumulates rather than replaces.
-      notes: combineNotes(prev.notes, inc.notes, now),
+      notes: combineNotes(prev.notes, inc.notes, inc.receivedOn || now),
       score: inc.score ?? prev.score,
       lastSeenAt: now,
       sourceFiles: inc.sourceFile && !prev.sourceFiles.includes(inc.sourceFile)

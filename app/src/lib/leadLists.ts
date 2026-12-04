@@ -51,6 +51,10 @@ export interface LeadList {
   /** The words the rule was read from, kept so the list says what it is. */
   ruleText?: string;
   ruleRefreshedAt?: string;
+  /** A month list built by lib/monthLists.ts ("month:2026-11:dynamics").
+   *  Identity for the build pass, so renaming a list by hand never makes a
+   *  duplicate appear the next time it runs. Absent on every other list. */
+  monthListSlug?: string;
   /** Refresher (lib/refresher.ts): the Apollo sequence this list was handed
    *  off for, when its import CSV was downloaded, and which suggestion it
    *  came from. Read-only toward Apollo: the list reads "In sequence" once a
@@ -261,6 +265,31 @@ export function createLeadList(lists: LeadList[], name: string): { lists: LeadLi
   const list: LeadList = { id: newId(), name: trimmed, createdAt: new Date().toISOString(), rows: [] };
   return { lists: [list, ...lists], list };
 }
+/** A smart list built in one go, rows and rule together — used by the
+ *  month-list pass (lib/monthLists.ts), which creates many at once and so
+ *  cannot go through createLeadList + a second state write per list. The
+ *  id and shape come from the same place every other list's do. */
+export function makeSmartList(
+  opts: {
+    name: string; rows: ListedLeadRow[]; rule: SmartRule; ruleText: string;
+    tags?: string[]; campaign?: string; monthListSlug?: string;
+  },
+  at = new Date().toISOString(),
+): LeadList {
+  return {
+    id: newId(),
+    name: opts.name,
+    createdAt: at,
+    rows: opts.rows,
+    rule: opts.rule,
+    ruleText: opts.ruleText,
+    ruleRefreshedAt: at,
+    ...(opts.tags?.length ? { tags: opts.tags } : {}),
+    ...(opts.campaign ? { campaign: opts.campaign } : {}),
+    ...(opts.monthListSlug ? { monthListSlug: opts.monthListSlug } : {}),
+  };
+}
+
 export function renameLeadList(lists: LeadList[], id: string, name: string): LeadList[] {
   return lists.map((l) => (l.id === id ? { ...l, name: name.trim() || l.name } : l));
 }

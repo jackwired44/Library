@@ -80,8 +80,9 @@ import {
 } from "./lib/history";
 import {
   loadLeadListsFromDB, persistLeadList, deleteLeadListFromDB, createLeadList,
-  renameLeadList, deleteLeadList, addRowsToList, addExportRowsToList, removeRowFromList, updateLeadListMeta, cycleLeadList, setSmartListRows, listRowKey, type LeadList, type ListedLeadRow,
+  renameLeadList, deleteLeadList, addRowsToList, addExportRowsToList, removeRowFromList, updateLeadListMeta, cycleLeadList, setSmartListRows, listRowKey, makeSmartList, type LeadList, type ListedLeadRow,
 } from "./lib/leadLists";
+import { plannedMonthLists, missingMonthLists } from "./lib/monthLists";
 import { loadRuleOverrides, persistRuleOverrides } from "./lib/ruleOverrides";
 import { isUnlocked, setUnlocked, currentAccount, setCurrentAccount, AUTH_EMAIL, type Account } from "./lib/auth";
 import { formatCentral, PLATFORM_TZ } from "./lib/centralTime";
@@ -1125,6 +1126,37 @@ export default function App() {
     if (saved) persistLeadList(saved);
     return { listId: list.id, added: rows.length };
   }
+  /**
+   * Month lists. Per Jack: "lets populate every month then in lists and save
+   * them so i can sort through m365 vs dynamics leads", plus "also store
+   * every bad lead i want to action those off into a campaign".
+   *
+   * Every missing list is created in ONE state write. Creating them one at a
+   * time would have each handler read the `leadLists` of the render it was
+   * made in — the same stale-closure trap the create-then-add path already
+   * documents, just multiplied by the number of months.
+   */
+  function buildMonthLists(): { created: number; alreadyThere: number } {
+    if (!ruleFacts) return { created: 0, alreadyThere: 0 };
+    const planned = plannedMonthLists(leads, ruleFacts);
+    const missing = missingMonthLists(planned, leadListsRef.current);
+    if (!missing.length) return { created: 0, alreadyThere: planned.length };
+    const at = new Date().toISOString();
+    const made = missing.map((p) => makeSmartList({
+      name: p.name,
+      rows: rowsForLeads(leadsForRule(p.rule, leads, ruleFacts)),
+      rule: p.rule,
+      ruleText: p.ruleText,
+      tags: p.tags,
+      campaign: p.campaign,
+      monthListSlug: p.slug,
+    }, at));
+    const next = [...made, ...leadListsRef.current];
+    setLeadLists(next);
+    for (const l of made) persistLeadList(l);
+    return { created: made.length, alreadyThere: planned.length - made.length };
+  }
+
   /** Re-run every smart list's rule; only lists whose leads changed are written. */
   // A smart list whose rule has keywords searches the original notes, the
   // same as the Ask for leads preview did when it was saved; otherwise a
@@ -1679,6 +1711,7 @@ export default function App() {
             apolloIndex={apolloIndex}
             roster={apolloRoster}
             onSearchSequences={searchApolloSequences}
+            onBuildMonthLists={buildMonthLists}
             checkBusy={!!homeCheck && !homeCheck.finished}
             // Same run as Save & check: the strip at the top shows progress,
             // Stop and the hourly cap, and leads checked this week are skipped.

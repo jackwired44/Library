@@ -40,6 +40,8 @@ interface ListsProps {
   checkBusy?: boolean;
   /** The pulled Apollo uploads, for who else is in a sequence. */
   roster?: ApolloRosterEntry[];
+  /** Build every missing month list (lib/monthLists.ts). Returns what it did. */
+  onBuildMonthLists?: () => { created: number; alreadyThere: number };
   /** Read-only Apollo sequence search by name. */
   onSearchSequences?: (q: string) => Promise<FoundSequence[]>;
 }
@@ -54,7 +56,7 @@ const TIER_LABEL: Record<string, { label: string; color: string; bg: string }> =
   dq: { label: "Bad Lead", color: "#B5443B", bg: "#FBEAE8" },
 };
 
-export default function ListsView({ lists, loading, error, onRename, onDelete, onRemoveRow, onUpdateMeta, onCycle, onRefreshSmart, leads = [], apolloIndex = null, onCheckLeads, checkBusy = false, roster = [], onSearchSequences }: ListsProps) {
+export default function ListsView({ lists, loading, error, onRename, onDelete, onRemoveRow, onUpdateMeta, onCycle, onRefreshSmart, leads = [], apolloIndex = null, onCheckLeads, checkBusy = false, roster = [], onSearchSequences, onBuildMonthLists }: ListsProps) {
   // Per Jack: "in the lists tab i need to be able to run these against"
   // Apollo. A list row is a snapshot, so it is matched to its stored lead the
   // usual way: same email, or the same full name at the same company.
@@ -142,6 +144,9 @@ export default function ListsView({ lists, loading, error, onRename, onDelete, o
   const [pickingId, setPickingId] = useState<string | null>(null);
   const [comparingId, setComparingId] = useState<string | null>(null);
   const [listQ, setListQ] = useState("");
+  /** What the last "Build month lists" run did. */
+  const [monthNote, setMonthNote] = useState("");
+  const monthListCount = useMemo(() => lists.filter((l) => l.monthListSlug).length, [lists]);
   const known = useMemo(() => knownSequenceNames(leads, roster), [leads, roster]);
   const comparing = lists.find((l) => l.id === comparingId && l.targetSequence) ?? null;
   const compared = useMemo(() => {
@@ -215,6 +220,34 @@ export default function ListsView({ lists, loading, error, onRename, onDelete, o
         Lead Library, which only ever files Strong Signal leads by month/category.
       </p>
       {error && <div style={{ color: "#B5443B", marginBottom: 12, fontSize: 12.5 }}>{error}</div>}
+
+      {onBuildMonthLists && (
+        <div className="panel" aria-label="Month lists" style={{ padding: "10px 14px", marginBottom: 12 }}>
+          <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+            <b>Month lists</b>
+            <span className="muted" style={{ fontSize: 12.5 }}>
+              {monthListCount > 0 ? `${monthListCount} on file · ` : ""}
+              one per month per product line, plus a Bad Leads list per month. They keep building by
+              themselves as later uploads land.
+            </span>
+            <button className="btn btn-sm btn-secondary" style={{ marginLeft: "auto" }}
+              onClick={() => {
+                const r = onBuildMonthLists();
+                setMonthNote(
+                  r.created
+                    ? `Built ${r.created} month list${r.created === 1 ? "" : "s"}${r.alreadyThere ? ` · ${r.alreadyThere} already there` : ""}.`
+                    : r.alreadyThere
+                      ? `Every month list already exists (${r.alreadyThere}).`
+                      : "No leads to build month lists from yet.",
+                );
+              }}
+              title="Creates a smart list for every month that has leads, split by product line, plus that month's Bad Leads. A list that already exists is left alone — nothing is duplicated or overwritten.">
+              ＋ Build month lists
+            </button>
+          </div>
+          {monthNote && <div style={{ marginTop: 6, fontSize: 12.5 }}>{monthNote}</div>}
+        </div>
+      )}
 
       {due.length > 0 && onCycle && (
         <div className="panel" aria-label="Due to cycle" style={{ padding: "10px 14px", marginBottom: 12, borderLeft: "3px solid #9A5B22" }}>

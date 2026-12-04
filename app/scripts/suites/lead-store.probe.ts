@@ -145,8 +145,14 @@ ok("  and an empty prior note with a real incoming one still dates it",
 
 // One real row measured at 50,010 characters once concatenated.
 let grown = "";
+// 12/4: these dates used to cycle (i % 28), so note 27 was the latest date
+// while note 39 was added last. That only passed because order was once
+// insertion order; it is the file's DATE now (Jack: "build off the oldest
+// file we have back in the 40s"), so the fixture uses real, increasing
+// dates — one upload per day — and the newest-DATED note is note 39.
+const dayOf = (i: number) => new Date(Date.UTC(2026, 0, 1 + i, 12)).toISOString();
 for (let i = 0; i < 40; i++) {
-  grown = combineNotes(grown, `Distinct note number ${i} with enough text to matter for the cap being tested here.`, `2026-01-${String((i % 28) + 1).padStart(2, "0")}T12:00:00.000Z`);
+  grown = combineNotes(grown, `Distinct note number ${i} with enough text to matter for the cap being tested here.`, dayOf(i));
 }
 ok("the cap holds against unbounded growth", grown.length <= NOTE_COMBINED_MAX, String(grown.length));
 ok("  and it drops the OLDEST, never the newest a rep reads",

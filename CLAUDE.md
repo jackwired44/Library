@@ -9441,3 +9441,87 @@ with Apollo being down would fail it.
 **Not changed, still open:** "Backup everything" covers 3 of now 19
 stores; the ledger is not in it, like Contacts, Tasks, Sequences, Lists
 and Dispositions. Same long-standing gap, not widened here.
+
+### 2026-12-04: month lists, and a note is dated by its FILE
+
+Two asks in one thread. Per Jack: "lets populate every month then in lists
+and save them so i can sort through m365 vs dynamics leads", "also store
+every bad lead i want to action those off into a campaign", then "lets
+properly store and make sure previous notes go into effect to build off the
+oldest file we have back in the 40s from titles".
+
+**Month lists** (`lib/monthLists.ts`, new). One smart list per month per
+product line, plus that month's Bad Leads. Built from Lists → "＋ Build
+month lists".
+
+- **They are SMART lists, and that is the whole trick.** `refreshSmartLists`
+  already re-runs a rule whenever the leads move, and `setSmartListRows`
+  SPREADS the list — so a refresh keeps `sentAt`, `rowNotes`,
+  `includeRowKeys` and the picked `targetSequence`. A month's list therefore
+  "keeps building when i upload" on its own, with **no new store and no
+  append logic**, and the Apollo hand-off (download → sentAt → Compare) is
+  untouched. Verified before building, not assumed.
+- **Strong Signal splits per line; Bad Leads does not.** Jack asked for "a
+  campaign" (singular) to action bad leads off, so it is one list per month.
+  Splitting it by line is a later call, pinned in the suite so it is not
+  mistaken for an oversight.
+- **A list is planned only where leads exist**, so a month with no Power
+  Platform leads gets no empty Power Platform list. Needs Review gets no
+  list at all; a Strong lead with no product line gets none either, but a
+  BAD lead with no line is still stored ("store every bad lead").
+- **Identity is `LeadList.monthListSlug`** (`month:2026-11:dynamics`), never
+  the name — so renaming a list by hand never makes a duplicate on the next
+  build, and a hand-built list that happens to share the name is not
+  mistaken for one.
+- **Every missing list is created in ONE state write** (`makeSmartList`,
+  `buildMonthLists`). Creating them one at a time would have each handler
+  read the `leadLists` of its own render — the stale-closure trap the
+  create-then-add path already documents, multiplied by the month count.
+
+**A note is now dated by its FILE, not by when it was uploaded.** This is
+the defect behind "build off the oldest file we have back in the 40s".
+Going back through the archive means uploading a 2025 sheet TODAY, and:
+
+- `mergeLeads` stamped every note segment with `now`. A Sheet 45 lead
+  uploaded on 2026-12-04 was dated **2026-12-04 instead of 2025-10-15** — a
+  14-month error, measured. Now `inc.receivedOn || now`, which is the same
+  anchor `datesIn` two lines away already used; the precedent existed and
+  simply was not applied to the note stamp.
+- `combineNotes` then put the incoming note **first unconditionally**, so a
+  back-filled 2025 note landed on top of a 2026 one and `noteWithPrevious`
+  read the OLD note as current with the recent one demoted to "Previous
+  note" — exactly backwards. Segments are now ordered by date, and the ask
+  is kept by whichever segment is actually current rather than by whichever
+  arrived last. An undated legacy segment sorts oldest: we genuinely do not
+  know when it was written, and treating it as current would demote a note
+  we DO have a date for.
+- Every existing rule is unchanged and asserted: a no-signal line still
+  never outranks a real note (including when it arrives on a LATER file),
+  the same note on two files still merges as one, a thinner copy still does
+  not stack, and the cap still drops the oldest.
+
+**Known limit, stated rather than papered over:** notes already stored carry
+the upload-day stamp they were given. Re-uploading the file does NOT re-date
+them — `combineNotes` sees an identical body and returns the note unchanged,
+by design. The fix applies to notes stamped from here on. A re-dating pass
+over stored notes is a separate change and has not been made.
+
+Suites: `month-lists` (26, node), `month-lists-live` (19, real browser and
+IndexedDB), `note-order` (22, node — both halves of the note fix, including
+three files uploaded backwards reading newest-to-oldest). One `lead-store`
+assertion was **re-pointed, not loosened**: its cap fixture dated 40 notes
+with `i % 28`, so note 27 held the latest date while note 39 was added last
+— it only ever passed because order was insertion order. It now uses real,
+increasing dates, one upload per day, and still asserts the newest survives
+and the oldest is dropped. Green after: lead-store 78/78, review-fixes
+51/51, snippet-truth 120/120, grade-fixes 27/27, audit-rules 43/43,
+qualification 72/72, previous-note-live 12/12, note-refresh-live 18/18,
+all-leads 54/54.
+
+**Not built yet, from the same thread:** the month/year picker at save for a
+file the app cannot date, and the re-file screen for the backlog (Jack chose
+"only the ones it can't date"). Measured: **9 of 20 realistic file names get
+no date at all** and fall back silently to the upload day, `Book82626.csv`
+among them; and two regexes disagree — the scan reads `-` only while the
+Files tab also reads `_` and `.`, so `Book 9.20.csv` shows September in
+Files while its leads sit under the upload month in All leads.
