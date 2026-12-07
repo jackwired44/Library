@@ -101,9 +101,14 @@ const putLead = (db, l) => new Promise((res) => { const t = db.transaction('lead
   const btn = page.locator('button', { hasText: '↻ Refresh with today' });
   ok('All leads offers ↻ Refresh with today\'s rules', await btn.count() === 1);
   await btn.click();
-  await page.waitForFunction(() => /Notes refreshed/.test(document.querySelector('main')?.textContent || ''), null, { timeout: 60000 });
-  const msg = (await page.locator('main').innerText()).match(/Notes refreshed · [\d,]+ updated/);
-  ok('  the button reports what it updated', !!msg && /1 updated/.test(msg[0]), msg && msg[0]);
+  // Re-pointed 2026-12-07: the finished line used to read "Notes refreshed ·
+  // N updated", which read as a failure at N=0. It now says what was CHECKED
+  // as well. Same intent, one check stronger — the rewrite count AND the
+  // number of leads it looked at.
+  await page.waitForFunction(() => /Checked [\d,]+ leads/.test(document.querySelector('main')?.textContent || ''), null, { timeout: 60000 });
+  const msg = (await page.locator('main').innerText()).match(/Checked [\d,]+ leads · .*/);
+  ok('  the button reports what it updated', !!msg && /1 note rewritten/.test(msg[0]), msg && msg[0]);
+  ok('  and how many leads it checked', !!msg && /Checked [\d,]+ leads/.test(msg[0]), msg && msg[0]);
   leads = await idb(page, getAll);
   const hand = leads.find(l => l.key === acme.key);
   ok('  and rewrote the note', /Looking for Azure architecture support/.test(hand.notes.split('\n')[0]), hand.notes);
@@ -115,7 +120,7 @@ const putLead = (db, l) => new Promise((res) => { const t = db.transaction('lead
   await page.reload(); await unlock(); await sleep(800);
   await page.locator('.side-nav-btn', { hasText: 'All leads' }).first().click(); await sleep(800);
   await page.locator('button', { hasText: '↻ Refresh with today' }).click();
-  await page.waitForFunction(() => /Notes refreshed/.test(document.querySelector('main')?.textContent || ''), null, { timeout: 60000 });
+  await page.waitForFunction(() => /Checked [\d,]+ leads/.test(document.querySelector('main')?.textContent || ''), null, { timeout: 60000 });
   const miss = page.locator('details[aria-label="Files to re-upload"]');
   const missText = (await miss.innerText().catch(() => '')).replace(/\s+/g, ' ');
   ok('a lead with no saved CSV row is counted, with its file to re-upload', /1 have no saved CSV row · re-upload 1 file/.test(missText), missText);

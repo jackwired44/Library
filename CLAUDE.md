@@ -9717,3 +9717,43 @@ the hint and the title both say why, typing a name enables it, the hint clears,
 the leads land on the list, no page errors. Regression after: all-leads 54/54,
 dynamics-filter-live 10/10, month-count-by-live 10/10, lead-chat-live 33/33,
 list-apollo-live 56/56, campaign-lists-live 11/11.
+
+### 2026-12-07: the refresh button said "0 updated" when it meant "all current"
+
+Per Jack: "want a refresh button so i can make sure the leads are refreshed
+with notes from the new rules scanned notes." The button already existed and
+worked — **All leads → "↻ Refresh with today's rules"**, in the header row
+beside Customize, never behind a `show()` panel gate, so Customize cannot
+hide it. It re-runs today's Main Scanner rules over every stored lead's saved
+CSV row and rewrites the newest note, with no re-upload: a Main lead re-grades
+fully (tier, score, product line, Dynamics view, note), a Custom or CSP lead
+gets today's Main-format note and keeps its own grade, a grade moved by hand
+always survives, and leads with no saved CSV row are counted and their files
+named so you know which to re-upload. It also runs itself once automatically
+whenever `NOTE_RULES_VERSION` changes.
+
+**What was wrong was what it SAID when it finished.** Measured live: with
+every note already current it reported `Notes refreshed · 0 updated` — which
+reads as "it didn't work", the exact opposite of the reassurance Jack asked
+for. Same class of defect as the Add-to-list button the day before: the state
+was correct and silent about itself.
+
+The finished line now reports what was **checked**, not only what changed:
+- `✓ Checked 1,240 leads · 318 notes rewritten with today's rules`
+- `✓ Checked 1,240 leads · every note already matches today's rules`
+
+Copy only — no rule, grade, count or behaviour changed anywhere.
+
+Suite `note-refresh-button-live` (13): the button is on screen and enabled,
+its tooltip says what it rewrites, a no-op run names the number checked and
+never says "0 updated", a lead planted with a stale note is rewritten from its
+saved CSV row to the real scanned note, the run reports `1 note rewritten`
+alongside the checked count, and the rewrite survives a reload. Two of those
+fail on the old copy.
+
+**One assertion re-pointed, not loosened:** `note-refresh-live` waited on the
+literal string "Notes refreshed", which the new copy drops. It now waits on
+`Checked N leads` and still asserts `1 note rewritten` — plus a new check that
+the checked count is stated, so it covers one thing more than before, not less.
+Regression after: all-leads 54/54, add-to-list-live 9/9, files-live,
+review-fixes, previous-note-live.

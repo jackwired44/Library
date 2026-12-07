@@ -1444,8 +1444,14 @@ export default function AllLeads({
           <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12 }}>
             {noteRefresh && (
               <span className="muted" aria-live="polite">
+                {/* Per Jack (2026-12-07): "want a refresh button so i can make sure the
+                    leads are refreshed with notes from the new rules". "0 updated" read
+                    as "it didn't work" when it means every note was already current, so
+                    the line says what was CHECKED, not only what changed. */}
                 {noteRefresh.finished
-                  ? `Notes refreshed · ${noteRefresh.changed.toLocaleString()} updated`
+                  ? noteRefresh.changed
+                    ? `✓ Checked ${noteRefresh.total.toLocaleString()} leads · ${noteRefresh.changed.toLocaleString()} note${noteRefresh.changed === 1 ? "" : "s"} rewritten with today's rules`
+                    : `✓ Checked ${noteRefresh.total.toLocaleString()} leads · every note already matches today's rules`
                   : `Refreshing notes… ${noteRefresh.done.toLocaleString()} of ${noteRefresh.total.toLocaleString()}`}
               </span>
             )}
