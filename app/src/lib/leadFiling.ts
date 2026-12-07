@@ -11,7 +11,7 @@
 // scale would lose the meaning Jack set per scanner, so a lead records the
 // word its scanner used and which scanner that was.
 import {
-  CATEGORY_META, PRIORITY_META, getFullName, noSignalNote,
+  CATEGORY_META, PRIORITY_META, getFullName, noSignalNote, m365TopicOf,
   type DuplicateRow, type NoSignalRow, type ResultRow, type Tier,
 } from "./detection";
 import { BUCKET2_META, CSP_BUCKET_META, type Row2, type ScannerKind } from "./scanner2";
@@ -280,6 +280,14 @@ export function leadInputsFromResults(rows: ResultRow[]): LeadInput[] {
       mobilePhone: String(f.mobilePhone || ""),
       productArea: CATEGORY_META[r.category]?.label || "",
       ...(r.category === "dynamics365" ? { dynamicsView: r.isBusinessCentral ? "bc" as const : r.isSalesCrm ? "sales" as const : "other" as const } : {}),
+      // Per Jack 2026-12-07: "filter further in all leads for m365/azure just
+      // like in main scanner". Read from the REAL CSV row here, which is the
+      // only place it can be read properly — the scanned note is derived and
+      // lossy. A lead whose row talks about none of the four simply carries
+      // none, same as the scanner's own View row leaves it untagged.
+      // "none" is stored explicitly rather than left absent, so a lead that
+      // genuinely matches none of the four is never re-guessed from its note.
+      ...(r.category === "m365Tenant" ? { m365View: m365TopicOf(r) || ("none" as const) } : {}),
       tier: r.priorityBand
         ? PRIORITY_META[r.priorityBand]?.label || ""
         : TIER_WORDS[r.tier] || "",

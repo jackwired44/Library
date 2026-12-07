@@ -9757,3 +9757,61 @@ literal string "Notes refreshed", which the new copy drops. It now waits on
 the checked count is stated, so it covers one thing more than before, not less.
 Regression after: all-leads 54/54, add-to-list-live 9/9, files-live,
 review-fixes, previous-note-live.
+
+### 2026-12-07: the M365 / Azure breakdown in All leads
+
+Per Jack: "i want to be able to filter further in all leads for m365/azure
+just like in main scanner with migrations etc all sub categories." The four
+sub-categories shipped 2026-11-23 were **Scanner-only** — All leads had the
+Dynamics breakdown and no M365 one, which that entry records as deliberate
+scope at the time.
+
+Built exactly the way `dynamicsView` already works, because that is the
+proven precedent for making a scanner sub-view filterable once a lead is
+stored:
+- **`StoredLead.m365View`** (`lib/leadStore.ts`) — set at filing time from
+  the REAL CSV row (`m365TopicOf`, `lib/leadFiling.ts`), carried through
+  `mergeLeads` and cleared if the product line changes, and refreshed by
+  `withRefreshedScan`. `NOTE_RULES_VERSION` = `2026-12-07-m365-view`, so
+  every stored lead with a saved CSV row picks it up on next open.
+- **`m365TopicOfText(text, azure?)`** (`lib/detection.ts`) — the precedence
+  logic factored out of `m365TopicOf`, the stored-lead twin of
+  `dynamicsTabOfText`. The fallback for a lead filed earlier or with no saved
+  row. Same rule, no second opinion.
+- **All leads**: an "M365 view" select beside the Dynamics one, appearing
+  only on the M365 / Azure line and cleared when you leave it, with faceted
+  counts, a removable chip, and the sub-category on the row.
+
+**`"none"` is stored explicitly, not left absent, and that distinction is
+load-bearing.** A row matching none of the four is a real answer; an absent
+field means the lead predates this. Keeping them apart is what stops a
+genuinely-none lead being re-guessed from its note.
+
+**Two defects found by running it, not by reading it:**
+- **The note fallback read the engine's own scaffolding as signal.** A lead
+  whose row named no product gets the note *"Tenant Support, no products or
+  seat count named in the row"* — and the word "seat" in that sentence, the
+  engine saying there ISN'T one, matched the licensing rule and filed the
+  lead under **Licensing**. Exactly the hazard the 11-23 entry warned of
+  ("never the scanned note"). `scanScaffolding` strips that phrase and the
+  closing Azure ask before matching; it is reached only for legacy leads.
+- **`tsc --noEmit | head -5` reported exit 0 from `head`, not from `tsc`.**
+  Three real type errors were sitting there and only the build surfaced them.
+  Same lesson the `perf-scan` note already records: **check the exit code of
+  the thing you are measuring, not the pipeline.**
+
+**A "No sub-category" option is offered**, which the Scanner's View row does
+not have. Deliberate: a dropdown whose parts must sum to the line total,
+after Jack has twice flagged counts that did not add up ("strong signals say
+2059 then download says 1406", "955 rows scanned"). The suite asserts the
+four plus the leftovers equal the line.
+
+Suite `m365-filter-live` (28): the filter appears only on its line and clears
+when you leave it, offers the four under their scanner names, the counts add
+up, a Dynamics lead never enters the breakdown, each bucket narrows to
+exactly its lead, and a planted legacy lead with the scaffolding note lands
+in No sub-category rather than Licensing. The first run failed on that last
+case before the fix. Regression: note-refresh-live 19/19,
+note-refresh-button-live 13/13, dynamics-filter-live 10/10, all-leads 54/54,
+review-fixes 51/51, lead-store 78/78, m365-topics-live 25/25, isolation
+26/26, qualification 72/72, previous-note-live 12/12, grade-move 23/23.

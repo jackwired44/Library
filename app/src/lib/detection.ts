@@ -5519,15 +5519,26 @@ export function m365TopicOf(r: { row: { __f: ResolvedFields } & Record<string, u
   if (!String(f.comments || "").trim()) {
     text += "   " + Object.entries(r.row).filter(([k, v]) => k !== "__f" && typeof v === "string").map(([, v]) => v).join("   ");
   }
+  // The scan's own flags, which read more than these regexes do.
+  const out = m365TopicOfText(text, !!(r.isGoogleWorkspaceMigration || r.isGoogleToMicrosoft || r.isDocumentIntelligence));
+  m365TopicCache.set(r, out);
+  return out;
+}
+
+/** The same precedence over plain text, for a lead whose original CSV row is
+ *  no longer to hand — the stored-lead twin of dynamicsTabOfText. A lead
+ *  scanned since 2026-12-07 carries StoredLead.m365View, read off the real
+ *  row; this is the fallback for one filed before that, and for one with no
+ *  saved CSV row to re-scan. `azure` is passed when the scan's own
+ *  Google / migration / Document-Intelligence flags fired, which read more
+ *  than these regexes do. */
+export function m365TopicOfText(text: string, azure = false): M365Topic | null {
   const found = new Set<M365Topic>();
   for (const [k, re] of Object.entries(M365_SIGNAL_RE) as [M365Signal, RegExp][]) {
     if (re.test(text)) found.add(M365_SIGNAL_TOPIC[k]);
   }
-  // The scan's own flags, which read more than these regexes do.
-  if (r.isGoogleWorkspaceMigration || r.isGoogleToMicrosoft || r.isDocumentIntelligence) found.add("azure");
-  const out = M365_TOPIC_PRECEDENCE.find((t) => found.has(t)) ?? null;
-  m365TopicCache.set(r, out);
-  return out;
+  if (azure) found.add("azure");
+  return M365_TOPIC_PRECEDENCE.find((t) => found.has(t)) ?? null;
 }
 
 export function sortTopPriorityBy<T>(rows: T[], reasonOf: (r: T) => TopPriorityReason | null): T[] {

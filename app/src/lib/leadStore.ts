@@ -12,6 +12,7 @@
 // of everything scanned, every tier, all three scanners, which is a
 // different job. Neither replaces the other.
 import { STORE_LEADS, dbGetAll, dbBulkPut, dbBulkDelete, dbDelete } from "./db";
+import type { M365Topic } from "./detection";
 import type { SequencePlan } from "./sequenceRouting";
 import type { StatusOverride } from "./leadStatus";
 import { extractNoteDates, mergeNoteDates, type NoteDate } from "./noteDates";
@@ -137,6 +138,18 @@ export interface StoredLead {
    *  leads and on leads stored before it was kept; All leads then reads it
    *  off the note with the same rule (dynamicsTabOfText). */
   dynamicsView?: "bc" | "sales" | "power" | "other";
+  /** Which M365 / Azure sub-category an M365 lead falls under (Azure &
+   *  migrations, Licensing, Copilot, Security & device management), from the
+   *  scan — the same four the Main Scanner's View row offers. Absent on
+   *  non-M365 leads, on leads stored before 2026-12-07, and on an M365 lead
+   *  whose row talks about none of the four; All leads then reads it off the
+   *  note with the same rule (m365TopicOfText).
+   *
+   *  "none" is a real answer, not an absent one: the row WAS read and matched
+   *  none of the four. Absent means the lead was filed before this existed.
+   *  Keeping those apart matters — a note is derived and lossy, so a lead
+   *  that genuinely matches none must never be re-guessed from its note. */
+  m365View?: M365Topic | "none";
   /** Match key: the email, else first-name + company. See leadKeyOf. */
   key: string;
   source: LeadSource;
@@ -602,6 +615,7 @@ export function mergeLeads(
         noteDates: datesIn(inc, now),
         ...(inc.notFit ? { notFit: inc.notFit } : {}),
         ...(inc.dynamicsView ? { dynamicsView: inc.dynamicsView } : {}),
+        ...(inc.m365View ? { m365View: inc.m365View } : {}),
       };
       const placed = inc.handGrade ? moveGrade(lead, inc.handGrade, now, "Moved in the Main Scanner") : lead;
       byKey.set(key, placed);
@@ -623,6 +637,7 @@ export function mergeLeads(
       source: inc.source,
       productArea: inc.productArea || prev.productArea,
       ...(inc.dynamicsView ? { dynamicsView: inc.dynamicsView } : inc.productArea && inc.productArea !== prev.productArea ? { dynamicsView: undefined } : {}),
+      ...(inc.m365View ? { m365View: inc.m365View } : inc.productArea && inc.productArea !== prev.productArea ? { m365View: undefined } : {}),
       tier: nextTier(prev.tier, inc.tier),
       // The one scan-derived field that accumulates rather than replaces.
       notes: combineNotes(prev.notes, inc.notes, inc.receivedOn || now),

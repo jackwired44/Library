@@ -22,7 +22,7 @@ import { loadRawNotesMany, newestRaw, type RawNotes, type RawRowRecord } from ".
 import { scan2, emptyRuleSet, loadRuleSets, profileColumns, guessFieldMapping, type RuleSet2, type ScannerKind } from "./scanner2";
 
 /** Bump when the Main note rules change, so stored notes refresh once. */
-export const NOTE_RULES_VERSION = "2026-12-04-rerun-all";
+export const NOTE_RULES_VERSION = "2026-12-07-m365-view";
 const VERSION_KEY = "mainNoteRulesVersion";
 
 /** The most recent CSV row kept for a lead. appendRow stores rows newest
@@ -76,8 +76,11 @@ export function withRefreshedScan(lead: StoredLead, row: ResultRow): StoredLead 
   // The Dynamics tab follows the scan even for a not-a-fit lead: it says
   // what they asked for, not whether they qualify.
   if (input.dynamicsView) next.dynamicsView = input.dynamicsView; else if (next.productArea !== "Dynamics 365") delete next.dynamicsView;
+  // Same rule for the M365 / Azure sub-category: it says what they asked
+  // for, not whether they qualify.
+  if (input.m365View) next.m365View = input.m365View; else if (next.productArea !== "M365 / Azure") delete next.m365View;
   const same = next.notes === lead.notes && next.tier === lead.tier && next.score === lead.score && next.productArea === lead.productArea
-    && next.dynamicsView === lead.dynamicsView;
+    && next.dynamicsView === lead.dynamicsView && next.m365View === lead.m365View;
   return same ? lead : next;
 }
 

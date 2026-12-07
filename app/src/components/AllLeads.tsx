@@ -34,7 +34,7 @@ import { MAX_COMPANY_BATCH } from "../lib/apolloEnrich";
 import CreditMeter from "./CreditMeter";
 import { loadCreditLedger, creditsLeft, spentInMonth } from "../lib/apolloCredits";
 import { orgIdsOf, TRACKED_DOMAIN, type VisitProgress } from "../lib/webVisits";
-import { partnerStanceOf, dynamicsTabOfText, DYNAMICS_TAB_META, DYNAMICS_TAB_ORDER, type DynamicsTab, CATEGORY_META, PRIORITY_META, type Priority } from "../lib/detection";
+import { partnerStanceOf, dynamicsTabOfText, DYNAMICS_TAB_META, DYNAMICS_TAB_ORDER, type DynamicsTab, m365TopicOfText, M365_TOPIC_META, M365_TOPIC_ORDER, type M365Topic, CATEGORY_META, PRIORITY_META, type Priority } from "../lib/detection";
 import { downloadCampaignCSV } from "../lib/campaignExport";
 import { MIN_EMPLOYEES } from "../lib/leadQualify";
 import {
@@ -147,6 +147,20 @@ function whereOf(status: LeadStatus, contact: ContactState, engaged: boolean): W
   return "nowhere";
 }
 
+/** A scanned note for the M365 sub-category fallback, with the engine's OWN
+ *  scaffolding taken out first. Found live 2026-12-07: a lead whose row named
+ *  no product gets the note "Tenant Support, no products or seat count named
+ *  in the row", and the word "seat" in that sentence — the engine saying there
+ *  ISN'T one — was matching the licensing rule and filing the lead under
+ *  Licensing. The closing Azure ask goes too: it is a question we pose, never
+ *  something the lead said. Only reached for a lead filed before m365View
+ *  existed; anything scanned since carries the real answer from its CSV row. */
+function scanScaffolding(notes: string | undefined): string {
+  return String(notes || "")
+    .replace(/\bno products or seat count named in the row\b/gi, " ")
+    .replace(/\bAsk how [^.]*\./gi, " ");
+}
+
 interface Derived {
   hay: string;
   lane: Lane;
@@ -158,6 +172,10 @@ interface Derived {
   /** Dynamics leads only: which Dynamics tab (BC / ERP, Sales / CRM,
    *  Everything else). Stored by the scan, else read off the note. */
   dyn: DynamicsTab | null;
+  /** M365 / Azure leads only: which of the four sub-categories. Stored by
+   *  the scan, else read off the note. "" is an M365 lead that matches none
+   *  of the four; null is a lead on another product line entirely. */
+  m365: M365Topic | "" | null;
   active: boolean;
   finished: boolean;
   sequenced: boolean;
@@ -484,6 +502,10 @@ export default function AllLeads({
   // erp bc and sales crm then everything". Offered once Dynamics is picked.
   const [dynF, setDynF] = useState<DynamicsTab | "all">("all");
   const isDynLine = /dynamics/i.test(lineF);
+  /** Per Jack 2026-12-07: the M365 / Azure breakdown, in All leads too.
+   *  "none" is the M365 leads that match none of the four. */
+  const [m365F, setM365F] = useState<M365Topic | "all" | "none">("all");
+  const isM365Line = /m365|azure/i.test(lineF);
   const [industryF, setIndustryF] = useState("all");
   // Per Jack: filter by "indsutry or excluded industry employee range and
   // the contacts not in active sequences".
@@ -626,6 +648,17 @@ export default function AllLeads({
         sizeKey: bucket ? bucket.key : "unknown",
         line: l.productArea || NO_LINE,
         dyn: /dynamics/i.test(l.productArea || "") ? (l.dynamicsView && l.dynamicsView !== "power" ? l.dynamicsView : dynamicsTabOfText(`${l.notes || ""}   ${l.productArea || ""}`)) : null,
+        // The M365 / Azure sub-category, the same four the Main Scanner
+        // shows. The stored field is read off the real CSV row at scan time;
+        // the note is the fallback for a lead filed before 2026-12-07 or
+        // with no saved row to re-scan. "" means the lead is M365 but talks
+        // about none of the four — a real answer, not a gap, so it gets its
+        // own option rather than vanishing from the counts.
+        m365: /m365|azure/i.test(l.productArea || "")
+          ? (l.m365View
+            ? (l.m365View === "none" ? "" : l.m365View)
+            : (m365TopicOfText(`${scanScaffolding(l.notes)}   ${l.productArea || ""}`) || ""))
+          : null,
         active: seqs.some((x) => x.status === "active"),
         finished: seqs.length > 0 && !seqs.some((x) => x.status === "active"),
         sequenced: seqs.length > 0,
@@ -807,7 +840,7 @@ export default function AllLeads({
   const fromT = from ? Date.parse(`${from}T00:00:00`) : null;
   const toT = to ? Date.parse(`${to}T23:59:59.999`) : null;
 
-  type Key = "where" | "seen" | "listed" | "rule" | "visited" | "partner" | "inApollo" | "verdict" | "company" | "contact" | "level" | "fn" | "month" | "dates" | "status" | "search" | "notes" | "standing" | "lane" | "ready" | "source" | "tier" | "line" | "dyn" | "industry" | "size" | "apollo" | "seq" | "owner" | "plan" | "planSeq" | "files" | "fileName" | "date";
+  type Key = "where" | "seen" | "listed" | "rule" | "visited" | "partner" | "inApollo" | "verdict" | "company" | "contact" | "level" | "fn" | "month" | "dates" | "status" | "search" | "notes" | "standing" | "lane" | "ready" | "source" | "tier" | "line" | "dyn" | "m365" | "industry" | "size" | "apollo" | "seq" | "owner" | "plan" | "planSeq" | "files" | "fileName" | "date";
   const monthsOf = (l: StoredLead, d: Derived): string[] => {
     if (!fileMonthMap) return [d.month];
     const ms = [...new Set(l.sourceFiles.map((f) => fileMonthMap.get(f) || "").filter(Boolean))];
@@ -856,6 +889,7 @@ export default function AllLeads({
       tier: (l) => tierF === "all" || (tierF === TOP ? TOP_TIER_SET.has(l.tier) : l.tier === tierF),
       line: (_l, d) => lineF === "all" || d.line === lineF,
       dyn: (_l, d) => dynF === "all" || d.dyn === dynF,
+      m365: (_l, d) => m365F === "all" || (m365F === "none" ? d.m365 === "" : d.m365 === m365F),
       industry: (_l, d) => (industryF === "all" || d.industry === industryF)
         && !(exclIndustries.length && d.industry && exclIndustries.includes(d.industry)),
       size: (_l, d) => sizeF === "all" || d.sizeKey === sizeF,
@@ -890,7 +924,7 @@ export default function AllLeads({
     };
     return t;
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ruleF, ruleFacts, periodSet, periodKind, fileMonthMap, inApolloF, verdictF, companyF, companyStats, contactF, levelF, fnF, dateF, statusF, q, kq, nq, rawIndex, standingF, laneF, readyOnly, sourceF, tierF, lineF, dynF, industryF, sizeF, apolloF, seqF, ownerF, planF, planSeqF, filesF, fileSet, fromT, toT, partnerKeys, exclIndustries, hideActive, visitedOnly, listFEff, listedKeys, whereF, seenF, seenMap]);
+  }, [ruleF, ruleFacts, periodSet, periodKind, fileMonthMap, inApolloF, verdictF, companyF, companyStats, contactF, levelF, fnF, dateF, statusF, q, kq, nq, rawIndex, standingF, laneF, readyOnly, sourceF, tierF, lineF, dynF, m365F, industryF, sizeF, apolloF, seqF, ownerF, planF, planSeqF, filesF, fileSet, fromT, toT, partnerKeys, exclIndustries, hideActive, visitedOnly, listFEff, listedKeys, whereF, seenF, seenMap]);
 
   // Each lead's filters are evaluated ONCE per change, recording whether it
   // passes all of them ("") or fails exactly one (that key) or more (null).
@@ -1023,6 +1057,20 @@ export default function AllLeads({
     return out;
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [leads, derived, tests, isDynLine]);
+  const m365Counts = useMemo(() => {
+    const out: Record<string, number> = { all: 0 };
+    if (!isM365Line) return out;
+    // NOT_M365 is a sentinel: a lead on another product line is not part of
+    // this breakdown at all, which is different from an M365 lead that
+    // matches none of the four ("none", counted and selectable).
+    const NOT_M365 = "\u0000";
+    for (const [k, n] of facet("m365", (_l, d) => (d.m365 === null ? NOT_M365 : d.m365 || "none")).entries()) {
+      if (k === NOT_M365) continue;
+      out[k] = n; out.all += n;
+    }
+    return out;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [leads, derived, tests, isM365Line]);
   const lineCounts = useMemo(() => [...facet("line", (_l, d) => d.line).entries()].sort((a, b) => b[1] - a[1]),
   // eslint-disable-next-line react-hooks/exhaustive-deps
   [leads, derived, tests]);
@@ -1169,6 +1217,7 @@ export default function AllLeads({
   if (tierF !== "all") chips.push({ label: tierF === TOP ? "Top tier" : tierF, clear: () => setTierF("all") });
   if (lineF !== "all") chips.push({ label: lineF, clear: () => { setLineF("all"); setDynF("all"); } });
   if (dynF !== "all") chips.push({ label: DYNAMICS_TAB_META[dynF].label, clear: () => setDynF("all") });
+  if (m365F !== "all") chips.push({ label: m365F === "none" ? "No M365 sub-category" : M365_TOPIC_META[m365F].label, clear: () => setM365F("all") });
   if (industryF !== "all") chips.push({ label: `Industry: ${industryF}`, clear: () => setIndustryF("all") });
   for (const x of exclIndustries) chips.push({ label: `Not ${x}`, clear: () => setExclIndustries((v) => v.filter((y) => y !== x)) });
   if (hideActive) chips.push({ label: "Hiding active in a sequence", clear: () => setHideActive(false) });
@@ -1522,7 +1571,7 @@ export default function AllLeads({
         </div>
         <div className="row">
           <span className="row-label">Narrow to</span>
-          <select className="field" aria-label="Product line" value={lineF} onChange={(e) => { setLineF(e.target.value); if (!/dynamics/i.test(e.target.value)) setDynF("all"); }}>
+          <select className="field" aria-label="Product line" value={lineF} onChange={(e) => { setLineF(e.target.value); if (!/dynamics/i.test(e.target.value)) setDynF("all"); if (!/m365|azure/i.test(e.target.value)) setM365F("all"); }}>
             <option value="all">Product line: any</option>
             {lineCounts.map(([k, n]) => <option key={k} value={k}>{k} ({n.toLocaleString()})</option>)}
           </select>
@@ -1531,6 +1580,14 @@ export default function AllLeads({
                     title="The Dynamics breakdown: Business Central / ERP, Sales / CRM / Customer Service, Everything else (F&O, supply chain)">
               <option value="all">All Dynamics 365 ({dynCounts.all.toLocaleString()})</option>
               {DYNAMICS_TAB_ORDER.map((k) => <option key={k} value={k}>{DYNAMICS_TAB_META[k].label} ({(dynCounts[k] || 0).toLocaleString()})</option>)}
+            </select>
+          )}
+          {isM365Line && (
+            <select className="field" aria-label="M365 view" value={m365F} style={{ width: "auto" }} onChange={(e) => setM365F(e.target.value as M365Topic | "all" | "none")}
+                    title="The M365 / Azure breakdown, the same four the Main Scanner shows: Azure & migrations, Licensing, Copilot, Security & device management. A lead matching none of the four is its own option, so the counts always add up.">
+              <option value="all">All M365 / Azure ({m365Counts.all.toLocaleString()})</option>
+              {M365_TOPIC_ORDER.map((k) => <option key={k} value={k}>{M365_TOPIC_META[k].label} ({(m365Counts[k] || 0).toLocaleString()})</option>)}
+              <option value="none">No sub-category ({(m365Counts.none || 0).toLocaleString()})</option>
             </select>
           )}
           <select className="field" aria-label="Outreach" value={contactF}
@@ -2411,6 +2468,7 @@ export default function AllLeads({
                     {d.line === NO_LINE ? <span className="muted">—</span> : <>
                       <span className="line-badge" style={LINE_STYLE[d.line] || { color: "var(--ink-2)", background: "var(--surface-sunken)" }}>{d.line}</span>
                       {d.dyn && <div style={{ fontSize: 10.5, marginTop: 4, color: (LINE_STYLE[d.line] || {}).color }}>{DYNAMICS_TAB_META[d.dyn].label}</div>}
+                      {d.m365 && <div style={{ fontSize: 10.5, marginTop: 4, color: (LINE_STYLE[d.line] || {}).color }}>{M365_TOPIC_META[d.m365 as M365Topic].label}</div>}
                     </>}
                   </td>
                   <td data-col="stands" title={WHERE_META[d.where].hint} style={{ minWidth: 170 }}>
