@@ -9685,3 +9685,35 @@ cover them (`sequence-cleaner` 69, `reps-live` 24, `carly-login-live` 14,
   `.catch(() => {})`, then the nav button. `reps-live` has a `nav()` helper,
   so it is one line there rather than per call site. Not a loosened
   assertion anywhere: every check is unchanged and still passes.
+
+### 2026-12-07: Add to list looked dead because the button never said why
+
+Per Jack: "need to be able to add to a list", then "i want to be able to add a
+bunch of leads to a list basically that is all". **Nothing was missing** — All
+leads' bulk bar has had the control the whole time, `onAddToList` is wired
+(`App.tsx:1833`), and the flow works end to end. The defect was that it reads
+as a dead button.
+
+Measured live before touching anything: the dropdown defaults to "＋ New
+list…", which leaves `newListName` empty, so
+`disabled={(!listTarget && !newListName.trim()) || …}` holds the button greyed
+with **nothing on screen explaining it**. Click it, nothing happens. Type a
+name and it enables (`disabled: true → false`, then "Added 2 to 'Dec test'").
+
+Copy only, no behaviour change: a `title` on the button naming the actual
+reason (unnamed list / no leads matched / ready), and a visible
+"← name it, or pick a list" hint beside it while that is the blocker, which
+clears the moment a name is typed or a list is picked. A hover title alone
+would have been easy to miss, which is how this survived.
+
+**The real path, for the record:** All leads → Leads → set the filters (period
+strip is multi-select; Product line; the Dynamics view dropdown appears when
+Dynamics is picked; Grade switch) → the bulk bar reads "N matched · actions
+apply to all, or tick rows" → pick a list or name a new one → "Add N to list"
+→ Export, or open it in Lists.
+
+Suite `add-to-list-live` (9): the control renders, the button starts disabled,
+the hint and the title both say why, typing a name enables it, the hint clears,
+the leads land on the list, no page errors. Regression after: all-leads 54/54,
+dynamics-filter-live 10/10, month-count-by-live 10/10, lead-chat-live 33/33,
+list-apollo-live 56/56, campaign-lists-live 11/11.

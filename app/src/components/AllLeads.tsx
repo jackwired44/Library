@@ -2113,7 +2113,16 @@ export default function AllLeads({
             </select>
             {!listTarget && <input className="field" placeholder="List name" aria-label="New list name" value={newListName}
                                    onChange={(e) => setNewListName(e.target.value)} style={{ width: 150 }} />}
+            {/* Per Jack, 2026-12-07: "need to be able to add to a list". The
+                button was already here and working, but with the dropdown on
+                "＋ New list…" and the name box empty it sits disabled with
+                nothing saying why — it reads as a dead button. Say why. */}
             <button className="btn btn-sm btn-secondary" disabled={(!listTarget && !newListName.trim()) || !(selected.size || filtered.length)}
+                    title={!listTarget && !newListName.trim()
+                      ? "Name the new list first, or pick an existing one from the dropdown."
+                      : !(selected.size || filtered.length)
+                      ? "No leads match the filters you have on."
+                      : "Adds these leads to the list. Download or edit it in Lists."}
                     onClick={() => {
                       const picked = selected.size ? selectedLeads : filtered;
                       const res = onAddToList(picked.map((l) => ({ row: listRowForLead(l, apolloIndex), scanner: l.source })),
@@ -2125,6 +2134,9 @@ export default function AllLeads({
                     }}>
               Add {(selected.size || filtered.length).toLocaleString()} to list
             </button>
+            {!listTarget && !newListName.trim() && !listNotice && (
+              <span className="muted" aria-label="List name needed" style={{ fontSize: 12 }}>← name it, or pick a list</span>
+            )}
             {listNotice && <span style={{ color: "var(--success, #1F7A4D)" }} aria-label="List notice">{listNotice}</span>}
           </>
         )}
