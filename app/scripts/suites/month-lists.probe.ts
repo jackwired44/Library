@@ -155,14 +155,17 @@ ok("a year slug cannot collide with a month slug",
   monthListSlug("2026", { grade: "bad" }, "year") !== monthListSlug("2026-11", { grade: "bad" }, "month"));
 ok("years are listed before months", planned[0].scope === "year" && planned[planned.length - 1].scope === "month");
 
-// Two years of data, which is what Jack has ("for now 2025 2026").
-lead("2025-11", "strong", "dynamics");
+// Two years of data. Re-pointed 2026-12-08: this used 2025-11, which the
+// April 2026 floor now correctly refuses to plan (Jack: "april 2026 should
+// be th oldest"). The assertion is unchanged — two years must not merge into
+// one pile — so it moved to two years that are both in range.
+lead("2027-02", "strong", "dynamics");
 const twoYears = plannedMonthLists(leads, facts);
 const yrs = [...new Set(twoYears.filter((p) => p.scope === "year").map((p) => p.periodKey))].sort();
-ok("each year gets its own list, not one merged pile", yrs.join(",") === "2025,2026", yrs.join(","));
-ok("  ...and the 2026 count did not absorb 2025",
+ok("each year gets its own list, not one merged pile", yrs.join(",") === "2026,2027", yrs.join(","));
+ok("  ...and the 2027 count did not absorb 2026",
   twoYears.find((p) => p.slug === "year:2026:dynamics")?.count === 2
-  && twoYears.find((p) => p.slug === "year:2025:dynamics")?.count === 1);
+  && twoYears.find((p) => p.slug === "year:2027:dynamics")?.count === 1);
 
 /* ---- a lead with no knowable year gets no year list ------------------- */
 ok("the before-May-2026 bucket has no year to file under", yearOfMonth("0000-00~") === "");

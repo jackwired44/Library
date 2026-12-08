@@ -15,6 +15,7 @@ import { apolloDetailOf, NEEDS, STATUS_META, STATUS_ORDER, type Status } from ".
 import ListPushPanel from "./ListPushPanel";
 import { leadsDueForApollo } from "./ApolloSyncPanel";
 import { confirmAction } from "../lib/confirmBox";
+import { EARLIEST_LIST_PERIOD, listsBeforeCutoff, periodLabel } from "../lib/monthLists";
 import type { ApolloRosterEntry } from "../lib/apolloRoster";
 import type { FoundSequence } from "../lib/apolloLive";
 import { ComparePanel, SequencePicker, compareRow, knownSequenceNames, sequenceOnly, staleReason } from "./ListSequenceCompare";
@@ -155,6 +156,11 @@ export default function ListsView({ lists, loading, error, onRename, onDelete, o
   /** What the last "Build month lists" run did. */
   const [monthNote, setMonthNote] = useState("");
   const monthListCount = useMemo(() => lists.filter((l) => l.monthListSlug).length, [lists]);
+  // Per Jack 2026-12-08: "need to delete any lists prior to april 2026",
+  // "april 2026 should be th oldest". A year list is kept while any of it is
+  // in range, so 2026 stays and 2025 goes — see listPeriodMonth.
+  const oldLists = useMemo(() => listsBeforeCutoff(lists), [lists]);
+  const cutoffLabel = periodLabel(EARLIEST_LIST_PERIOD, "month");
   const known = useMemo(() => knownSequenceNames(leads, roster), [leads, roster]);
   const comparing = lists.find((l) => l.id === comparingId && l.targetSequence) ?? null;
   const compared = useMemo(() => {
@@ -252,6 +258,22 @@ export default function ListsView({ lists, loading, error, onRename, onDelete, o
               title="Creates a smart list for every month AND every year that has leads, split by product line, plus a Bad Leads list for each. A list that already exists is left alone — nothing is duplicated or overwritten.">
               ＋ Build month &amp; year lists
             </button>
+            {oldLists.length > 0 && (
+              <button className="btn btn-sm btn-danger" aria-label="Delete lists before the cutoff"
+                onClick={async () => {
+                  const names = oldLists.slice(0, 12).map((l) => l.name).join("\n");
+                  const more = oldLists.length > 12 ? `\n…and ${oldLists.length - 12} more` : "";
+                  if (!(await confirmAction(
+                    `Delete ${oldLists.length} list${oldLists.length === 1 ? "" : "s"} from before ${cutoffLabel}?\n\n${names}${more}\n\nThis only removes the lists — every lead stays in All leads, History and the Lead Library. This can't be undone.`,
+                    "Delete lists",
+                  ))) return;
+                  for (const l of oldLists) onDelete(l.id);
+                  setMonthNote(`Deleted ${oldLists.length} list${oldLists.length === 1 ? "" : "s"} from before ${cutoffLabel}. New ones stop at ${cutoffLabel}, so they will not come back.`);
+                }}
+                title={`Removes every list whose month or year ends before ${cutoffLabel}. ${cutoffLabel} itself is kept. A list you built by hand has no month, so it is never touched. The leads themselves are not deleted.`}>
+                🗑 Delete {oldLists.length} before {cutoffLabel}
+              </button>
+            )}
           </div>
           {monthNote && <div style={{ marginTop: 6, fontSize: 12.5 }}>{monthNote}</div>}
         </div>

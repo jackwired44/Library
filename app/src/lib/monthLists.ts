@@ -104,6 +104,40 @@ export function yearOfMonth(monthKey: string): string {
 }
 
 /**
+ * The oldest period a list is kept for. Per Jack, 2026-12-08: "need to
+ * delete any lists prior to april 2026", then "april 2026 should be th
+ * oldest" — so April 2026 itself stays and everything before it goes.
+ *
+ * It is used TWICE on purpose: `plannedMonthLists` will not build a list
+ * older than this, and `listsBeforeCutoff` finds the ones already stored.
+ * Deleting without the first half would be pointless — the next "Build
+ * month & year lists" click would put every one of them straight back.
+ */
+export const EARLIEST_LIST_PERIOD = "2026-04";
+
+/** The month a list covers, for the cutoff test. A month list answers its
+ *  own month; a YEAR list answers its last month, because a year is kept
+ *  while any part of it is in range (2026 straddles April, so it stays).
+ *  A list with no period — one built by hand — has only its created date,
+ *  which is the only date it can honestly be judged on. */
+export function listPeriodMonth(l: LeadList): string {
+  const slug = monthListSlugOf(l);
+  const m = slug ? /^(month|year):([^:]+):/.exec(slug) : null;
+  if (m) return m[1] === "year" ? `${m[2]}-12` : m[2];
+  return typeof l.createdAt === "string" ? l.createdAt.slice(0, 7) : "";
+}
+
+/** Every stored list whose period ends before `cutoff` (default April 2026).
+ *  A list with no readable period is never returned — it is not evidence of
+ *  being old, and guessing would delete something Jack built by hand. */
+export function listsBeforeCutoff(lists: LeadList[], cutoff = EARLIEST_LIST_PERIOD): LeadList[] {
+  return lists.filter((l) => {
+    const p = listPeriodMonth(l);
+    return !!p && /^\d{4}-\d{2}$/.test(p) && p < cutoff;
+  });
+}
+
+/**
  * Every month list that SHOULD exist, given the leads on file.
  *
  * Built from the same `RuleFacts` the rules themselves match on, so a
@@ -127,6 +161,16 @@ export function plannedMonthLists(leads: StoredLead[], facts: Map<string, RuleFa
       : f.verdict === "strong" && MONTH_LIST_LINES.includes(f.product) ? f.product
       : "";
     if (!slug) continue;
+    // The floor, applied where the list is PLANNED rather than where it is
+    // written, so neither a month nor a year list can be rebuilt after the
+    // cleanup removes it. A year is kept while any of it is in range, so
+    // 2026 survives (it straddles April) and 2025 does not.
+    // Only a genuinely dated month is judged. The "nothing could date it"
+    // bucket ("0000-00~") sorts before the floor as a string, which would
+    // drop it silently — but calling an undatable lead older than April
+    // 2026 is the same invention yearOfMonth already refuses to make. It
+    // keeps its month list; listsBeforeCutoff spares it for the same reason.
+    if (/^\d{4}-\d{2}$/.test(f.arrivalMonth) && f.arrivalMonth < EARLIEST_LIST_PERIOD) continue;
     bump("month", f.arrivalMonth, slug);
     bump("year", yearOfMonth(f.arrivalMonth), slug);
   }

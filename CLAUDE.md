@@ -9815,3 +9815,57 @@ case before the fix. Regression: note-refresh-live 19/19,
 note-refresh-button-live 13/13, dynamics-filter-live 10/10, all-leads 54/54,
 review-fixes 51/51, lead-store 78/78, m365-topics-live 25/25, isolation
 26/26, qualification 72/72, previous-note-live 12/12, grade-move 23/23.
+
+### 2026-12-08: lists before April 2026 are deleted, and cannot rebuild
+
+Per Jack: "need to delete any lists prior to april 2026", then **"april 2026
+should be th oldest"** — so April 2026 itself is KEPT and everything before
+it goes. Lists live in the viewer's own IndexedDB, so nothing outside the
+browser can delete them; this is a control in the app.
+
+**It is two halves, and the second is the one that makes it work.**
+`EARLIEST_LIST_PERIOD` (`lib/monthLists.ts`) is used twice:
+- **`listsBeforeCutoff`** finds the lists already stored, for the Lists
+  button "🗑 Delete N before Apr 2026" — a confirm naming up to 12 of them
+  and stating that the leads themselves are untouched.
+- **`plannedMonthLists` refuses to plan one below the floor.** Without this
+  the delete would be pointless: the next "Build month & year lists" click
+  would put every one of them straight back.
+
+**A year list is judged on its LAST month** (`listPeriodMonth`), so a year
+is kept while any of it is in range: **2026 stays** (it straddles April),
+2025 goes. A month list answers its own month.
+
+**Two kinds of list are never touched, both deliberately:**
+- One built by hand has no period. Its only date is `createdAt`, and the
+  platform did not exist before April 2026, so no hand-built list can
+  honestly be called old — `listsBeforeCutoff` requires a readable period
+  rather than guessing.
+- The **"nothing could date it" bucket** (`0000-00~`). It sorts before the
+  floor as a string, so the first pass dropped it silently — caught by
+  `month-lists` failing, not by reading the code. Calling an undatable lead
+  older than April 2026 is exactly the invention `yearOfMonth` already
+  refuses to make, so the floor now only judges a real `YYYY-MM` and BOTH
+  halves spare it.
+
+**A real pre-existing bug this was the first thing to trigger.** `App.tsx`'s
+`onDelete` read `leadListsRef.current`, and a ref only moves on a commit —
+so deleting four lists in one tick had all four calls read the same array
+and the last write won. IndexedDB got all four deletes; the screen lost one.
+The live suite caught it exactly that way: every "is gone" check failed
+while "still gone after a reload" passed. Now a functional updater, which is
+the pattern every other rapid-fire mutator in `App.tsx` already uses and
+still sees post-dialog state (the reason the ref was introduced on 10-29).
+
+Suites: `list-cutoff` (21, node — the boundary inclusive both ways, the year
+straddle, the hand-built and undatable spares, and that nothing planned
+would be deleted again) and `list-cutoff-live` (19, real IndexedDB: seven
+lists planted, the button names 4 not 7, the confirm names what goes, the
+four vanish, the three stay, and all of it survives a reload). **Three
+`month-lists` assertions were re-pointed, not loosened** — all three were
+mine from 12-04 and used fixtures dated below the new floor; the two-year
+check moved from 2025/2026 to 2026/2027 and asserts the same thing (years
+must not merge), and the undatable one now passes because the floor was
+corrected rather than the test. Regression: month-lists 40/40,
+month-lists-live 21/21, campaign-lists-live 11/11, list-delete-live 9/9,
+list-apollo-live 56/56, review-fixes 51/51.

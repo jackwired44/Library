@@ -1773,7 +1773,13 @@ export default function App() {
               const updated = next.find((l) => l.id === id);
               if (updated) persistLeadList(updated);
             }}
-            onDelete={(id) => { setLeadLists(deleteLeadList(leadListsRef.current, id)); deleteLeadListFromDB(id); }}
+            // Functional updater, not leadListsRef: a ref only moves on a
+            // commit, so deleting several in one tick (Lists' "delete every
+            // list before the cutoff") had all of them read the same array
+            // and the last write won — IndexedDB lost all four, the screen
+            // lost one. Reading prev is the pattern every other rapid-fire
+            // mutator here already uses, and it still sees post-dialog state.
+            onDelete={(id) => { setLeadLists((prev) => deleteLeadList(prev, id)); deleteLeadListFromDB(id); }}
             onRemoveRow={(listId, rowKey) => {
               const next = removeRowFromList(leadListsRef.current, listId, rowKey);
               setLeadLists(next);
