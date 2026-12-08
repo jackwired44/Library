@@ -626,26 +626,52 @@
   ];
 
   // ---------- actions planning (pure) ----------
-  // decisions: {uid: {action:'remove'|'keep'|'move'|'followup'|'skip', moveTo, note, finishElsewhere}}
+  // decisions: {uid: {action:'remove'|'keep'|'move'|'followup'|'skip', moveTo, note,
+  //   mode:'finish'|'remove'   how to take them out of the checked sequence (default finish),
+  //   others:{sequenceId:'keep'|'finish'|'remove'}   their other active/paused sequences,
+  //   finishElsewhere (older saves: true = finish in every other sequence)}}
+  // Finish = Apollo "stop": steps stop, history stays. Remove = Apollo "remove": the enrollment is deleted.
+  const apolloMode = (m) => (m === "remove" ? "remove" : "stop");
+  function otherEnrollments(p) {
+    const byId = new Map(((p.totals && p.totals.activeElsewhere) || []).map((e) => [e.sequenceId, e]));
+    const seen = new Set(), out = [];
+    for (const f of (p.findings || []).filter((x) => x.rule === 12 && x.sequenceId)) {
+      if (seen.has(f.sequenceId)) continue;
+      seen.add(f.sequenceId);
+      const e = byId.get(f.sequenceId) || {};
+      out.push({ sequenceId: f.sequenceId, contactId: f.apolloContactId || null, name: e.name || "", status: e.status || "", step: e.step ?? null });
+    }
+    return out;
+  }
+  function otherChoice(d, sequenceId) {
+    const o = (d && d.others) || {};
+    return o[sequenceId] || (d && d.finishElsewhere ? "finish" : "keep");
+  }
   function planActions(people, decisions, target, opts) {
-    const o = opts || {};
     const byUid = new Map(people.map((p) => [p.uid, p]));
-    const plan = { removeHere: [], finishElsewhere: [], moveTo: [], tagged: [], kept: [], skipped: [] };
-    const targetMode = o.targetEverSent ? "stop" : "remove";
+    const plan = { removeHere: [], finishElsewhere: [], moveTo: [], tagged: [], kept: [], skipped: [], noSequenceLeft: [], alreadyOut: [] };
     for (const [uid, d] of Object.entries(decisions || {})) {
       const p = byUid.get(uid);
       if (!p || !d) continue;
       const item = { uid, name: p.name, email: p.email, company: p.company, contactId: p.targetContactId || p.apolloId, note: d.note || "" };
-      if (d.action === "remove" || d.action === "move") plan.removeHere.push({ ...item, mode: targetMode, reason: d.note || p.primaryReason || "Sequence Hygiene" });
+      const out = d.action === "remove" || d.action === "move";
+      // Already finished, removed or otherwise out of the checked sequence in Apollo: leave as is, nothing to write.
+      const outAlready = !!p.targetStatus && !["active", "paused"].includes(p.targetStatus);
+      if (out && outAlready) plan.alreadyOut.push({ ...item, status: p.targetStatus, reason: p.targetReason || "" });
+      if (out && !outAlready) plan.removeHere.push({ ...item, mode: apolloMode(d.mode), choice: d.mode === "remove" ? "remove" : "finish", reason: d.note || p.primaryReason || "Sequence Hygiene" });
       if (d.action === "move") plan.moveTo.push({ ...item, sequenceId: d.moveTo, mailbox: p.targetMailbox || null });
       if (d.action === "followup") plan.tagged.push(item);
       if (d.action === "keep") plan.kept.push(item);
       if (d.action === "skip") plan.skipped.push(item);
-      if (d.finishElsewhere) {
-        for (const f of p.findings.filter((x) => x.rule === 12 && x.sequenceId)) {
-          plan.finishElsewhere.push({ ...item, contactId: f.apolloContactId || item.contactId, sequenceId: f.sequenceId, reason: `Finished by Sequence Hygiene: being handled in "${target.name}"` });
-        }
+      const others = otherEnrollments(p);
+      let stillIn = 0;
+      for (const e of others) {
+        const c = otherChoice(d, e.sequenceId);
+        if (c === "keep") { stillIn++; continue; }
+        plan.finishElsewhere.push({ ...item, contactId: e.contactId || item.contactId, sequenceId: e.sequenceId, step: e.step, mode: apolloMode(c), choice: c,
+          reason: d.note || (out ? `Finished by Sequence Hygiene: taken out of "${target.name}" too` : `Finished by Sequence Hygiene: being handled in "${target.name}"`) });
       }
+      if (out && d.action !== "move" && others.length && !stillIn) plan.noSequenceLeft.push(item);
     }
     return plan;
   }
@@ -738,11 +764,31 @@
     return [...groups.values()].sort((a, b) => (a.step ?? 999) - (b.step ?? 999) || a.typeLabel.localeCompare(b.typeLabel));
   }
 
+  // Follow-up marks for highlighting in a check: the Apollo Follow Up stage, and any call disposition
+  // someone logged (every outcome except No answer; a call with no disposition carries none).
+  function followUpMarks(p, cfg) {
+    const stageName = p && p.stageId ? ((cfg && cfg.allStages) || {})[p.stageId] || ((cfg && cfg.okStages) || {})[p.stageId] || "" : "";
+    const followStage = /follow\s*up/i.test(stageName) ? stageName : "";
+    const labels = (cfg && cfg.outcomeLabels) || {};
+    const noAnswer = cfg && cfg.outcomes && cfg.outcomes.noAnswer;
+    const seen = new Map();
+    for (const c of (p && p.calls) || []) {
+      if (!c.outcomeId || c.outcomeId === noAnswer) continue;
+      const label = labels[c.outcomeId] || "Unknown disposition";
+      const prev = seen.get(label);
+      const at = toMs(c.at) || 0;
+      seen.set(label, { label, count: (prev ? prev.count : 0) + 1, at: Math.max(prev ? prev.at : 0, at) });
+    }
+    const dispositions = [...seen.values()].sort((a, b) => b.at - a.at);
+    return { followStage, dispositions, any: !!followStage || dispositions.length > 0 };
+  }
+
   const api = {
+    followUpMarks,
     lc, normEmail, emailDomain, normDomain, companyKey, nameKey, isFree, toMs, fmtDur,
     adaptApolloContact, adaptApolloCall, adaptApolloMessage, adaptOutlookMail, adaptCalendarEvent, adaptEchoMeeting,
     adaptSwitchboardCompany, adaptHubspotCompany, adaptHubspotDeal, adaptHubspotContact, splitCallNote,
-    analyzeCallSummary, classifyCall, productFit, hasKeyword, evaluateRun, touchpoints, planActions, toCsv,
+    analyzeCallSummary, classifyCall, productFit, hasKeyword, evaluateRun, touchpoints, planActions, otherEnrollments, otherChoice, toCsv,
     adaptApolloTask, groupTasksByStep, callsFromSummary, TASK_TYPE_LABEL,
     CONTACT_COLS, TOUCH_COLS, STATUS_LABEL, STATUS_RANK, RULE_LABEL, RULES, isContactMade,
   };

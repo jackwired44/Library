@@ -1,0 +1,312 @@
+// Prompt generator: takes a live Apollo prompt (or a blank one) and makes a version aimed at one
+// Wired CIO product area or service. No AI and no network here. Apollo's AI writes the email from
+// the prompt, so the prompt is where the angle belongs. Pure functions, made-up data in tests.
+(function (root) {
+  "use strict";
+
+  const LINES = { broad: "Broad (generic)", dynamics365: "Dynamics 365", m365Tenant: "M365 / Azure", services: "Wired CIO services" };
+
+  // Starter angles. Wording follows Jack's copy rules: no fear, no urgency, none of the banned words.
+  const DEFAULT_ANGLES = [
+    // Broad angles: for a list where the exact need isn't known yet.
+    { id: "dyn-any", line: "broad", name: "Dynamics 365 (any module)", audience: "Owners and operations, finance or sales leaders at small and midsize companies that have looked at Dynamics or have outgrown their current systems",
+      pains: "Finance, sales and operations spread across separate tools; workarounds and spreadsheets filling the space between them",
+      outcomes: "One Microsoft platform for the parts of the business that matter most, set up around how the team already works",
+      proof: "Wired CIO is a Microsoft Solutions Partner that implements and supports Dynamics 365, from Business Central to Sales",
+      cta: "Ask whether Dynamics is on their radar now or down the road" },
+    { id: "ms-partner", line: "broad", name: "Microsoft partner (whole ecosystem)", audience: "Owners and IT leaders at small and midsize companies that run on Microsoft",
+      pains: "Several vendors for licensing, support and projects, and nobody looking at the Microsoft setup as a whole",
+      outcomes: "One partner across Microsoft 365, Azure, business systems and licensing, from day to day support to bigger projects",
+      proof: "Wired CIO is a Microsoft Solutions Partner that covers the whole Microsoft ecosystem for small and midsize businesses",
+      cta: "Ask who they lean on for Microsoft today, in-house or a partner" },
+    { id: "m365-support", line: "broad", name: "M365 ongoing support", audience: "Owners, office managers and IT leads at companies on Microsoft 365",
+      pains: "Microsoft 365 questions, user changes and licensing handled by whoever has time; nobody owning the setup",
+      outcomes: "A partner that handles day to day Microsoft 365 support, licensing and changes, so the team can focus on their work",
+      proof: "Wired CIO supports Microsoft 365 day to day and stays on as the business grows",
+      cta: "Ask how they handle Microsoft 365 support today, internal or a third party" },
+    { id: "bc", line: "dynamics365", name: "Business Central / ERP", audience: "Owners, CFOs and controllers at companies running QuickBooks, Sage, NAV or GP",
+      pains: "Month-end close takes too long; inventory, finance and sales live in separate tools; an old on-prem ERP nobody wants to touch",
+      outcomes: "One system for finance, inventory and orders; a cleaner close; reporting without exporting to Excel",
+      proof: "Wired CIO builds Business Central around how the business already works instead of forcing a generic setup",
+      cta: "Ask if a 15 minute look at how they close the month today is worth it" },
+    { id: "crm", line: "dynamics365", name: "Dynamics 365 Sales / CRM", audience: "Sales leaders and owners at companies tracking deals in spreadsheets or a CRM the team ignores",
+      pains: "Pipeline lives in spreadsheets and inboxes; reps don't update the CRM; forecasting is guesswork",
+      outcomes: "A CRM the team actually uses, tied into Outlook and Teams, with a forecast leadership trusts",
+      proof: "Wired CIO sets Dynamics 365 Sales up around the real sales process, then trains the team on it",
+      cta: "Ask how they track deals today" },
+    { id: "fo", line: "dynamics365", name: "Finance & Operations / Supply Chain", audience: "Operations and finance leaders at multi-entity or distribution companies",
+      pains: "Multiple entities, warehouses or currencies stitched together by hand",
+      outcomes: "One view across entities and locations; planning that matches demand",
+      proof: "Wired CIO scopes Finance & Operations projects in phases so the business keeps running during the move",
+      cta: "Ask which part of operations takes the most manual work" },
+    { id: "lic", line: "m365Tenant", name: "M365 licensing / CSP", audience: "IT managers and finance leads paying for Microsoft 365 direct or through a reseller",
+      pains: "Paying for licenses nobody uses; the wrong plan mix; no one reviewing the bill",
+      outcomes: "The right plans for each role, billing through one partner, a regular license review",
+      proof: "Wired CIO is a Microsoft partner and reviews licensing against how people actually work",
+      cta: "Offer a no-cost license review of their current Microsoft 365 setup" },
+    { id: "azure", line: "m365Tenant", name: "Azure migration & billing", audience: "IT leaders with servers on-site or in a data center, or with a large Azure bill",
+      pains: "Aging servers; a data center lease or VMware renewal coming up; an Azure bill that keeps growing",
+      outcomes: "A planned move to Azure in stages; a bill that matches what is actually used",
+      proof: "Wired CIO plans the move workload by workload and stays on to manage it afterward",
+      cta: "Ask what is still running on-site today" },
+    { id: "g2m", line: "m365Tenant", name: "Google Workspace to Microsoft 365", audience: "Companies on Google Workspace that are moving or have moved key teams to Microsoft",
+      pains: "Half the company on Google, half on Microsoft; files and calendars in two places",
+      outcomes: "Everyone on one platform with mail, files and calendars moved over without downtime",
+      proof: "Wired CIO handles the move end to end, including training so people are comfortable on day one",
+      cta: "Ask whether a move to Microsoft 365 is on their list this year" },
+    { id: "docai", line: "m365Tenant", name: "Azure apps & Document Intelligence", audience: "Operations leaders buried in paperwork: invoices, forms, contracts",
+      pains: "People retyping data from PDFs and forms into other systems",
+      outcomes: "Documents read and routed automatically into the systems they already use",
+      proof: "Wired CIO builds custom apps on Azure around one specific process first, then grows from there",
+      cta: "Ask which document their team handles the most by hand" },
+    { id: "managed", line: "services", name: "Managed IT", audience: "Owners and office managers at 20 to 250 person companies without a full IT team",
+      pains: "IT handled by whoever is most technical; slow fixes; no plan for growth",
+      outcomes: "A responsive help desk plus executive-level IT planning, for a predictable monthly cost",
+      proof: "Wired CIO gives small and midsize businesses the IT leadership large companies take for granted",
+      cta: "Ask who handles IT for them today" },
+    { id: "comanaged", line: "services", name: "Co-Managed IT", audience: "IT managers and small internal IT teams who are stretched",
+      pains: "A small internal team covering help desk, projects and planning all at once",
+      outcomes: "Extra hands for projects and coverage, while the internal team stays in charge",
+      proof: "Wired CIO works alongside internal IT instead of replacing it",
+      cta: "Ask which projects keep getting pushed back" },
+    { id: "security", line: "services", name: "Security & compliance", audience: "Owners and IT leads facing customer security questionnaires, insurance renewals or audits",
+      pains: "Security questionnaires from customers and insurers that take days to answer",
+      outcomes: "A clear security setup in Microsoft 365, documented and ready for questionnaires and audits",
+      proof: "Wired CIO sets up and documents Microsoft security tools the company already pays for",
+      cta: "Ask how they handle security questionnaires today" },
+    { id: "backup", line: "services", name: "Backup & disaster recovery", audience: "Owners and IT leads who want confidence their data can come back",
+      pains: "Backups that have never been tested; no written recovery plan",
+      outcomes: "Tested backups and a written plan everyone understands",
+      proof: "Wired CIO tests restores on a schedule instead of assuming backups work",
+      cta: "Ask when they last restored something from backup" },
+    { id: "automation", line: "services", name: "Custom builds & automation", audience: "Leaders whose team runs on workarounds between tools",
+      pains: "Copy and paste between systems; approvals by email; tools that don't talk to each other",
+      outcomes: "Workflows that move data between systems on their own, built around how the team works",
+      proof: "Wired CIO builds integrations and Power Platform workflows tailored to the business",
+      cta: "Ask which task their team repeats most every week" },
+  ];
+
+  // Word ranges for the email the AI writes. Each replaces any word count the starting prompt sets.
+  const LENGTH_RANGES = { short: [50, 70], standard: [70, 90] };
+  const LENGTHS = {
+    short: "Keep the email between 50 and 70 words, in two short paragraphs. This replaces any word count set above.",
+    standard: "Keep the email between 70 and 90 words, in three short paragraphs. This replaces any word count set above.",
+  };
+  /** The word count a prompt sets for itself, read from its own text: { min, max } or null. */
+  function wordLimitOf(text) {
+    const t = String(text || "");
+    let m = t.match(/(\d{2,3})\s*(?:to|-|–)\s*(\d{2,3})\s*words/i);
+    if (m) return { min: +m[1], max: +m[2] };
+    m = t.match(/(?:under|no more than|max(?:imum)?(?: of)?|at most|up to)\s*(\d{2,3})\s*words/i) || t.match(/(\d{2,3})\s*words?\s*(?:max(?:imum)?|or less|or fewer|total)/i);
+    return m ? { min: null, max: +m[1] } : null;
+  }
+  // How the email ends. One is always picked; "question" is the default.
+  const CTAS = {
+    statement: "End with an open-ended statement, not a question. Leave the door open in plain words, for example that they can reach out whenever the timing makes sense. No meeting request.",
+    statementQuestion: "End with a short open-ended statement, then one short open question that grows out of what this email said. Write the question fresh for this person and do not assume how they work today or what they use.",
+    question: "End with one short, open question that grows out of what this email said. Write it fresh for this person. Do not assume how they work today or what they use, and do not ask for a meeting.",
+    soft: "End with a soft offer to share more, no meeting request.",
+    call: "End by proposing a short call, low pressure, whenever it makes sense for them. No specific day or time, no booking link.",
+  };
+  const CTA_LABELS = { statement: "Open statement", statementQuestion: "Statement + question", question: "Question", soft: "Soft offer", call: "Propose a call" };
+
+  // Per Jack: never hand the AI a scripted, assumption-baked question. Without a picked close, it
+  // writes its own open question from what the email said.
+  const CLOSE_DEFAULT = CTAS.question;
+  // Per Jack: the email has to read like a person wrote it.
+  const HUMAN = "Write it like a person typing a quick note to one other person: plain words, short sentences, contractions are fine. No dashes of any kind (no em dash, no en dash, no hyphen used as a pause); use a period or a comma instead. No bullet points, no exclamation marks, no colons or semicolons in sentences, no buzzwords, and nothing that reads as written by AI. Never say this is a final attempt, a last note or one more shot. Never state the sender's job title, position or role; that is in the signature. Never end with a signature, a sign off name or the sender's name; stop after the last sentence. Avoid these worn phrases: juggling, running smoothly, worth exploring, thought it made sense to connect, reaching out, circle back, touch base.";
+  const ONE_AREA = "Tie the email to this area only. Do not list other Wired CIO services.";
+  const MANY_AREAS = "Lead with the one area that best fits this person's title, company and industry. Mention one other at most, briefly. Do not list them all, and do not list other Wired CIO services.";
+  // Dynamics is only named when a Dynamics angle is picked. Otherwise systems and platforms stay general.
+  const DYN_RE = /dynamics|business central|\bd365\b|\berp\b|\bcrm\b/i;
+  const isDynamicsAngle = (a) => a && (a.line === "dynamics365" || a.id === "dyn-any" || DYN_RE.test(a.name || ""));
+  const NO_DYNAMICS = "Do not mention Microsoft Dynamics, Business Central or any Dynamics product by name, even if the prompt above does. Speak to their systems and platforms in general terms instead.";
+  /** Take Dynamics wording out of copied prompt text when no Dynamics angle is picked. Returns { text, n }. */
+  function scrubDynamics(text) {
+    let n = 0;
+    const DYN = String.raw`(?:Microsoft\s+)?(?:Dynamics(?:\s*365)?(?:\s+(?:Business Central|Sales|CRM|Finance(?:\s+and\s+Operations)?))?|Business Central|D365)`;
+    let t = String(text || "")
+      .replace(new RegExp(String.raw`,?\s*(?:such as|like|including|for example)\s+${DYN}\b`, "gi"), () => { n++; return ""; })
+      .replace(new RegExp(String.raw`\b${DYN}\b`, "gi"), () => { n++; return "Microsoft systems and platforms"; });
+    if (n) t = t.replace(/[ \t]{2,}/g, " ").replace(/ +([,.?!])/g, "$1").replace(/,\s*,/g, ",");
+    return { text: t, n };
+  }
+  // From = Jack, Carly or Both swaps the other rep's name in the starting prompt's own text, so the copy never says "I, Carly"
+  // when Jack is sending. Pronouns are switched only inside a sentence that names the rep.
+  const REP_PRONOUNS = { jack: { him: "him", his: "his", he: "he", her: "him", she: "he" }, carly: { him: "her", his: "her", he: "she", her: "her", she: "she" }, both: { him: "them", his: "their", he: "they", her: "them", she: "they" } };
+  function swapSender(text, sender) {
+    const pro = REP_PRONOUNS[sender];
+    if (!pro) return { text: String(text || ""), n: 0 };
+    const name = sender === "jack" ? "Jack" : sender === "carly" ? "Carly" : "{{sender_first_name}}";
+    let n = 0;
+    const out = String(text || "").split(/(?<=[.!?\n])/).map((sent) => {
+      if (!/\b(?:Jack|Carly)\b/.test(sent)) return sent;
+      let t = sent.replace(/\b(?:Jack|Carly)\b/g, (m) => { if (m !== name) n++; return name; });
+      t = t.replace(/\b(him|his|he|her|she)\b/gi, (m) => {
+        const r = pro[m.toLowerCase()];
+        if (!r || r === m.toLowerCase()) return m;
+        n++;
+        return m[0] === m[0].toUpperCase() ? r[0].toUpperCase() + r.slice(1) : r;
+      });
+      return t;
+    }).join("");
+    return { text: out, n };
+  }
+  const FOCUS_START = "### Focus for this version";
+  const FOCUS_END = "### End of focus";
+  const USER_START = "Angle for this email:";
+  // Who the email is from. "both" is for a sequence that sends from Jack's and Carly's mailboxes:
+  // Apollo fills {{sender_first_name}} with whichever rep's mailbox sends that email.
+  // Each rep's voice, built from how they actually write: their own hand-written Outlook emails
+  // (Jack's follow-ups after calls, Carly's own example email and notes to Jack) plus their Apollo
+  // emails that got replies, Sep to Dec 2026. Tone and habits only, nothing personal.
+  const VOICE_JACK = "Jack's voice. Plain, direct and respectful, like a confident peer who already works in this space. Short paragraphs, one idea each, two or three sentences at most. Opens straight in with no warmup (\"Thanks for taking my call.\", \"Good talking with you earlier.\", \"Tried reaching you earlier this week.\"). Says what he knows about them in plain words (\"Sounds like you're all set on licensing\") and names the specific product, never a vague \"solutions\". When there is something to ask, asks one clear, specific question, the way he would say it out loud. Comfortable with a no and takes the pressure off in a sentence (\"No pressure on our end.\", \"Feel free to reach out whenever the timing makes sense.\"). A friendly last line like \"Have a great weekend\" is his style, with no name after it. Never gushing, never \"I'd love to\", never salesy.";
+  const VOICE_CARLY = "Carly's voice. Warm, kind and easy to read, like a helpful person you already like. Opens with a short, friendly line (\"Thanks for the chat today.\", \"Hope your week is going well.\"). Explains what Wired CIO does in everyday words, with a small reassuring detail where it fits (\"We can run all of your tech or simply back up your IT team while you keep control.\", \"your tenant always stays yours\"). Asks out of genuine curiosity (\"I'm curious what might be driving...\") rather than pushing. Closes softly and openly (\"If this sounds useful, I'd love to hear more about what's on your plate.\", \"Happy to chat whenever it makes sense for you.\"). Never pushy, never asks for a meeting outright, never sounds desperate.";
+  // Where this email sits in the sequence. Apollo's AI can't see the earlier emails, so this tells it.
+  const TOUCHES = {
+    first: "Touchpoint: this is the first email in the sequence. They have not had an email from us before, so do not refer to an earlier email or say you are following up.",
+    second: "Touchpoint: this is the second email, a follow up to one earlier email they did not answer. You may mention reaching out once, lightly and in a few words. Bring a new detail or angle instead of repeating the first email.",
+    third: "Touchpoint: this is the third email, after two earlier emails with no reply. Keep it shorter than a first email, try a different angle from before, and mention earlier outreach at most once.",
+    final: "Touchpoint: this is the last email in the sequence. Keep it brief and gracious and leave the door open. Do not call it a last or final email, and no breakup lines.",
+  };
+  const TOUCH_LABELS = { first: "First", second: "Second", third: "Third", final: "Final" };
+  const SENDERS = {
+    jack: `Sender: Jack from Wired CIO. Introduce the sender as Jack from Wired CIO in the first sentence only, never again. ${VOICE_JACK}`,
+    carly: `Sender: Carly from Wired CIO. Introduce the sender as Carly from Wired CIO in the first sentence only, never again. ${VOICE_CARLY}`,
+    both: `Sender: this sequence sends from both Jack's and Carly's mailboxes. Introduce the sender as {{sender_first_name}} from Wired CIO in the first sentence only, never again. Never write a rep's name in place of {{sender_first_name}}, and never mention the other rep. Write in the voice of whoever {{sender_first_name}} is. If it is Jack: ${VOICE_JACK.replace("Jack's voice. ", "")} If it is Carly: ${VOICE_CARLY.replace("Carly's voice. ", "")}`,
+  };
+
+  const clean = (s) => String(s || "").trim();
+  const stripBlock = (text, start, end) => {
+    const t = String(text || "");
+    const a = t.indexOf(start);
+    if (a < 0) return t.trimEnd();
+    const b = end ? t.indexOf(end, a) : -1;
+    const tail = b < 0 ? (end ? "" : t.slice(a).replace(/^.*\n?/, "")) : t.slice(b + end.length);
+    return (t.slice(0, a) + tail).replace(/\n{3,}/g, "\n\n").trim();
+  };
+
+  const list = (a) => (Array.isArray(a) ? a : [a]).filter(Boolean);
+  const nameOf = (angles) => list(angles).map((a) => clean(a.name)).join(" + ");
+
+  /** The focus block for one angle, or a combined one when several are picked. */
+  function focusBlock(angles, opts) {
+    const as = list(angles);
+    if (as.length > 1) return multiFocusBlock(as, opts);
+    const angle = as[0];
+    const o = opts || {};
+    const lines = [
+      `${FOCUS_START} (Wired CIO: ${clean(angle.name)})`,
+      SENDERS[o.sender] || "",
+      TOUCHES[o.touch] || "",
+      angle.audience && `Who this is for: ${clean(angle.audience)}.`,
+      angle.pains && `What they deal with: ${clean(angle.pains)}.`,
+      angle.outcomes && `What Wired CIO helps them get to: ${clean(angle.outcomes)}.`,
+      angle.proof && `Credibility, in one line at most: ${clean(angle.proof)}.`,
+      ONE_AREA,
+      isDynamicsAngle(angle) ? "" : NO_DYNAMICS,
+      LENGTHS[o.length] || "",
+      CTAS[o.cta] || CLOSE_DEFAULT,
+      HUMAN,
+      clean(o.extra) && `Also: ${clean(o.extra)}`,
+      FOCUS_END,
+    ];
+    return lines.filter(Boolean).join("\n");
+  }
+
+  function multiFocusBlock(as, opts) {
+    const o = opts || {};
+    const lines = [`${FOCUS_START} (Wired CIO: ${nameOf(as)})`, SENDERS[o.sender] || "", TOUCHES[o.touch] || "", "This email can speak to these areas:"].filter(Boolean);
+    for (const a of as) {
+      lines.push(`${as.indexOf(a) + 1}. ${clean(a.name)}${a.audience ? `. For: ${clean(a.audience)}` : ""}${a.pains ? `. They deal with: ${clean(a.pains)}` : ""}${a.outcomes ? `. Wired CIO helps them get to: ${clean(a.outcomes)}` : ""}.`);
+    }
+    const proof = as.map((a) => clean(a.proof)).find(Boolean);
+    lines.push(
+      proof && `Credibility, in one line at most: ${proof}.`,
+      MANY_AREAS,
+      as.some(isDynamicsAngle) ? "" : NO_DYNAMICS,
+      LENGTHS[o.length] || "",
+      CTAS[o.cta] || CLOSE_DEFAULT,
+      HUMAN,
+      clean(o.extra) && `Also: ${clean(o.extra)}`,
+      FOCUS_END,
+    );
+    return lines.filter(Boolean).join("\n");
+  }
+
+  /**
+   * A new version of `base` aimed at `angle` (one angle, or an array of them). Running it twice, or on its own output, replaces the
+   * focus block instead of stacking a second one.
+   */
+  function generate(base, angle, opts) {
+    const b = base || {};
+    const o = opts || {};
+    const sys = stripBlock(b.systemPrompt, FOCUS_START, FOCUS_END);
+    // A user prompt built part by part in the Generator replaces the starting prompt's own.
+    const usr = stripBlock(typeof o.userBody === "string" ? o.userBody : b.userPrompt, USER_START, "\n\n");
+    const as = list(angle);
+    const block = focusBlock(as, o);
+    let sysBase = sys, usrBase = usr, scrubbed = 0;
+    if (as.length && !as.some(isDynamicsAngle)) {
+      const a1 = scrubDynamics(sys), a2 = scrubDynamics(usr);
+      sysBase = a1.text; usrBase = a2.text; scrubbed = a1.n + a2.n;
+    }
+    let senderSwapped = 0;
+    if (o.sender) {
+      const s1 = swapSender(sysBase, o.sender), s2 = swapSender(usrBase, o.sender);
+      sysBase = s1.text; usrBase = s2.text; senderSwapped = s1.n + s2.n;
+    }
+    const userLine = `${USER_START} ${nameOf(as)}.`;
+    return {
+      subject: clean(o.subject) || clean(b.subject),
+      systemPrompt: sysBase ? `${sysBase}\n\n${block}` : block,
+      userPrompt: usrBase ? `${userLine}\n\n${usrBase}` : userLine,
+      dynamicsRemoved: scrubbed,
+      senderSwapped,
+    };
+  }
+
+  // ----- copy check: Jack's banned words and fear/urgency language -----
+  const BANNED = ["streamline", "streamlining", "synergy", "value proposition", "touch base", "game changer", "revolutionary",
+    "transformative", "supercharge", "delve", "unparalleled", "groundbreaking", "cutting-edge", "cutting edge", "innovative",
+    "seamless", "robust", "leverage", "utilize", "best-in-class", "holistic", "proactive", "cyber threats", "cybersecurity",
+    "hacked", "breach", "attacked", "vulnerability", "gaps", "critical", "urgent"];
+  const FEAR = ["act now", "don't miss", "last chance", "limited time", "before it's too late", "asap", "risk of", "exposed"];
+  const esc = (w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const WORD_RE = new RegExp(`\\b(${BANNED.concat(FEAR).map(esc).join("|")})\\b`, "gi");
+  // A line that lists words to avoid ("Never use: synergy, leverage") is a rule, not copy.
+  const RULE_LINE_RE = /\b(never use|do not use|don't use|avoid|banned|forbidden|no words like|words to avoid)\b/i;
+
+  /** Banned or fear words in text a reader would see, skipping lines that tell the AI what to avoid. */
+  function copyCheck(text) {
+    const hits = new Map();
+    for (const line of String(text || "").split("\n")) {
+      if (RULE_LINE_RE.test(line)) continue;
+      for (const m of line.matchAll(WORD_RE)) {
+        const k = m[1].toLowerCase();
+        hits.set(k, (hits.get(k) || 0) + 1);
+      }
+    }
+    return [...hits.entries()].map(([word, count]) => ({ word, count }));
+  }
+
+  /** A prompt split into its paragraphs, so single parts can be reused word for word. */
+  function splitParts(text) {
+    return stripBlock(String(text || ""), USER_START, "\n\n").split(/\n\s*\n/).map((x) => x.trim()).filter(Boolean);
+  }
+
+  function newAngle(patch) {
+    return { id: `a${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, line: "services", name: "", audience: "", pains: "", outcomes: "", proof: "", cta: "", custom: true, ...patch };
+  }
+  /** Saved angles win over defaults with the same id; deleted defaults stay deleted. */
+  function mergeAngles(saved, removed) {
+    const gone = new Set(removed || []);
+    const byId = new Map(DEFAULT_ANGLES.filter((a) => !gone.has(a.id)).map((a) => [a.id, a]));
+    for (const a of saved || []) if (a && a.id && !gone.has(a.id)) byId.set(a.id, a);
+    return [...byId.values()];
+  }
+
+  const api = { swapSender, scrubDynamics, NO_DYNAMICS, isDynamicsAngle, TOUCHES, TOUCH_LABELS, LINES, DEFAULT_ANGLES, LENGTHS, LENGTH_RANGES, wordLimitOf, CTAS, CTA_LABELS, SENDERS, HUMAN, CLOSE_DEFAULT, BANNED, FEAR, ONE_AREA, MANY_AREAS, FOCUS_START, FOCUS_END, focusBlock, generate, nameOf, copyCheck, splitParts, newAngle, mergeAngles };
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+  else root.SH_GEN = api;
+})(typeof window !== "undefined" ? window : globalThis);

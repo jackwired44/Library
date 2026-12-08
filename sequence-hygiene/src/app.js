@@ -1,6 +1,6 @@
 // Sequence Hygiene: page state, run orchestration and rendering.
 (function () {
-  const R = window.SH_RULES, C = window.SH_COLLECT, D = window.SH_CONFIG.DEFAULTS;
+  const R = window.SH_RULES, C = window.SH_COLLECT, D = window.SH_CONFIG.DEFAULTS, P = window.SH_PROMPTS, G = window.SH_GEN;
   const $ = (s, el = document) => el.querySelector(s);
   const esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const safeUrl = (u) => (typeof u === "string" && /^https:\/\//i.test(u) ? u : null);
@@ -8,12 +8,15 @@
   const fmtDate = (s) => { const t = R.toMs(s); return t ? new Date(t).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "—"; };
   const clone = (o) => JSON.parse(JSON.stringify(o));
   const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+  const timeAgo = (iso) => { const m = Math.round((Date.now() - (R.toMs(iso) || Date.now())) / 60000); return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : fmtDate(iso); };
+  // History stores Apollo's mode ("removed (stop)"); show what it means.
+  const actionLabel = (a) => (a === "removed (stop)" ? "Finished in sequence" : a === "removed (remove)" ? "Removed from sequence" : a || "");
   const peopleN = (n) => (n === 1 ? "1 person" : `${n} people`);
   const initials = (n) => (n || "?").split(/\s+/).filter(Boolean).slice(0, 2).map((x) => x[0].toUpperCase()).join("");
   const CHUNK = 15;
   const PARALLEL = 4; // people or companies checked at the same time
   const TAB_ID = `tab-${Math.random().toString(36).slice(2)}`;
-  const ACTIONS = { remove: "Remove", keep: "Keep", move: "Move to another sequence", followup: "Follow up manually", skip: "Skip for now" };
+  const ACTIONS = { remove: "Take out", keep: "Keep", move: "Move to another sequence", followup: "Follow up manually", skip: "Skip for now" };
   const BUCKETS = ["REMOVE", "REVIEW", "KEEP", "CONFLICTS"];
   const BUCKET_INFO = {
     REMOVE: { title: "Remove", help: "Contact made, or a hard block" },
@@ -38,22 +41,27 @@
     view: "check", demo: false, mcp: null, perms: null, store: null, persistent: false, uid: null,
     servers: {}, permStates: {}, cfg: clone(D), sequences: null, seqLoading: false,
     runs: [], data: null, result: null, decisions: {}, actionLog: [],
-    filters: { bucket: "REMOVE", keep: "", q: "", status: "", rule: "", source: "", step: "", other: "", from: "", to: "", minDays: "", maxDays: "", sort: "lastTouch", dir: "desc" },
+    filters: { bucket: "REMOVE", keep: "", q: "", status: "", rule: "", source: "", step: "", other: "", followup: "", live: "", from: "", to: "", minDays: "", maxDays: "", sort: "lastTouch", dir: "desc" },
     showFilters: false, selected: new Set(), detail: null, progress: null, collector: null, toast: "", confirm: null, limit: 300,
     owners: {}, ownerView: (() => { try { return localStorage.getItem("ownerView") || "all"; } catch { return "all"; } })(), seqLoadedAt: 0,
     history: null, historyQ: "", historySeq: "", applyReason: "", actor: null, actorAsk: false, actorOther: "",
     sourcesOpen: (() => { try { return localStorage.getItem("sourcesOpen") !== "0"; } catch { return true; } })(),
-    newRun: { seqId: "", product: "" }, queue: [], applying: false, saved: "", pendingDelete: null, ruleOpen: new Set(), readd: new Set(),
-    bulk: { action: "remove", moveTo: "", note: "", finishElsewhere: false },
+    pastOpen: (() => { try { return localStorage.getItem("pastOpen") !== "0"; } catch { return true; } })(), archivedOpen: false,
+    newRun: { seqId: "", product: "", steps: [] }, queue: [], applying: false, live: null, selAcross: false, saved: "", pendingDelete: null, ruleOpen: new Set(), readd: new Set(),
+    bulk: { action: "remove", moveTo: "", note: "", mode: "finish", others: "leave", keepOnly: "" },
     // Skip steps screen: open tasks of one sequence, grouped by step.
-    skip: { seqId: "", loading: false, loaded: null, err: "", progress: "", overdueOnly: false, open: new Set(), sel: new Set(), note: "", running: null, log: [], takenOut: new Set() },
+    // Prompts screen: Apollo's email prompts per sequence, every wording they replaced, and drafts. Read only.
+    prompts: null, prm: { sel: "", q: "", line: "", archived: false, syncing: null, open: new Set(), variant: {}, tab: "steps", editId: "", savedNote: "", meta: null, dismissed: new Set(), steps: {}, last: null, pendingDel: "", seqFolder: {}, folders: [], newFolder: "" },
+    angles: null, anglesRemoved: [], gen: { baseId: "", angleIds: [], parts: null, partSrc: "", editPart: -1, swapPart: -1, sender: "", touch: "", length: "", cta: "question", extra: "", subject: "", editAngles: false, angleEdit: null, pendingDel: "", rulesOpen: true, auditQ: "", auditOpen: "", override: {}, editing: false }, gaudit: null, push: null,
+    skip: { seqId: "", loading: false, loaded: null, err: "", progress: "", overdueOnly: false, open: new Set(), sel: new Set(), note: "", mode: "finish", running: null, log: [], takenOut: new Set() },
   };
 
   // ---------- storage ----------
   function memoryStore() {
     const m = new Map();
     return { async get(id) { return m.has(id) ? clone(m.get(id)) : null; }, async set(id, v) { m.set(id, clone(v)); }, async del(id) { m.delete(id); }, async lease() { return true; },
-      async listRuns() { return [...m.values()].filter((v) => v.kind === "run").map(clone); } };
+      async listRuns() { return [...m.values()].filter((v) => v.kind === "run").map(clone); },
+      async listKind(kind) { return [...m.values()].filter((v) => v.kind === kind).map(clone); } };
   }
   function dbStore(db, uid) {
     const col = db.collection(`data/users/${uid}`);
@@ -65,6 +73,7 @@
       async del(id) { await col.doc(id).delete(); },
       async lease(id, holder, ttlMs) { try { const r = await col.doc(id).acquire({ holder, ttlMs }); return !!r.acquired; } catch { return true; } },
       async listRuns() { const snap = await col.where("kind", "==", "run").get(); return snap.docs.map((d) => clone(d.data())); },
+      async listKind(kind) { const snap = await col.where("kind", "==", kind).get(); return snap.docs.map((d) => clone(d.data())); },
     };
   }
   async function saveChunks(prefix, runId, items) {
@@ -78,6 +87,16 @@
     for (let i = 0; i < n; i++) { const d = await S.store.get(`${prefix}__${runId}__${i}`); if (d && d.items) out.push(...d.items); }
     return out;
   }
+
+  // Live sequence statuses are small, so they're saved 200 people to a doc rather than CHUNK.
+  const LIVE_PER = 200;
+  async function saveLive(runId, entries) {
+    const n = Math.ceil(entries.length / LIVE_PER);
+    for (let i = 0; i < n; i++) await S.store.set(`lv__${runId}__${i}`, { kind: "lv", items: entries.slice(i * LIVE_PER, (i + 1) * LIVE_PER) });
+    return n;
+  }
+  async function loadLive(runId, n) { return loadChunks("lv", runId, n); }
+  const OUT_HERE = (st) => !!st && !["active", "paused"].includes(st);
 
   // ---------- boot ----------
   async function boot() {
@@ -106,6 +125,8 @@
     c.keywords = { ...clone(D.keywords), ...(saved.keywords || {}) };
     c.callSequences = { ...clone(D.callSequences), ...(saved.callSequences || {}) };
     c.allStages = { ...clone(D.allStages), ...(saved.allStages || {}) };
+    // The Prompts list is set in code; a saved copy only wins when deliberately pinned.
+    if (!saved.promptSequencesPinned) c.promptSequences = clone(D.promptSequences);
     return c;
   }
   function loadDemo() {
@@ -395,10 +416,12 @@
       product, targetEmailOnly: isEmailOnly(seq), targetEverSent: (seq.delivered || 0) > 0,
       phase: "sequences", cursor: 0, status: "running", notChecked: [], counts: {}, chunks: {},
       callSequences: callSequencesFor(product, seq.id).ids, by: S.actor ? S.actor.name : "",
+      // Only people sitting on these step numbers are checked. null = every step.
+      steps: (S.newRun.steps || []).length ? [...S.newRun.steps].sort((a, b) => a - b) : null,
     };
     await S.store.set(`run__${id}`, meta);
     S.data = { meta, sequences: S.sequences, people: [], colleagues: [], companyFound: {} };
-    S.result = null; S.decisions = {}; S.actionLog = []; S.selected.clear();
+    S.result = null; S.decisions = {}; S.actionLog = []; S.selected.clear(); S.selAcross = false;
     await refreshRuns();
     runPipeline();
   }
@@ -409,13 +432,15 @@
     const people = await loadChunks("p", id, (meta.chunks && meta.chunks.p) || 0);
     const colleagues = await loadChunks("c", id, (meta.chunks && meta.chunks.c) || 0);
     const coItems = await loadChunks("co", id, (meta.chunks && meta.chunks.co) || 0);
+    const alreadyOut = await loadChunks("o", id, (meta.chunks && meta.chunks.o) || 0);
+    const liveItems = await loadLive(id, (meta.chunks && meta.chunks.lv) || 0);
     const companyFound = {};
     for (const it of coItems) companyFound[it.id] = it.found;
-    S.data = { meta, sequences: (seqDoc && seqDoc.sequences) || S.sequences || {}, people, colleagues, companyFound };
+    S.data = { meta, sequences: (seqDoc && seqDoc.sequences) || S.sequences || {}, people, colleagues, companyFound, alreadyOut, live: liveItems.length ? Object.fromEntries(liveItems) : null };
     const dec = await S.store.get(`dec__${id}`);
     S.decisions = (dec && dec.decisions) || {};
     S.actionLog = (dec && dec.log) || [];
-    S.selected.clear(); S.result = null; S.progress = null;
+    S.selected.clear(); S.selAcross = false; S.result = null; S.progress = null;
     if (meta.status === "done") { evaluate(); S.view = "review"; } else S.view = "check";
     scheduleAutoResume();
     scheduleRecheck();
@@ -489,12 +514,25 @@
           const st = p.enrollments.find((e) => e.sequenceId === meta.targetId) || {};
           p.targetContactId = p.apolloId; p.targetMailbox = st.mailbox || null; p.targetStatus = st.status || ""; p.addedAt = st.addedAt || null;
           p.targetStep = st.step ?? null;
+          p.targetReason = st.reason || ""; p.targetFinishedAt = st.finishedAt || null;
         }
         // Anyone already finished, failed or removed in this sequence is out of it already: nothing to clean.
         const live = people.filter((p) => !p.targetStatus || ["active", "paused"].includes(p.targetStatus));
         meta.counts.alreadyOut = people.length - live.length;
+        // Keep who was already out and Apollo's own reason, so Review can show why instead of just a count.
+        const out = people.filter((p) => !live.includes(p)).map((p) => ({ name: p.name, company: p.company, email: p.email, link: p.link, status: p.targetStatus, reason: p.targetReason, at: p.targetFinishedAt, step: p.targetStep }));
+        d.alreadyOut = out;
+        meta.chunks.o = out.length ? await saveChunks("o", meta.id, out) : 0;
         if (meta.counts.alreadyOut) logLine(`${plural(meta.counts.alreadyOut, "contact")} already finished or out of the sequence, not checked again`);
         people.length = 0; people.push(...live);
+        if (meta.steps && meta.steps.length) {
+          // Step filter: skip everyone on other steps before any per-person or per-company lookup runs.
+          const want = new Set(meta.steps.map(Number));
+          const onStep = people.filter((p) => p.targetStep != null && want.has(Number(p.targetStep)));
+          meta.counts.otherSteps = people.length - onStep.length;
+          if (meta.counts.otherSteps) logLine(`${plural(meta.counts.otherSteps, "contact")} on other steps, skipped (checking ${stepsText(meta.steps)} only)`);
+          people.length = 0; people.push(...onStep);
+        }
         d.people = people;
         meta.counts.people = people.length;
         meta.snapshotAt = new Date().toISOString();
@@ -743,7 +781,8 @@
     }
     if (d.companySources) companySources.push(...d.companySources);
     const unavailable = C.ALWAYS_UNAVAILABLE.concat(meta.notChecked || []);
-    const people = d.people.map((p) => {
+    const people = d.people.map((p0) => {
+      const p = withLive(p0, d.live, meta);
       const ex = personExtra[p.apolloId] || { meetings: [], mail: [] };
       const checks = { ...(p.sourceChecks || {}) };
       for (const [cid, found] of Object.entries(d.companyFound || {})) {
@@ -760,6 +799,44 @@
     const res = R.evaluateRun({ cfg, now: Date.now(), target: { id: meta.targetId, name: meta.targetName }, sequences: d.sequences, product: meta.product, targetEmailOnly: meta.targetEmailOnly, people, colleagues: d.colleagues || [], companySources });
     S.result = { people: res.people, ctx: { cfg, sequences: d.sequences, target: { id: meta.targetId, name: meta.targetName } }, unavailable };
     for (const p of res.people) if (!S.decisions[p.uid]) S.decisions[p.uid] = { action: defaultAction(p), auto: true };
+  }
+  // Overlay the last "Check live status" read on what the check saw: each re-read contact record's
+  // enrollments replace the stored ones, and the checked sequence's status/step come from them.
+  function withLive(p, live, meta) {
+    if (!live) return p;
+    const ids = p.apolloIds && p.apolloIds.length ? p.apolloIds : [p.apolloId];
+    if (!ids.some((id) => live[id])) return p;
+    const enrollments = (p.enrollments || []).filter((e) => !live[e.apolloContactId || p.apolloId]).concat(ids.flatMap((id) => live[id] || []));
+    const tid = p.targetContactId || p.apolloId;
+    const st = enrollments.find((e) => e.sequenceId === meta.targetId && e.apolloContactId === tid) || enrollments.find((e) => e.sequenceId === meta.targetId);
+    if (!st) return { ...p, enrollments, targetStatus: "removed", targetStep: null, targetReason: "No longer in this sequence", targetFinishedAt: null, live: true };
+    return { ...p, enrollments, targetStatus: st.status || p.targetStatus, targetStep: st.step ?? p.targetStep, targetReason: st.reason || "", targetFinishedAt: st.finishedAt || null, live: true };
+  }
+  // Re-read everyone in this check from Apollo: which sequences they're active, paused or finished in now.
+  // READ ONLY, 0 credits: one contacts search per 100 people.
+  async function checkLive() {
+    if (!S.data || S.live) return;
+    const meta = S.data.meta;
+    if (S.demo) { S.toast = "This is example data. Live status reads your real Apollo account."; render(); return; }
+    const ids = S.data.people.flatMap((p) => (p.apolloIds && p.apolloIds.length ? p.apolloIds : [p.apolloId]));
+    S.live = `Reading ${plural(ids.length, "contact")} from Apollo…`; render();
+    const col = new C.Collector({ mcp: S.mcp, store: S.store, cfg: S.cfg });
+    try {
+      await col.loadBudget();
+      const map = await C.liveEnrollments(col, ids, (n, t) => { S.live = `Read ${n} of ${t} from Apollo…`; const el = $("#live-prog"); if (el) el.textContent = S.live; });
+      await col.saveBudget();
+      S.data.live = map;
+      meta.liveAt = new Date().toISOString();
+      meta.chunks = meta.chunks || {};
+      meta.chunks.lv = await saveLive(meta.id, Object.entries(map));
+      await S.store.set(`run__${meta.id}`, meta);
+      evaluate();
+      const out = S.result.people.filter((p) => OUT_HERE(p.targetStatus)).length;
+      S.toast = `Live from Apollo: ${peopleN(S.result.people.length - out)} still active or paused here, ${peopleN(out)} already finished or out.`;
+    } catch (e) {
+      S.toast = e instanceof C.BudgetHit ? `Apollo's hourly limit is used up. Try again after ${new Date(e.resumeAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.` : `Couldn't read live status: ${e.message || e}`;
+    }
+    S.live = null; render();
   }
   function companyMatches(cid, p) {
     if (cid.startsWith("d:")) return cid.slice(2) === p.domain && !R.isFree(p.domain, S.cfg);
@@ -778,12 +855,15 @@
     const f = S.filters;
     const q = R.lc(f.q);
     const fromT = f.from ? Date.parse(f.from) : null, toT = f.to ? Date.parse(f.to) + 86399999 : null;
-    let list = S.result.people.filter((p) => p.bucket === f.bucket);
+    let list = S.result.people.filter((p) => p.bucket === f.bucket && !isOut(p));
     if (f.bucket === "KEEP" && f.keep) list = list.filter((p) => p.keepGroup === f.keep);
     if (q) list = list.filter((p) => [p.name, p.email, p.company, p.title].some((x) => R.lc(x).includes(q)));
     if (f.status) list = list.filter((p) => p.status === f.status);
     if (f.rule) list = list.filter((p) => p.findings.some((x) => String(x.rule) === f.rule));
     if (f.source) list = list.filter((p) => p.findings.some((x) => x.source === f.source));
+    if (f.followup === "any") list = list.filter((p) => marksOf(p).any);
+    if (f.followup === "stage") list = list.filter((p) => !!marksOf(p).followStage);
+    if (f.followup === "dispo") list = list.filter((p) => marksOf(p).dispositions.length);
     if (f.step !== "") list = list.filter((p) => String(p.targetStep ?? "") === f.step);
     if (f.other === "active") list = list.filter((p) => (p.totals.activeElsewhere || []).length);
     if (f.other === "past") list = list.filter((p) => (p.totals.pastSequences || []).length);
@@ -797,7 +877,15 @@
       step: (p) => (p.totals.furthest ? p.totals.furthest.step : -1), touches: (p) => p.totals.touchpoints, lastTouch: (p) => R.toMs(p.totals.lastTouch) || 0 }[f.sort] || (() => 0);
     return list.slice().sort((a, b) => { const x = key(a), y = key(b); return (x < y ? -1 : x > y ? 1 : 0) * (f.dir === "asc" ? 1 : -1); });
   }
-  const activeFilterCount = () => ["status", "rule", "source", "step", "other", "from", "to", "minDays", "maxDays"].filter((k) => S.filters[k] !== "").length;
+  const marksOf = (p) => R.followUpMarks(p, S.cfg);
+  function marksHtml(m) {
+    if (!m.any) return "";
+    const bits = [];
+    if (m.followStage) bits.push(`<span class="tag fu" title="Apollo contact stage">${esc(m.followStage)} stage</span>`);
+    for (const d of m.dispositions) bits.push(`<span class="tag fu" title="Call disposition logged in Apollo${d.at ? `, last ${esc(fmtDate(new Date(d.at).toISOString()))}` : ""}">${esc(d.label)}${d.count > 1 ? ` ×${d.count}` : ""}</span>`);
+    return `<div class="fu-marks">${bits.join("")}</div>`;
+  }
+  const activeFilterCount = () => ["status", "rule", "source", "step", "other", "followup", "live", "from", "to", "minDays", "maxDays"].filter((k) => S.filters[k] !== "").length;
 
   // ---------- CSV ----------
   async function download(filename, text) {
@@ -827,15 +915,25 @@
     const okLog = S.actionLog.filter((l) => l.ok);
     const has = (uid, action) => okLog.some((l) => l.uid === uid && l.action === action);
     const out = { ...full, done: { removeHere: 0, finishElsewhere: 0, moveTo: 0 } };
-    for (const [k, isDone] of [["removeHere", (x) => isRemoved(x.uid)], ["finishElsewhere", (x) => has(x.uid, `finished in ${seqName(x.sequenceId)}`)], ["moveTo", (x) => has(x.uid, `moved to ${seqName(x.sequenceId)}`)]]) {
+    for (const [k, isDone] of [["removeHere", (x) => isRemoved(x.uid)], ["finishElsewhere", (x) => has(x.uid, otherLabel(x))], ["moveTo", (x) => has(x.uid, `moved to ${seqName(x.sequenceId)}`)]]) {
       out[k] = full[k].filter((x) => !isDone(x)); out.done[k] = full[k].length - out[k].length;
     }
     return out;
   }
+  const otherLabel = (x) => `${x.mode === "remove" ? "removed from" : "finished in"} ${seqName(x.sequenceId)}`;
+  const modeWord = (m) => (m === "remove" ? "Remove" : "Finish");
   // Removed from the checked sequence, and not re-added since.
   function isRemoved(uid) {
-    const last = S.actionLog.filter((l) => l.ok && l.uid === uid && (l.action.startsWith("removed") || l.action === "re-added")).pop();
-    return !!last && last.action.startsWith("removed");
+    const last = S.actionLog.filter((l) => l.ok && l.uid === uid && (l.action.startsWith("removed (") || l.action === "re-added")).pop();
+    return !!last && last.action.startsWith("removed (");
+  }
+  // Out of the checked sequence: Apollo shows them finished/removed (live status), or this tool finished or removed them.
+  // They leave the four buckets and stay in the "Finished or out" list.
+  const isOut = (p) => OUT_HERE(p.targetStatus) || isRemoved(p.uid);
+  function outEntry(p) {
+    const lg = S.actionLog.filter((l) => l.ok && l.uid === p.uid && l.action.startsWith("removed (")).pop();
+    if (lg && !OUT_HERE(p.targetStatus)) return { uid: p.uid, name: p.name, company: p.company, email: p.email, link: p.link, status: lg.action === "removed (remove)" ? "removed" : "finished", reason: `${lg.action === "removed (remove)" ? "Removed" : "Finished"} by Sequence Hygiene${lg.reason ? `: ${lg.reason}` : ""}`, at: lg.at, step: p.targetStep, here: true };
+    return { uid: p.uid, name: p.name, company: p.company, email: p.email, link: p.link, status: p.targetStatus || (lg ? "finished" : "out"), reason: p.targetReason || (lg ? "Finished by Sequence Hygiene" : ""), at: p.targetFinishedAt || (lg && lg.at) || null, step: p.targetStep, here: true };
   }
   function applyProgress(n) {
     S.applying.done += n;
@@ -846,7 +944,7 @@
     const meta = S.data.meta, pl = plan();
     const col = new C.Collector({ mcp: S.mcp, store: S.store, cfg: S.cfg });
     const total = { removeHere: pl.removeHere.length, finishElsewhere: pl.finishElsewhere.length, moveTo: pl.moveTo.length }[kind] || 0;
-    const label = { removeHere: "Removing", finishElsewhere: "Finishing", moveTo: "Moving" }[kind] || "Working";
+    const label = { removeHere: "Taking out", finishElsewhere: "Updating", moveTo: "Moving" }[kind] || "Working";
     S.applying = { kind, done: 0, total, label }; S.confirm = null; render();
     const logStart = S.actionLog.length;
     const typed = S.applyReason.trim(); S.applyReason = "";
@@ -862,19 +960,22 @@
             applyProgress(b.length);
           }
         }
-        for (const it of pl.removeHere) { const p = S.result.people.find((x) => x.uid === it.uid); const lg = S.actionLog.filter((l) => l.uid === it.uid && l.action.startsWith("removed")).pop(); if (lg && p) lg.mailbox = p.targetMailbox; }
+        for (const it of pl.removeHere) { const p = S.result.people.find((x) => x.uid === it.uid); const lg = S.actionLog.filter((l) => l.uid === it.uid && l.action.startsWith("removed (")).pop(); if (lg && p) lg.mailbox = p.targetMailbox; }
       }
       if (kind === "finishElsewhere") {
-        const bySeq = {};
-        for (const it of pl.finishElsewhere) (bySeq[it.sequenceId] = bySeq[it.sequenceId] || []).push(it);
-        for (const [sid, items] of Object.entries(bySeq)) for (const b of batches(items, 50)) {
-          try { await C.removeOrStop(col, b.map((x) => x.contactId), sid, "stop", b[0].reason); record(b, `finished in ${seqName(sid)}`, true, ""); }
-          catch (e) { record(b, `finished in ${seqName(sid)}`, false, e.message); }
-          applyProgress(b.length);
+        const groups = {};
+        for (const it of pl.finishElsewhere) (groups[`${it.sequenceId}|${it.mode}`] = groups[`${it.sequenceId}|${it.mode}`] || []).push(it);
+        for (const [k, items] of Object.entries(groups)) {
+          const [sid, mode] = k.split("|");
+          for (const b of batches(items, 50)) {
+            try { await C.removeOrStop(col, b.map((x) => x.contactId), sid, mode, typed || b[0].reason); record(b, otherLabel(b[0]), true, ""); }
+            catch (e) { record(b, otherLabel(b[0]), false, e.message); }
+            applyProgress(b.length);
+          }
         }
       }
       if (kind === "moveTo") {
-        const removedOk = new Set(S.actionLog.filter((l) => l.ok && l.action.startsWith("removed")).map((l) => l.uid));
+        const removedOk = new Set(S.actionLog.filter((l) => l.ok && l.action.startsWith("removed (")).map((l) => l.uid));
         const groups = {};
         for (const it of pl.moveTo) {
           if (!removedOk.has(it.uid)) { record([it], "move", false, "Not moved: remove them from this sequence first (step 1)"); continue; }
@@ -898,7 +999,7 @@
       await recordHistory(fresh.map((l) => ({ at: l.at, name: l.name, company: l.company || "", email: l.email || "", contactId: l.contactId, action: l.action, ok: l.ok, msg: l.msg || "", reason: l.reason || "",
         sequenceId: meta.targetId, sequenceName: meta.targetName, runId: meta.id, via: "Apply" })));
       const okN = new Set(fresh.filter((l) => l.ok).map((l) => l.uid)).size, badN = new Set(fresh.filter((l) => !l.ok).map((l) => l.uid)).size;
-      S.toast = `${{ removeHere: "Removed", finishElsewhere: "Finished", moveTo: "Moved" }[kind] || "Done"}: ${peopleN(okN)}${badN ? ` · ${badN} failed (see below)` : ""}.`;
+      S.toast = `${{ removeHere: "Taken out", finishElsewhere: "Other sequences updated", moveTo: "Moved" }[kind] || "Done"}: ${peopleN(okN)}${badN ? ` · ${badN} failed (see below)` : ""}.`;
       S.applying = false; await saveDecisions(); render();
     }
   }
@@ -907,7 +1008,7 @@
     const col = new C.Collector({ mcp: S.mcp, store: S.store, cfg: S.cfg });
     const statuses = S.result.people.map((p) => p.targetStatus).filter(Boolean);
     const status = statuses.filter((s) => s === "active").length >= statuses.length / 2 ? "active" : "paused";
-    const logs = S.actionLog.filter((l) => l.ok && l.action.startsWith("removed") && uids.includes(l.uid));
+    const logs = S.actionLog.filter((l) => l.ok && l.action.startsWith("removed (") && uids.includes(l.uid));
     const groups = {};
     for (const l of logs) (groups[l.mailbox || ""] = groups[l.mailbox || ""] || []).push(l);
     S.applying = { kind: "reAdd", done: 0, total: logs.length, label: "Re-adding" }; S.confirm = null; render();
@@ -972,7 +1073,7 @@
     const seq = (S.sequences || {})[sk.seqId] || { name: sk.seqId };
     const col = new C.Collector({ mcp: S.mcp, store: S.store, cfg: S.cfg });
     const rules = skipRules();
-    const reasonFor = (it) => sk.note.trim() || ((rules && rules.by.get(it.contactId)) || {}).reason || "";
+    const reasonFor = (it) => sk.note.trim() || ((rules && rules.by.get(it.contactId)) || {}).reason || (kind === "skipRemove" ? "Removed from Sequence Hygiene" : "");
     const logStart = sk.log.length;
     const log = (it, action, ok, msg) => sk.log.push({ at: new Date().toISOString(), name: it.name, contactId: it.contactId, step: it.step, typeLabel: it.typeLabel, action, ok, msg: msg || "", reason: reasonFor(it) });
     const doneIds = new Set();
@@ -998,13 +1099,13 @@
       await Promise.all([worker(), worker(), worker()]);
     } else if (kind === "skipRemove") {
       const people = uniqueBy(items, "contactId").filter((x) => x.contactId);
-      const mode = seq.delivered ? "stop" : "remove";
+      const mode = sk.mode === "remove" ? "remove" : "stop";
       sk.running = { kind, done: 0, total: people.length, stop: false }; render();
       for (let b = 0; b < people.length; b += 50) {
         const batch = people.slice(b, b + 50);
         try {
           await C.removeOrStop(col, batch.map((x) => x.contactId), sk.seqId, mode, sk.note.trim() || "Removed from Sequence Hygiene");
-          for (const it of batch) { log(it, mode === "stop" ? "Stopped in sequence" : "Removed from sequence", true); for (const t of items) if (t.contactId === it.contactId) doneIds.add(t.id); }
+          for (const it of batch) { log(it, mode === "stop" ? "Finished in sequence" : "Removed from sequence", true); for (const t of items) if (t.contactId === it.contactId) doneIds.add(t.id); }
         } catch (e) {
           if (e instanceof C.BudgetHit) { sk.err = `Stopped at Apollo's hourly limit. Run it again after ${new Date(e.resumeAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.`; break; }
           for (const it of batch) log(it, "Remove from sequence", false, e.message);
@@ -1019,7 +1120,7 @@
       if (S.result && S.data && S.data.meta.targetId === sk.seqId) {
         for (const p of S.result.people) {
           const id = p.targetContactId || p.apolloId;
-          if (gone.has(id)) S.actionLog.push({ at: new Date().toISOString(), uid: p.uid, name: p.name, contactId: id, action: `removed (${mode})`, ok: true, msg: "From Skip steps", mailbox: p.targetMailbox });
+          if (gone.has(id)) S.actionLog.push({ at: new Date().toISOString(), uid: p.uid, name: p.name, contactId: id, action: `removed (${mode})`, ok: true, msg: "From Skip steps", reason: sk.note.trim() || "Removed from Sequence Hygiene (Skip steps)", mailbox: p.targetMailbox });
         }
         await saveDecisions();
       }
@@ -1036,13 +1137,15 @@
 
   // ---------- icons ----------
   const ICONS = {
+    doc: '<path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h7M9 17h7"/>',
     check: '<path d="M4 12.5l5 5L20 6.5"/>', search: '<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/>',
     play: '<path d="M7 5l12 7-12 7z"/>', review: '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 9h8M8 13h8M8 17h5"/>',
     send: '<path d="M4 12l16-8-6 16-2.5-6.5z"/>', rules: '<path d="M6 4h9l3 3v13H6z"/><path d="M9 10h6M9 14h6M9 18h4"/>',
     gear: '<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/>',
     filter: '<path d="M4 6h16M7 12h10M10 18h4"/>', download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>', x: '<path d="M6 6l12 12M18 6L6 18"/>',
     alert: '<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17.5v.5"/>', plug: '<path d="M9 3v5M15 3v5M7 8h10v4a5 5 0 01-10 0zM12 17v4"/>',
-    minus: '<path d="M5 12h14"/>', skip: '<path d="M5 5l9 7-9 7z"/><path d="M18 5v14"/>',
+    minus: '<path d="M5 12h14"/>', prompt: '<path d="M5 5h14v10H9l-4 4z"/><path d="M9 9h6M9 12h4"/>', skip: '<path d="M5 5l9 7-9 7z"/><path d="M18 5v14"/>',
+    clock: '<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>', spark: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/>',
   };
   const icon = (k, cls = "") => `<svg class="ic ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[k] || ""}</svg>`;
 
@@ -1053,7 +1156,7 @@
     const tw = el.querySelector(".table-wrap"), scroll = tw ? tw.scrollTop : 0;
     const db = el.querySelector(".drawer-body"), dscroll = db ? db.scrollTop : 0;
     el.innerHTML = `<div class="shell">${sidebar()}<div class="main">${pagebar()}<div class="content">${S.demo ? demoBanner() : ""}${S.toast ? `<div class="toast" role="status">${icon("check")}<span>${esc(S.toast)}</span><button class="icon-btn" data-act="toast-x" aria-label="Dismiss">${icon("x")}</button></div>` : ""}${
-      S.view === "check" ? viewCheck() : S.view === "review" ? viewReview() : S.view === "apply" ? viewApply() : S.view === "skip" ? viewSkip() : S.view === "rules" ? viewRules() : S.view === "history" ? viewHistory() : viewSettings()}</div></div></div>${S.detail ? drawer() : ""}${S.confirm ? confirmBox() : ""}${S.actorAsk && !S.demo ? actorPicker() : ""}`;
+      S.view === "check" ? viewCheck() : S.view === "review" ? viewReview() : S.view === "apply" ? viewApply() : S.view === "skip" ? viewSkip() : S.view === "rules" ? viewRules() : S.view === "history" ? viewHistory() : S.view === "prompts" ? viewPrompts() : S.view === "generator" ? viewGenerator() : S.view === "docs" ? viewDocs() : viewSettings()}</div></div></div>${S.detail ? drawer() : ""}${S.confirm ? confirmBox() : ""}${S.actorAsk && !S.demo ? actorPicker() : ""}${S.push ? pushPanel() : ""}`;
     const tw2 = el.querySelector(".table-wrap"); if (tw2) tw2.scrollTop = scroll;
     const db2 = el.querySelector(".drawer-body"); if (db2) db2.scrollTop = dscroll;
   }
@@ -1065,27 +1168,43 @@
     const pl = S.result ? plan() : null;
     const toWrite = pl ? pl.removeHere.length + pl.finishElsewhere.length + pl.moveTo.length : 0;
     const items = [
+      { group: "Clean sequences" },
       ["check", "play", "Run a check", S.collector ? `<span class="badge live">running</span>` : ""],
       ["review", "review", "Review", counts ? `<span class="badge">${counts.REMOVE + counts.REVIEW + counts.CONFLICTS}</span>` : "", !S.result],
       ["apply", "send", "Apply", toWrite ? `<span class="badge">${toWrite}</span>` : "", !S.result],
       ["skip", "skip", "Skip steps", S.skip.running ? `<span class="badge live">running</span>` : ""],
-      ["history", "review", "History", ""],
+      ["history", "clock", "History", ""],
+      { group: "Prompts" },
+      ["prompts", "prompt", "Prompt library", S.prompts ? `<span class="badge quiet">${S.prompts.filter(P.isActive).length} live</span>` : ""],
+      ["generator", "spark", "Generator", ""],
+      { group: "Setup" },
       ["rules", "rules", "Rules", `<span class="badge quiet">${R.RULES.length - (S.cfg.disabledRules || []).length} on</span>`],
       ["settings", "gear", "Settings", ""],
+      ["docs", "doc", "Documentation", ""],
     ];
     const meta = S.data && S.data.meta;
     const conns = C.MANIFEST.map((m) => { const st = connState(m.server); return `<li><span class="dot d-${st.key}"></span>${esc(CONNECTOR_INFO[m.server].short)}<span class="conn-st">${esc(st.label)}</span></li>`; }).join("")
       + (() => { const st = trellusState(); return `<li title="${esc(st.title)}"><span class="dot d-${st.key}"></span>Trellus<span class="conn-st">${esc(st.label)}</span></li>`; })();
     const needAllow = !S.demo && C.MANIFEST.some((m) => connState(m.server).key === "ask");
     return `<aside class="side"><div class="brand"><span class="mark" aria-hidden="true">${icon("check")}</span><div><div class="title">Sequence Hygiene</div><div class="by">Wired CIO</div></div></div>
-      <nav class="nav" aria-label="Main">${items.map(([v, ic, label, badge, off]) => `<button class="nav-item ${S.view === v ? "on" : ""}" data-act="view" data-v="${v}" ${off ? "disabled" : ""}>${icon(ic)}<span>${label}</span>${badge}</button>`).join("")}</nav>
+      <nav class="nav" aria-label="Main">${items.map((it) => it.group ? `<div class="nav-group">${esc(it.group)}</div>` : (([v, ic, label, badge, off]) => `<button class="nav-item ${S.view === v ? "on" : ""}" data-act="view" data-v="${v}" ${off ? "disabled" : ""}>${icon(ic)}<span>${label}</span>${badge}</button>`)(it)).join("")}</nav>
       ${meta ? `<div class="side-run"><div class="eyebrow">Open check</div><div class="run-name">${esc(meta.targetName)}</div><div class="run-meta">${esc(runStatusText(meta))}</div></div>` : ""}
       <div class="side-conn"><button class="eyebrow src-toggle" data-act="toggle-sources" aria-expanded="${S.sourcesOpen}">Sources <span class="src-sum">${S.sourcesOpen ? "▾" : `▸ ${C.MANIFEST.filter((m) => connState(m.server).key === "ok").length}/${C.MANIFEST.length} on`}</span></button>${S.sourcesOpen ? `<ul>${conns}</ul>` : ""}${needAllow ? `<button class="btn sm block" data-act="allow-all">${icon("plug")}Allow all sources</button>` : ""}</div>
       ${S.demo ? "" : `<div class="side-actor"><span class="avatar sm">${esc(initials(S.actor ? S.actor.name : "?"))}</span><div><div class="eyebrow">Using as</div><div class="actor-name">${esc(S.actor ? S.actor.name : "Not chosen")}</div></div><button class="link" data-act="actor-change">Change</button></div>`}</aside>`;
   }
   const isLive = (r) => S.collector && S.data && S.data.meta.id === r.id;
   const liveElsewhere = (r) => r.status === "running" && !isLive(r) && r.heartbeat && Date.now() - r.heartbeat < 120000;
+  const stepsText = (steps) => (steps && steps.length ? `${steps.length === 1 ? "step" : "steps"} ${steps.join(", ")}` : "all steps");
+  function seqSteps(seq) {
+    if (!seq) return [];
+    if (seq.steps && seq.steps.length) return [...seq.steps].sort((a, b) => a.position - b.position);
+    return Array.from({ length: seq.numSteps || 0 }, (_, i) => ({ position: i + 1, type: "" }));
+  }
   function runStatusText(r) {
+    const t = runStatusCore(r);
+    return r.steps && r.steps.length ? `${stepsText(r.steps)[0].toUpperCase()}${stepsText(r.steps).slice(1)} only · ${t}` : t;
+  }
+  function runStatusCore(r) {
     if (liveElsewhere(r)) return "Running in another tab or window.";
     if (r.status === "running" && !isLive(r)) return "Interrupted before it finished. Resume to pick up where it stopped.";
     if (r.status === "done") return `${plural(r.counts && r.counts.people != null ? r.counts.people : 0, "contact")} · checked ${fmtDate(r.finishedAt || r.createdAt)}`;
@@ -1102,7 +1221,10 @@
       apply: ["Apply", "Nothing has been written to Apollo yet. Each step asks you to confirm, with every contact listed."],
       skip: ["Skip steps", "Pick a sequence, see its open tasks by step, and skip a step or take people out. Everything else stays in Apollo."],
       rules: ["Rules", "What gets someone removed, flagged or kept. Changes apply to the open check right away."],
+      docs: ["Documentation", "What this tool does, how each screen works, and what's been built."],
       settings: ["Settings", "Sources and live call sequences. Apollo credits used by this tool: none. It only reads your own Apollo records, and anything that would spend credits is blocked."],
+      prompts: ["Prompt library", "Each rep's sequences step by step, with the live system and user prompt on every email step, and the drafts you're working on."],
+      generator: ["Generator", "Make a version of any prompt aimed at one Dynamics, M365/Azure or Wired CIO service angle, then save it as a draft."],
       history: ["History", "Every check you've run, and everyone removed, finished, skipped or re-added, with why."],
     };
     const [t, sub] = titles[S.view];
@@ -1111,6 +1233,8 @@
       const pl = plan();
       right = `<button class="btn primary" data-act="view" data-v="apply">${icon("send")}Review and apply${pl.removeHere.length ? ` (${pl.removeHere.length})` : ""}</button>`;
     }
+    if (S.view === "generator") right = `<button class="btn" data-act="view" data-v="prompts">${icon("prompt")}Prompt library</button>`;
+    if (S.view === "prompts") right = `<button class="btn primary" data-act="prm-sync" ${S.prm.syncing || S.demo || !S.mcp ? "disabled" : ""} title="${S.demo ? "Example data: nothing to sync." : "Read the live prompts from Apollo for every sequence in the current Show view. Read only."}">${S.prm.syncing ? "Syncing…" : "↻ Sync from Apollo"}</button>`;
     if (S.view === "rules" || S.view === "settings") right = `<span class="saved" id="saved" aria-live="polite">${esc(S.saved)}</span>`;
     return `<header class="pagebar"><div class="pb-text"><h1>${esc(t)}</h1>${sub ? `<p>${esc(sub)}</p>` : ""}</div><div class="pb-actions">${right}</div></header>`;
   }
@@ -1126,7 +1250,7 @@
     const running = S.collector != null;
     const conns = C.MANIFEST.map((m) => connState(m.server));
     const notReady = conns.filter((c) => c.key !== "ok").length;
-    const unfinished = pick ? S.runs.find((r) => r.targetId === pick.id && r.status !== "done" && !r.demo) : null;
+    const unfinished = pick ? S.runs.find((r) => r.targetId === pick.id && r.status !== "done" && !r.demo && !r.archived) : null;
     const checklist = pick ? [
       [true, "Sequence", `${pick.numSteps} steps · ${isEmailOnly(pick) ? "email only" : "mixed channels"} · ${pick.delivered ? "has sent, so removals stop people and keep their history" : "never sent, so removals take people out cleanly"}`, ""],
       [callSeqs.length > 0, "Live call sequence", callSeqs.length ? `${callSeqs.join(", ")}${callPick.auto ? " (found automatically; pick your own in Settings)" : ""}` : "None found for this product, so rules 13 and 14 are skipped.", callSeqs.length ? "" : `<button class="link" data-act="view" data-v="settings">Pick in Settings</button>`],
@@ -1139,15 +1263,28 @@
         ${S.sequences ? `<select id="seq-pick" class="input xl" data-act="pick-seq"><option value="">Choose an Apollo sequence…</option>${seqs.map((s) => `<option value="${esc(s.id)}" ${s.id === S.newRun.seqId ? "selected" : ""}>${esc(s.name)}${s.active ? "" : " (inactive)"}</option>`).join("")}</select>`
           : `<div class="input xl ghosted">${S.seqLoading ? "Loading your sequences…" : `<button class="link" data-act="load-seqs">Load my sequences</button>`}</div>`}
         ${pick ? `<div class="row-gap mt"><span class="lbl inline-lbl">Product</span><div class="seg" role="radiogroup" aria-label="Product">${[["dynamics", "Dynamics 365"], ["m365", "M365 / Azure"]].map(([v, l]) => `<button class="seg-btn ${product === v ? "on" : ""}" data-act="pick-product" data-v="${v}" role="radio" aria-checked="${product === v}">${l}</button>`).join("")}</div></div>
+          ${stepPicker(pick)}
           <ul class="checklist">${checklist.map(([ok, k, v, act]) => `<li class="${ok ? "ok" : "warn"}">${icon(ok ? "check" : "alert")}<div><strong>${k}</strong><span>${esc(v)}</span>${act}</div></li>`).join("")}</ul>
-          <p class="note">Only people still active or paused in the sequence are checked. Each takes about one Apollo call, plus a few shared bulk reads per check. Apollo allows about 400 calls an hour, so a big sequence may pause at that limit and pick up on its own where it stopped.</p>` : ""}
+          <p class="note">Only people still active or paused in the sequence are checked. A check uses 0 Apollo credits: every lookup is a free read. Each person takes about one Apollo call, plus a few shared bulk reads per check. Apollo allows about 400 calls an hour, so a big sequence may pause at that limit and pick up on its own where it stopped.</p>` : ""}
         ${pick || S.queue.length ? `<div class="queue"><div class="queue-head"><span class="lbl inline-lbl">Queue</span>${pick && !S.queue.some((q) => q.seqId === pick.id) && !(running && S.data && S.data.meta.targetId === pick.id) ? `<button class="btn sm" data-act="queue-add">${running ? "Check this one next" : "＋ Add to queue"}</button>` : ""}</div>
-          ${S.queue.length ? `<ol class="queue-list">${S.queue.map((q, i) => `<li><span>${esc(seqName(q.seqId))}</span><span class="muted small">${q.product === "m365" ? "M365 / Azure" : "Dynamics 365"}</span><button class="icon-btn" data-act="queue-del" data-i="${i}" aria-label="Remove ${esc(seqName(q.seqId))} from the queue">${icon("x")}</button></li>`).join("")}</ol><p class="muted small">Each one opens in Review when it's done, so you can approve Remove or Keep. Then "Check next" starts the next.</p>` : `<p class="muted small">Add sequences here to check them one after another.</p>`}</div>` : ""}
+          ${S.queue.length ? `<ol class="queue-list">${S.queue.map((q, i) => `<li><span>${esc(seqName(q.seqId))}</span><span class="muted small">${q.product === "m365" ? "M365 / Azure" : "Dynamics 365"}${q.steps && q.steps.length ? ` · ${esc(stepsText([...q.steps].sort((a, b) => a - b)))}` : ""}</span><button class="icon-btn" data-act="queue-del" data-i="${i}" aria-label="Remove ${esc(seqName(q.seqId))} from the queue">${icon("x")}</button></li>`).join("")}</ol><p class="muted small">Each one opens in Review when it's done, so you can approve Remove or Keep. Then "Check next" starts the next.</p>` : `<p class="muted small">Add sequences here to check them one after another.</p>`}</div>` : ""}
         ${unfinished ? `<div class="resume-box">${icon("play")}<div><strong>This sequence has a check in progress.</strong><span>${esc(phaseLabel(unfinished))}. Resuming keeps everything already checked, so it's much faster than starting over.</span></div></div>` : ""}
         <div class="card-foot">${unfinished ? `<button class="btn ghost" data-act="start-run" ${running || !product ? "disabled" : ""}>Start over</button><button class="btn primary lg" data-act="resume-run" data-id="${esc(unfinished.id)}" ${running ? "disabled" : ""}>${icon("play")}Resume check</button>`
           : `<button class="btn primary lg" data-act="start-run" ${!pick || running || !product || S.starting ? "disabled" : ""}>${icon("play")}${S.starting ? "Starting…" : "Start check"}</button>`}</div>`}
       </section>
       <div class="stack">${S.progress || (S.data && S.data.meta.status !== "done" && !S.demo) ? progressCard() : ""}${pastRuns()}</div></div>`;
+  }
+  function stepPicker(pick) {
+    const steps = seqSteps(pick);
+    if (!steps.length) return "";
+    const on = new Set(S.newRun.steps || []);
+    const all = on.size === 0;
+    return `<div class="step-pick mt"><span class="lbl inline-lbl">Steps to check</span>
+      <div class="chips" role="group" aria-label="Steps to check">
+        <button class="chip-btn ${all ? "on" : ""}" data-act="pick-step" data-v="all" aria-pressed="${all}">All steps</button>
+        ${steps.map((st) => `<button class="chip-btn ${on.has(st.position) ? "on" : ""}" data-act="pick-step" data-v="${esc(st.position)}" aria-pressed="${on.has(st.position)}">${esc(st.position)}${st.type ? ` · ${esc(typeText(st.type))}` : ""}</button>`).join("")}
+      </div>
+      <p class="muted small">${all ? "Checks everyone active or paused in the sequence." : `Checks only people sitting on ${esc(stepsText([...on].sort((a, b) => a - b)))}. Everyone else is skipped before any lookups, so the check is faster and uses fewer of Apollo's hourly calls.`}</p></div>`;
   }
   function phaseLabel(r) {
     const n = r.counts && r.counts.people;
@@ -1172,45 +1309,96 @@
       }).join("")}</ol>
       ${(p.log || []).length ? `<details class="log-wrap"><summary>Activity log</summary><pre class="log">${esc(p.log.join("\n"))}</pre></details>` : ""}</section>`;
   }
+  function pastRunRow(r, running) {
+    const archived = !!r.archived, live = isLive(r) || liveElsewhere(r);
+    return `<li><div class="run-main"><span class="run-dot rs-${esc(r.status === "running" && !isLive(r) ? "paused" : r.status)}"></span><div><div class="run-title">${esc(r.targetName)}</div><div class="muted small">${fmtDate(r.createdAt)} · ${esc(runStatusText(r))}</div>${r.status === "error" ? `<div class="err small">${esc(r.error)}</div>` : ""}</div></div>
+        <div class="run-actions">${r.status === "done" ? `<button class="btn sm" data-act="open-run" data-id="${esc(r.id)}">Open</button>` : r.demo || archived ? "" : `<button class="btn sm" data-act="resume-run" data-id="${esc(r.id)}" ${running ? "disabled" : ""}>Resume</button>`}${r.demo ? "" : `${live ? "" : `<button class="btn sm ghost" data-act="${archived ? "unarchive-run" : "archive-run"}" data-id="${esc(r.id)}">${archived ? "Restore" : "Archive"}</button>`}<button class="btn sm ${S.pendingDelete === r.id ? "danger" : "ghost"}" data-act="del-run" data-id="${esc(r.id)}">${S.pendingDelete === r.id ? "Confirm delete" : "Delete"}</button>`}</div></li>`;
+  }
   function pastRuns() {
     const running = S.collector != null;
-    return `<section class="card"><div class="card-head"><h2>Past checks</h2></div>
-      ${!S.runsLoaded && !S.demo ? `<p class="muted">Loading your saved checks…</p>` : S.runs.length ? `<ul class="runs">${S.runs.map((r) => `<li><div class="run-main"><span class="run-dot rs-${esc(r.status === "running" && !isLive(r) ? "paused" : r.status)}"></span><div><div class="run-title">${esc(r.targetName)}</div><div class="muted small">${fmtDate(r.createdAt)} · ${esc(runStatusText(r))}</div>${r.status === "error" ? `<div class="err small">${esc(r.error)}</div>` : ""}</div></div>
-        <div class="run-actions">${r.status === "done" ? `<button class="btn sm" data-act="open-run" data-id="${esc(r.id)}">Open</button>` : r.demo ? "" : `<button class="btn sm" data-act="resume-run" data-id="${esc(r.id)}" ${running ? "disabled" : ""}>Resume</button>`}${r.demo ? "" : `<button class="btn sm ${S.pendingDelete === r.id ? "danger" : "ghost"}" data-act="del-run" data-id="${esc(r.id)}">${S.pendingDelete === r.id ? "Confirm delete" : "Delete"}</button>`}</div></li>`).join("")}</ul>`
-        : `<div class="empty-state">${icon("review")}<p>No checks yet. Each one is saved here so you can come back to it.</p></div>`}
+    const shown = S.runs.filter((r) => !r.archived), archived = S.runs.filter((r) => r.archived);
+    const open = S.pastOpen;
+    const count = shown.length ? `<span class="count-pill">${shown.length}</span>` : "";
+    const body = !S.runsLoaded && !S.demo ? `<p class="muted">Loading your saved checks…</p>`
+      : `${shown.length ? `<ul class="runs">${shown.map((r) => pastRunRow(r, running)).join("")}</ul>`
+        : `<div class="empty-state">${icon("review")}<p>${archived.length ? "No active checks. Archived ones are below." : "No checks yet. Each one is saved here so you can come back to it."}</p></div>`}
+      ${archived.length ? `<div class="archived-runs"><button class="link archived-toggle" data-act="toggle-archived-runs" aria-expanded="${S.archivedOpen}">${S.archivedOpen ? "▾" : "▸"} Archived (${archived.length})</button>
+        ${S.archivedOpen ? `<ul class="runs archived">${archived.map((r) => pastRunRow(r, running)).join("")}</ul><p class="muted small">Archived checks keep everything they found. Restore one to put it back in the list.</p>` : ""}</div>` : ""}`;
+    return `<section class="card past-runs"><div class="card-head"><button class="collapse-head" data-act="toggle-past-runs" aria-expanded="${open}"><span class="chev">${open ? "▾" : "▸"}</span><h2>Past checks</h2>${count}</button></div>
+      ${open ? body : ""}
       ${!S.persistent && !S.demo ? `<p class="warn small">Checks aren't being saved in this view. They'll be lost when the page closes.</p>` : ""}</section>`;
+  }
+
+  // People already finished, removed or failed in Apollo before the check: not checked, but shown with Apollo's reason.
+  const OUT_STATUS = { finished: "Finished", failed: "Failed", removed: "Removed", stopped: "Stopped", bounced: "Bounced", replied: "Replied", unsubscribed: "Unsubscribed" };
+  function readableReason(r) {
+    const t = String(r || "").trim();
+    if (!t) return "";
+    return /[_]/.test(t) || t === t.toLowerCase() ? t.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()) : t;
+  }
+  function alreadyOutPanel() {
+    const before = (S.data && S.data.alreadyOut) || [];
+    const since = S.result ? S.result.people.filter(isOut).map(outEntry) : [];
+    const list = since.concat(before);
+    const n = since.length + ((S.data && S.data.meta.counts && S.data.meta.counts.alreadyOut) || 0);
+    if (!n) return "";
+    if (!list.length) return `<p class="muted small out-note">${plural(n, "contact")} were already finished or out of this sequence in Apollo and weren't checked. This check ran before reasons were saved; run it again to see why.</p>`;
+    const byStatus = list.reduce((m, x) => m.set(x.status || "out", (m.get(x.status || "out") || 0) + 1), new Map());
+    const q = (S.outQ || "").trim().toLowerCase();
+    const rows = q ? list.filter((x) => `${x.name} ${x.company} ${x.email} ${x.reason} ${x.status}`.toLowerCase().includes(q)) : list;
+    return `<details class="out-list" ${S.outOpen ? "open" : ""} data-act="out-toggle"><summary><strong>Finished or out of the sequence: ${list.length}</strong> <span class="muted">${[...byStatus].map(([k, v]) => `${v} ${esc((OUT_STATUS[k] || k).toLowerCase())}`).join(" · ")}.${since.length ? ` ${plural(since.length, "contact")} finished or taken out since the check ran${S.data.meta.liveAt ? ` (live ${esc(timeAgo(S.data.meta.liveAt))})` : ""}.` : ""} They stay here, out of the buckets. Open to see who and why.</span></summary>
+      ${list.length > 8 ? `<label class="search out-search">${icon("search")}<input id="out-q" data-act="out-q" value="${esc(S.outQ || "")}" placeholder="Search name, company or reason" aria-label="Search people already out"></label>` : ""}
+      <div class="table-wrap"><table class="mini"><thead><tr><th>Person</th><th>Status in Apollo</th><th>Why (Apollo's reason)</th><th>When</th></tr></thead><tbody>
+      ${rows.slice(0, 500).map((x) => `<tr><td><strong>${x.uid ? `<button class="person" data-act="open" data-uid="${esc(x.uid)}">${esc(x.name || x.email || "Unknown")}</button>` : x.link ? `<a href="${esc(x.link)}" target="_blank" rel="noopener">${esc(x.name || x.email || "Unknown")}</a>` : esc(x.name || x.email || "Unknown")}</strong>${x.company ? `<div class="sub">${esc(x.company)}</div>` : ""}</td><td>${esc(OUT_STATUS[x.status] || x.status || "Out")}${x.here ? ` <span class="tag ok">Since check</span>` : ""}${x.step != null ? `<div class="sub">at step ${esc(x.step)}</div>` : ""}</td><td class="why">${x.reason ? esc(readableReason(x.reason)) : `<span class="muted">Apollo gave no reason</span>`}</td><td class="nowrap">${x.at ? esc(fmtDate(x.at)) : "—"}</td></tr>`).join("")}
+      </tbody></table></div>${rows.length > 500 ? `<p class="muted small">Showing 500 of ${rows.length}. Search to narrow it.</p>` : ""}</details>`;
   }
 
   // Badges for other sequences: active now is a warning, past ones are listed on hover.
   function otherSeqTags(p) {
     const act = (p.totals && p.totals.activeElsewhere) || [], past = (p.totals && p.totals.pastSequences) || [];
     let out = "";
-    for (const e of act) out += ` <span class="tag warn" title="${esc(`${e.status === "active" ? "Active" : "Paused"} in ${e.name}${e.step ? `, step ${e.step}` : ""}`)}">${e.status === "active" ? "Active" : "Paused"} in ${esc(e.name)}</span>`;
+    for (const e of act) out += ` <span class="tag warn" title="${esc(`${e.status === "active" ? "Active" : "Paused"} in ${e.name}${e.step ? `, step ${e.step}` : ""}`)}">${e.status === "active" ? "Active" : "Paused"} in ${esc(e.name)}${e.step != null ? ` · step ${esc(e.step)}` : ""}</span>`;
     if (past.length) out += ` <span class="tag" title="${esc(past.map((e) => `${e.name}: ${e.reason || e.status}${e.finishedAt ? ` (${fmtDate(e.finishedAt)})` : ""}`).join("\n"))}">Been in ${past.length === 1 ? esc(past[0].name) : `${past.length} other sequences`}</span>`;
     return out;
   }
 
   // ----- Review -----
+  // Everyone in the check who can still be taken out: not already finished in Apollo, not already taken out here.
+  const everyone = () => (S.result ? S.result.people.filter((p) => !isOut(p)) : []);
+  const everyoneN = () => everyone().length;
+  function liveBar() {
+    const at = S.data && S.data.meta.liveAt;
+    const seg = "";
+    const btn = S.live ? `<span class="muted small" id="live-prog">${esc(S.live)}</span>`
+      : `<button class="btn" data-act="check-live" ${S.collector ? "disabled" : ""} title="Re-reads everyone in this check from Apollo: which sequences they're active, paused or finished in right now. Read only, uses no credits.">${icon("clock")}${at ? `Live ${esc(timeAgo(at))} · refresh` : "Check live status in Apollo"}</button>`;
+    return seg + btn;
+  }
   function viewReview() {
     if (!S.result) return `<div class="empty-state">${icon("review")}<p>Run a check first.</p></div>`;
     const all = S.result.people;
-    const counts = Object.fromEntries(BUCKETS.map((b) => [b, all.filter((p) => p.bucket === b).length]));
+    const counts = Object.fromEntries(BUCKETS.map((b) => [b, all.filter((p) => p.bucket === b && !isOut(p)).length]));
     const list = rows(), f = S.filters, shown = list.slice(0, S.limit);
     const allSel = shown.length > 0 && shown.every((p) => S.selected.has(p.uid));
     const sources = [...new Set(all.flatMap((p) => p.findings.map((x) => x.source)))].sort();
     const rulesUsed = [...new Set(all.flatMap((p) => p.findings.map((x) => x.rule)))].sort((a, b) => a - b);
     const nf = activeFilterCount();
-    const inBucket = all.filter((p) => p.bucket === f.bucket);
+    const inBucket = all.filter((p) => p.bucket === f.bucket && !isOut(p));
     const otherCounts = { active: 0, past: 0, any: 0, none: 0 };
     for (const p of inBucket) { const a2 = (p.totals.activeElsewhere || []).length, b2 = (p.totals.pastSequences || []).length; if (a2) otherCounts.active++; if (b2) otherCounts.past++; if (a2 || b2) otherCounts.any++; else otherCounts.none++; }
     const steps = [...inBucket.reduce((m, p) => m.set(String(p.targetStep ?? ""), (m.get(String(p.targetStep ?? "")) || 0) + 1), new Map()).entries()].sort((a, b) => (a[0] === "" ? -1 : Number(a[0])) - (b[0] === "" ? -1 : Number(b[0])));
+    const fuCounts = { any: 0, stage: 0, dispo: 0 };
+    for (const p of inBucket) { const m = marksOf(p); if (m.any) fuCounts.any++; if (m.followStage) fuCounts.stage++; if (m.dispositions.length) fuCounts.dispo++; }
+    const fuAll = all.filter((p) => !isOut(p) && marksOf(p).any).length;
     const failedN = S.data.people.filter(personFailed).length;
     return `${failedN && !S.demo ? `<div class="alert">${icon("alert")}<div><strong>${plural(failedN, "person")} still need their Apollo calls checked</strong><span>${S.data.meta.recheckAt && R.toMs(S.data.meta.recheckAt) > Date.now() ? `Apollo's hourly limit was reached. Everything else about them is checked. They're rechecked automatically at ${new Date(S.data.meta.recheckAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} while this page is open, and they stay in Review until then.` : "Apollo couldn't be reached for them during this check. They're in Review until they're rechecked."}</span><div class="row-gap mt"><button class="btn primary" data-act="recheck-failed" ${S.collector ? "disabled" : ""}>Recheck ${plural(failedN, "person")}</button></div></div></div>` : ""}${S.result.unavailable.length ? `<details class="notice">${icon("alert")}<summary>${plural(S.result.unavailable.length, "source")} not checked on this run</summary><ul>${S.result.unavailable.map((u) => `<li><strong>${esc(u.source)}</strong> ${esc(u.reason)}</li>`).join("")}</ul></details>` : ""}
 ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play")}<div><strong>Next in the queue: ${esc(seqName(S.queue[0].seqId))}</strong><span>When you've decided Remove or Keep here (and applied it), check the next one. This check stays saved under Past checks.</span></div><button class="btn primary" data-act="queue-next">Check next</button></div>` : ""}
-      <div class="buckets" role="tablist" aria-label="Buckets">${BUCKETS.map((b) => `<button role="tab" class="bucket b-${b} ${f.bucket === b ? "on" : ""}" data-act="bucket" data-b="${b}" aria-selected="${f.bucket === b}"><span class="b-count">${counts[b]}</span><span class="b-name">${BUCKET_INFO[b].title}</span><span class="b-help">${BUCKET_INFO[b].help}</span></button>`).join("")}</div>
+      <div class="buckets" role="tablist" aria-label="Buckets">${BUCKETS.map((b) => `<button role="tab" class="bucket b-${b} ${f.bucket === b ? "on" : ""}" data-act="bucket" data-b="${b}" aria-selected="${f.bucket === b}"><span class="b-count">${counts[b]}</span><span class="b-name">${BUCKET_INFO[b].title}</span><span class="b-help">${BUCKET_INFO[b].help}</span>${(() => { const n = all.filter((p) => p.bucket === b && !isOut(p) && marksOf(p).any).length; return n ? `<span class="b-fu">${n} follow up or disposition</span>` : ""; })()}</button>`).join("")}</div>
+      ${alreadyOutPanel()}
       <div class="toolbar">
         <label class="search">${icon("search")}<input id="f-q" data-act="filter" data-k="q" value="${esc(f.q)}" placeholder="Search name, company, email or title" aria-label="Search"></label>
         ${f.bucket === "KEEP" ? `<div class="seg">${[["", "All"], ["Never touched", "Never touched"], ["Touched, no contact", "Touched, no contact"]].map(([v, l]) => `<button class="seg-btn ${f.keep === v ? "on" : ""}" data-act="keep-group" data-v="${esc(v)}">${l}</button>`).join("")}</div>` : ""}
+        ${liveBar()}
+        ${fuAll ? `<button class="btn ${f.followup ? "active" : ""}" data-act="fu-toggle" aria-pressed="${!!f.followup}" title="People with the Apollo Follow Up stage or a logged call disposition. ${fuAll} across every bucket.">Follow up or disposition (${fuCounts.any})</button>` : ""}
         <button class="btn ${S.showFilters || nf ? "active" : ""}" data-act="toggle-filters" aria-expanded="${S.showFilters}">${icon("filter")}Filters${nf ? ` <span class="badge">${nf}</span>` : ""}</button>
       </div>
       ${S.showFilters ? `<div class="filters">
@@ -1218,14 +1406,15 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
         <label class="field"><span>Reason</span><select id="f-rule" class="input" data-act="filter" data-k="rule"><option value="">Any</option>${rulesUsed.map((r) => `<option value="${r}" ${f.rule === String(r) ? "selected" : ""}>${r}. ${esc(R.RULE_LABEL[r])}</option>`).join("")}</select></label>
         ${steps.length ? `<label class="field narrow"><span>Step in this sequence</span><select id="f-step" class="input" data-act="filter" data-k="step"><option value="">Any</option>${steps.map(([st, n]) => `<option value="${esc(st)}" ${f.step === st ? "selected" : ""}>${st === "" ? "Not started" : `Step ${esc(st)}`} (${n})</option>`).join("")}</select></label>` : ""}
         <label class="field"><span>Other sequences</span><select id="f-other" class="input" data-act="filter" data-k="other">${[["", "Any"], ["active", `Active in another now (${otherCounts.active})`], ["past", `Been in another before (${otherCounts.past})`], ["any", `Either (${otherCounts.any})`], ["none", `Never in another (${otherCounts.none})`]].map(([v, l]) => `<option value="${v}" ${f.other === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+        <label class="field"><span>Follow up or disposition</span><select id="f-followup" class="input" data-act="filter" data-k="followup">${[["", "Any"], ["any", `Either (${fuCounts.any})`], ["stage", `Follow Up stage (${fuCounts.stage})`], ["dispo", `Disposition logged (${fuCounts.dispo})`]].map(([v, l]) => `<option value="${v}" ${f.followup === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>
         <label class="field"><span>Source</span><select id="f-source" class="input" data-act="filter" data-k="source"><option value="">Any</option>${sources.map((s) => `<option ${f.source === s ? "selected" : ""}>${esc(s)}</option>`).join("")}</select></label>
         <label class="field"><span>Last touch from</span><input class="input" type="date" id="f-from" data-act="filter" data-k="from" value="${esc(f.from)}"></label>
         <label class="field"><span>Last touch to</span><input class="input" type="date" id="f-to" data-act="filter" data-k="to" value="${esc(f.to)}"></label>
         <label class="field narrow"><span>Days since, at least</span><input class="input" type="number" min="0" id="f-min" data-act="filter" data-k="minDays" value="${esc(f.minDays)}"></label>
         <label class="field narrow"><span>Days since, at most</span><input class="input" type="number" min="0" id="f-max" data-act="filter" data-k="maxDays" value="${esc(f.maxDays)}"></label>
         <button class="link" data-act="clear-filters">Clear filters</button></div>` : ""}
-      <div class="listbar"><span class="muted">${list.length} ${list.length === 1 ? "person" : "people"}${S.selected.size ? ` · <strong>${S.selected.size} selected</strong>` : ""}</span>
-        ${list.length && S.selected.size < list.length ? `<button class="link" data-act="select-filter">Select all ${list.length}</button>` : ""}${S.selected.size ? `<button class="link" data-act="select-none">Clear selection</button>` : ""}</div>
+      <div class="listbar"><span class="muted">${list.length} ${list.length === 1 ? "person" : "people"}${S.selected.size ? ` · <strong>${S.selected.size} selected${S.selAcross ? " across every bucket" : ""}</strong>` : ""}</span>
+        ${list.length && S.selected.size < list.length ? `<button class="link" data-act="select-filter">Select all ${list.length}</button>` : ""}${everyoneN() && !S.selAcross ? `<button class="link" data-act="select-everyone" title="Everyone in REMOVE, REVIEW, KEEP and CONFLICTS who is still in this sequence. Anyone already finished or taken out is left out.">Select everyone in this check (${everyoneN()})</button>` : ""}${S.selected.size ? `<button class="link" data-act="select-none">Clear selection</button>` : ""}</div>
       ${S.selected.size ? decisionBar() : ""}
       <div class="table-wrap"><table class="grid"><thead><tr>
         <th class="cb"><input type="checkbox" id="sel-page" aria-label="Select all shown" data-act="sel-page" ${allSel ? "checked" : ""}></th>
@@ -1244,17 +1433,18 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
     const why = p.primaryReason || (p.bucket === "KEEP" ? (p.status === "never" ? "No calls, emails or meetings anywhere" : "Only one-way touches") : "");
     const f0 = p.findings.find((x) => x.reason === p.primaryReason);
     const other = d.action && d.action !== "remove" && d.action !== "keep";
-    return `<tr class="${S.selected.has(p.uid) ? "sel" : ""}">
+    const fm = marksOf(p);
+    return `<tr class="${S.selected.has(p.uid) ? "sel" : ""}${fm.any ? " fu-row" : ""}">
       <td class="cb"><input type="checkbox" data-act="sel" data-uid="${esc(p.uid)}" aria-label="Select ${esc(p.name)}" ${S.selected.has(p.uid) ? "checked" : ""}></td>
-      <td><div class="who"><span class="avatar">${esc(initials(p.name || p.email))}</span><div><button class="person" data-act="open" data-uid="${esc(p.uid)}">${esc(p.name || p.email)}</button><div class="sub">${esc(p.title)}${p.title && p.company ? " · " : ""}${esc(p.company)}</div>${p.companyPick ? `<span class="tag ok">Best at company</span>` : ""}${isRemoved(p.uid) ? `<span class="tag bad">Removed in Apollo</span>` : ""}${otherSeqTags(p)}</div></div></td>
+      <td><div class="who"><span class="avatar">${esc(initials(p.name || p.email))}</span><div><button class="person" data-act="open" data-uid="${esc(p.uid)}">${esc(p.name || p.email)}</button><div class="sub">${esc(p.title)}${p.title && p.company ? " · " : ""}${esc(p.company)}</div>${p.companyPick ? `<span class="tag ok">Best at company</span>` : ""}${isRemoved(p.uid) ? `<span class="tag bad">Removed in Apollo</span>` : OUT_HERE(p.targetStatus) ? `<span class="tag" title="${esc([p.targetReason, p.targetFinishedAt ? fmtDate(p.targetFinishedAt) : ""].filter(Boolean).join(" · "))}">${esc(OUT_STATUS[p.targetStatus] || p.targetStatus)} in Apollo · left as is</span>` : ""}${otherSeqTags(p)}${marksHtml(fm)}</div></div></td>
       <td><span class="status s-${p.status}">${esc(R.STATUS_LABEL[p.status])}</span></td>
       <td class="why">${f0 ? `<span class="rule-chip" title="${esc(R.RULE_LABEL[f0.rule])}">${f0.rule}</span>` : ""}${esc(why)}${more > 0 ? ` <button class="link small" data-act="open" data-uid="${esc(p.uid)}">+${more} more</button>` : ""}</td>
       <td class="num">${p.totals.touchpoints}<div class="sub">${p.totals.sequences ? plural(p.totals.sequences, "seq") : ""}${p.totals.furthestLabel ? ` · ${esc(p.totals.furthestLabel)}` : ""}</div></td>
       <td class="num">${p.totals.lastTouch ? `${fmtDate(p.totals.lastTouch)}<div class="sub">${p.totals.daysSince}d ago</div>` : "—"}</td>
       <td><div class="quick" role="group" aria-label="Decision for ${esc(p.name)}">
-        <button class="q q-remove ${d.action === "remove" ? "on" : ""}" data-act="quick" data-uid="${esc(p.uid)}" data-v="remove" aria-pressed="${d.action === "remove"}">Remove</button>
+        <button class="q q-remove ${d.action === "remove" ? "on" : ""}" data-act="quick" data-uid="${esc(p.uid)}" data-v="remove" aria-pressed="${d.action === "remove"}">Take out</button>
         <button class="q q-keep ${d.action === "keep" ? "on" : ""}" data-act="quick" data-uid="${esc(p.uid)}" data-v="keep" aria-pressed="${d.action === "keep"}">Keep</button></div>
-        ${other ? `<div class="sub">${esc(ACTIONS[d.action])}</div>` : d.auto ? `<div class="sub">suggested</div>` : ""}</td></tr>`;
+        ${other ? `<div class="sub">${esc(ACTIONS[d.action])}</div>` : d.auto ? `<div class="sub">suggested</div>` : ""}${outSummary(p, d)}</td></tr>`;
   }
   function moveOptions(sel) {
     const seqs = S.data && S.data.sequences ? Object.values(S.data.sequences).filter((s) => !s.archived && s.id !== S.data.meta.targetId).sort((a, b) => a.name.localeCompare(b.name)) : [];
@@ -1266,8 +1456,65 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
       <select id="bulk-action" class="input" data-act="bulk-field" data-k="action">${Object.entries(ACTIONS).map(([k, l]) => `<option value="${k}" ${b.action === k ? "selected" : ""}>${l}</option>`).join("")}</select>
       ${b.action === "move" ? `<select id="bulk-move" class="input" data-act="bulk-field" data-k="moveTo">${moveOptions(b.moveTo)}</select>` : ""}
       <input id="bulk-note" class="input grow" data-act="bulk-field" data-k="note" value="${esc(b.note)}" placeholder="Note (optional)">
-      <label class="inline"><input type="checkbox" id="bulk-finish" data-act="bulk-field" data-k="finishElsewhere" ${b.finishElsewhere ? "checked" : ""}> Also finish them in other active sequences</label>
+      ${b.action === "remove" || b.action === "move" ? `<select id="bulk-mode" class="input" data-act="bulk-field" data-k="mode" aria-label="How to take them out"><option value="finish" ${b.mode !== "remove" ? "selected" : ""}>Finish (keeps history)</option><option value="remove" ${b.mode === "remove" ? "selected" : ""}>Remove (deletes enrollment)</option></select>` : ""}
+      ${bulkOthersSelect()}
       <button class="btn primary" data-act="bulk-apply" ${b.action === "move" && !b.moveTo ? "disabled" : ""}>Set for ${S.selected.size}</button></div>`;
+  }
+
+  function setOthers(d, p, pick) {
+    const o = {};
+    for (const e of R.otherEnrollments(p)) o[e.sequenceId] = pick(e.sequenceId);
+    d.others = o; delete d.finishElsewhere;
+  }
+  // Their other active/paused sequences, by Keep / Finish / Remove.
+  function outSummary(p, d) {
+    const bits = [];
+    if (d.action === "remove" || d.action === "move") bits.push(d.mode === "remove" ? `<span class="tag bad">Remove</span>` : `<span class="tag">Finish</span>`);
+    const others = R.otherEnrollments(p);
+    const fin = others.filter((e) => R.otherChoice(d, e.sequenceId) === "finish").length, rem = others.filter((e) => R.otherChoice(d, e.sequenceId) === "remove").length;
+    if (fin) bits.push(`<span class="tag">Finish in ${fin} other</span>`);
+    if (rem) bits.push(`<span class="tag bad">Remove from ${rem} other</span>`);
+    return bits.length ? `<div class="out-sum">${bits.join(" ")}</div>` : "";
+  }
+  function bulkOthersSelect() {
+    const b = S.bulk;
+    const seqs = new Map();
+    for (const uid of S.selected) { const p = S.result && S.result.people.find((x) => x.uid === uid); if (p) for (const e of R.otherEnrollments(p)) seqs.set(e.sequenceId, e.name || seqName(e.sequenceId)); }
+    if (!seqs.size) return "";
+    const opts = [["leave", "Other sequences: leave as is"], ["finish", "Other sequences: finish all"], ["remove", "Other sequences: remove from all"]];
+    return `<select id="bulk-others" class="input" data-act="bulk-field" data-k="others" aria-label="Their other sequences">${opts.map(([v, l]) => `<option value="${v}" ${b.others === v ? "selected" : ""}>${l}</option>`).join("")}
+      ${[...seqs].map(([sid, n]) => `<option value="only:${esc(sid)}" ${b.others === `only:${sid}` ? "selected" : ""}>Keep only in ${esc(n)} (finish the rest)</option>`).join("")}</select>`;
+  }
+  // Where a person stands in a sequence: Active / Paused (with step) or Finished, plus anything written from here.
+  function enrollState(status, step, extra) {
+    const st = R.lc(status || "");
+    const live = st === "active" || st === "paused";
+    const label = st === "active" ? "Active" : st === "paused" ? "Paused" : st === "finished" || st === "completed" ? "Finished" : st ? st.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()) : "Unknown";
+    return `<span class="tag ${st === "active" ? "ok" : st === "paused" ? "warn" : ""}">${esc(label)}${live && step != null ? ` · step ${esc(step)}` : ""}</span>${extra ? `<div class="sub">${extra}</div>` : ""}`;
+  }
+  function writtenHere(uid, sid) {
+    const okLog = S.actionLog.filter((l) => l.ok && l.uid === uid);
+    if (!sid) {
+      const last = okLog.filter((l) => l.action.startsWith("removed (") || l.action === "re-added").pop();
+      if (!last || last.action === "re-added") return null;
+      return last.action === "removed (remove)" ? { label: "Removed", at: last.at } : { label: "Finished", at: last.at };
+    }
+    const last = okLog.filter((l) => l.action === `finished in ${seqName(sid)}` || l.action === `removed from ${seqName(sid)}`).pop();
+    return last ? { label: last.action.startsWith("removed") ? "Removed" : "Finished", at: last.at } : null;
+  }
+  function sequencesPanel(p, d) {
+    const others = R.otherEnrollments(p);
+    const past = (p.totals && p.totals.pastSequences) || [];
+    const out = d.action === "remove" || d.action === "move";
+    const seg = (sid, v) => `<div class="seg sm" role="group" aria-label="${esc(seqName(sid))}">${["keep", "finish", "remove"].map((c) => `<button class="seg-btn ${v === c ? "on" : ""} ${c === "remove" ? "seg-danger" : ""}" data-act="dother" data-uid="${esc(p.uid)}" data-sid="${esc(sid)}" data-v="${c}">${c === "keep" ? "Keep active" : c === "finish" ? "Finish" : "Remove"}</button>`).join("")}</div>`;
+    const done = (w) => `<span class="tag bad">${esc(w.label)} by Sequence Hygiene</span><div class="sub">${esc(fmtDate(w.at))}</div>`;
+    const wHere = writtenHere(p.uid);
+    const hereChoice = wHere ? done(wHere) : out ? (d.mode === "remove" ? `<span class="tag bad">Will remove</span>` : `<span class="tag">Will finish</span>`) : `<span class="muted small">${esc(d.action ? ACTIONS[d.action] : "No decision yet")}</span>`;
+    const here = `<tr class="here"><td><strong>${esc(S.data.meta.targetName)}</strong><div class="sub">This check</div></td><td>${enrollState(p.targetStatus, p.targetStep, p.targetReason ? esc(p.targetReason) : "")}</td><td>${hereChoice}</td><td>${others.length && !wHere ? `<button class="link" data-act="keep-only" data-uid="${esc(p.uid)}" data-sid="">Keep only here</button>` : ""}</td></tr>`;
+    const rows = others.map((e) => { const w = writtenHere(p.uid, e.sequenceId); return `<tr><td>${link(`https://app.apollo.io/#/sequences/${e.sequenceId}`, e.name || seqName(e.sequenceId))}</td><td>${enrollState(e.status, e.step)}</td><td>${w ? done(w) : seg(e.sequenceId, R.otherChoice(d, e.sequenceId))}</td><td>${w ? "" : `<button class="link" data-act="keep-only" data-uid="${esc(p.uid)}" data-sid="${esc(e.sequenceId)}">Keep only here</button>`}</td></tr>`; }).join("");
+    const pastRows = past.map((e) => `<tr class="past"><td>${link(`https://app.apollo.io/#/sequences/${e.sequenceId}`, e.name || seqName(e.sequenceId))}</td><td>${enrollState(e.status, null, [e.reason, e.finishedAt ? fmtDate(e.finishedAt) : ""].filter(Boolean).map(esc).join(" · "))}</td><td colspan="2"><span class="muted small">Already out</span></td></tr>`).join("");
+    return `<section class="panel-s"><h3>Their sequences (${others.length + past.length + 1})</h3><p class="sub">Where they stand in each sequence right now (Active or Paused with the step they're on, or Finished). For the ones they're still in, choose Keep active, Finish or Remove. Nothing is written until you confirm on Apply.</p>
+      <div class="table-wrap"><table class="mini seq-choice"><thead><tr><th>Sequence</th><th>Status</th><th>What happens</th><th></th></tr></thead><tbody>${here}${rows}${pastRows}</tbody></table></div></section>`;
   }
 
   function drawer() {
@@ -1276,7 +1523,6 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
     const d = S.decisions[p.uid] || {}, t = p.totals;
     const tps = R.touchpoints(p, S.result.ctx);
     const calls = p.callResults || [];
-    const hasConflict = p.findings.some((f) => f.rule === 12);
     return `<div class="scrim" data-act="close"></div><aside class="drawer" role="dialog" aria-modal="true" aria-label="${esc(p.name)}">
       <div class="drawer-head"><span class="avatar lg">${esc(initials(p.name || p.email))}</span><div class="dh-text"><h2>${esc(p.name || p.email)}</h2><div class="sub">${esc(p.title)}${p.title ? " · " : ""}${esc(p.company)}</div>
         <div class="dh-links"><span class="mono">${esc(p.email)}</span>${link(p.link, "Open in Apollo", "chip-link")}${(p.duplicateRecords || []).map((r, i) => link(r.link, `Duplicate record ${i + 1}`, "chip-link")).join("")}</div></div>
@@ -1285,8 +1531,11 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
         <div class="tags"><span class="bucket-tag b-${p.bucket}">${BUCKET_INFO[p.bucket].title}</span><span class="status s-${p.status}">${esc(R.STATUS_LABEL[p.status])}</span>${p.keepGroup ? `<span class="tag">${esc(p.keepGroup)}</span>` : ""}</div>
         <section class="panel-s"><h3>Your decision</h3><div class="seg wrap">${Object.entries(ACTIONS).map(([k, l]) => `<button class="seg-btn ${d.action === k ? "on" : ""}" data-act="choose" data-uid="${esc(p.uid)}" data-v="${k}">${l}</button>`).join("")}</div>
           ${d.action === "move" ? `<label class="field"><span>Move to</span><select id="d-move" class="input" data-act="dfield" data-uid="${esc(p.uid)}" data-k="moveTo">${moveOptions(d.moveTo)}</select></label>` : ""}
-          ${hasConflict ? `<label class="inline"><input type="checkbox" id="d-finish" data-act="dfield" data-uid="${esc(p.uid)}" data-k="finishElsewhere" ${d.finishElsewhere ? "checked" : ""}> Also finish them in their other active sequences</label>` : ""}
+          ${d.action === "remove" || d.action === "move" ? `<div class="field"><span>How to take them out of “${esc(S.data.meta.targetName)}”</span><div class="seg" role="group" aria-label="How to take them out">
+            <button class="seg-btn ${d.mode !== "remove" ? "on" : ""}" data-act="dmode" data-uid="${esc(p.uid)}" data-v="finish">Finish</button><button class="seg-btn seg-danger ${d.mode === "remove" ? "on" : ""}" data-act="dmode" data-uid="${esc(p.uid)}" data-v="remove">Remove</button></div>
+            <p class="sub">${d.mode === "remove" ? "Deletes the enrollment and its history in this sequence. Can't be undone." : "Stops their remaining steps. They show as finished and their history stays."}</p></div>` : ""}
           <label class="field"><span>Note</span><textarea id="d-note" class="input" rows="2" data-act="dfield" data-uid="${esc(p.uid)}" data-k="note">${esc(d.note || "")}</textarea></label></section>
+        ${sequencesPanel(p, d)}
         <section class="panel-s"><h3>Why</h3>${p.findings.length ? `<ul class="findings">${p.findings.map((f) => `<li class="f-${f.effect}"><div class="f-top"><span class="rule-chip">${f.rule}</span><strong>${esc(R.RULE_LABEL[f.rule])}</strong><span class="eff e-${f.effect}">${f.effect === "remove" ? "Remove" : f.effect === "conflict" ? "Conflict" : "Review"}</span></div><p>${esc(f.reason)}</p><div class="sub">${esc(f.source)}${f.at ? ` · ${fmtDate(f.at)}` : ""}${f.basis ? ` · matched on ${esc(f.basis)}` : ""}${safeUrl(f.link) ? ` · ${link(f.link, "Open record")}` : ""}</div></li>`).join("")}</ul>` : `<p class="muted">Nothing found in any checked source.</p>`}
           ${(p.notChecked || []).length ? `<p class="sub">Not checked: ${esc(p.notChecked.join(", "))}</p>` : ""}</section>
         <section class="panel-s"><h3>Totals</h3><div class="stats">
@@ -1304,37 +1553,45 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
     const pl = plan(), meta = S.data.meta;
     const moveBySeq = {};
     for (const m of pl.moveTo) (moveBySeq[m.sequenceId] = moveBySeq[m.sequenceId] || []).push(m);
-    const removedOk = S.actionLog.filter((l) => l.ok && l.action.startsWith("removed"));
+    const removedOk = S.actionLog.filter((l) => l.ok && l.action.startsWith("removed ("));
     const reAdded = new Set(S.actionLog.filter((l) => l.ok && l.action === "re-added").map((l) => l.uid));
     const canReAdd = removedOk.filter((l) => !reAdded.has(l.uid));
-    const names = (items) => `<details class="names-wrap"><summary>Show ${plural(items.length, "contact")}</summary><ul class="names">${items.map((x) => `<li><span class="avatar sm">${esc(initials(x.name))}</span><div>${esc(x.name)}<div class="sub">${esc(x.company)} · ${esc(x.email)}${x.note ? ` · “${esc(x.note)}”` : ""}</div></div></li>`).join("")}</ul></details>`;
+    const modeTag = (x) => (x.mode ? (x.mode === "remove" ? ` <span class="tag bad">Remove</span>` : ` <span class="tag">Finish</span>`) : "");
+    const names = (items) => `<details class="names-wrap"><summary>Show ${plural(items.length, "contact")}</summary><ul class="names">${items.map((x) => `<li><span class="avatar sm">${esc(initials(x.name))}</span><div>${esc(x.name)}${modeTag(x)}<div class="sub">${esc(x.company)} · ${esc(x.email)}${x.sequenceId && x.mode ? ` · ${esc(seqName(x.sequenceId))}` : ""}${x.note ? ` · “${esc(x.note)}”` : ""}</div></div></li>`).join("")}</ul></details>`;
+    const split = (items) => { const f = items.filter((x) => x.mode !== "remove").length, r = items.length - f; return [f ? `${f} finish (history kept)` : "", r ? `${r} remove (enrollment deleted)` : ""].filter(Boolean).join(" · "); };
+    const bySeqMode = {};
+    for (const x of pl.finishElsewhere) { const k = `${seqName(x.sequenceId)}: ${x.mode === "remove" ? "remove" : "finish"}`; bySeqMode[k] = (bySeqMode[k] || 0) + 1; }
     const running = (kind) => S.applying && S.applying.kind === kind;
     const progress = (kind) => running(kind) ? `<div class="apply-run" role="status"><span class="spinner" aria-hidden="true"></span><span id="apply-run">${S.applying.label} ${S.applying.done} of ${S.applying.total}…</span><div class="pbar"><span style="width:${S.applying.total ? Math.round((100 * S.applying.done) / S.applying.total) : 0}%"></span></div></div>` : "";
     const doneNote = (kind) => (pl.done && pl.done[kind]) ? `<p class="done-note">${icon("check")}${peopleN(pl.done[kind])} already done in Apollo.</p>` : "";
     const block = (n, kind, title, desc, items, btn) => `<section class="card apply-step"><div class="apply-n">${n}</div><div class="apply-body"><div class="card-head"><div><h2>${title}</h2><p class="muted">${desc}</p></div><span class="big-num">${items.length}</span></div>
       ${progress(kind)}${doneNote(kind)}${items.length && !running(kind) ? names(items) : ""}${btn && items.length && !running(kind) ? `<div class="card-foot"><button class="btn primary" data-act="ask-confirm" data-kind="${kind}" ${S.applying ? "disabled" : ""}>${btn}</button></div>` : ""}</div></section>`;
-    return `<div class="metrics">${metric("Remove here", pl.removeHere.length)}${metric("Finish elsewhere", pl.finishElsewhere.length)}${metric("Move", pl.moveTo.length)}${metric("Follow up", pl.tagged.length)}${metric("Keep", pl.kept.length)}${metric("Skip", pl.skipped.length)}</div>
-      ${block(1, "removeHere", `Remove from “${esc(meta.targetName)}”`, meta.targetEverSent ? "This sequence has sent, so Apollo will stop them with a reason. Their history stays." : "This sequence has never sent, so Apollo removes them outright.", pl.removeHere, `Remove ${pl.removeHere.length}…`)}
-      ${block(2, "finishElsewhere", "Finish them in other sequences", "Stops each person in the other sequences they're active or paused in.", pl.finishElsewhere, `Finish ${pl.finishElsewhere.length}…`)}
+    return `<div class="metrics">${metric("Take out here", pl.removeHere.length)}${metric("Other sequences", pl.finishElsewhere.length)}${metric("Move", pl.moveTo.length)}${metric("Follow up", pl.tagged.length)}${metric("Keep", pl.kept.length)}${metric("Skip", pl.skipped.length)}</div>
+      ${block(1, "removeHere", `Take out of “${esc(meta.targetName)}”`, `${pl.removeHere.length ? `${split(pl.removeHere)}. ` : ""}Finish stops their remaining steps and keeps their history. Remove deletes the enrollment and can't be undone. Set it per person in their panel or for a selection.`, pl.removeHere, `Take out ${pl.removeHere.length}…`)}
+      ${(pl.alreadyOut || []).length ? `<div class="notice">${icon("check")}<div><strong>${peopleN(pl.alreadyOut.length)} already out of this sequence in Apollo, left as is</strong><span>Apollo already shows them finished or out, so nothing is written for them: ${esc(pl.alreadyOut.slice(0, 6).map((x) => x.name).join(", "))}${pl.alreadyOut.length > 6 ? "…" : ""}.${S.data.meta.liveAt ? ` Live status read ${esc(timeAgo(S.data.meta.liveAt))}.` : ""}</span></div></div>` : S.data && !S.data.meta.liveAt && pl.removeHere.length ? `<div class="notice">${icon("clock")}<div><strong>Check live status first?</strong><span>This list is from when the check ran. Re-reading Apollo skips anyone already finished since then. Read only, no credits.</span></div><button class="btn" data-act="check-live" ${S.live || S.collector ? "disabled" : ""}>${S.live ? esc(S.live) : "Check live status"}</button></div>` : ""}
+      ${pl.noSequenceLeft.length ? `<div class="notice">${icon("alert")}<div><strong>${peopleN(pl.noSequenceLeft.length)} will be in no sequence</strong><span>They're coming out of this sequence and every other one they're in: ${esc(pl.noSequenceLeft.slice(0, 6).map((x) => x.name).join(", "))}${pl.noSequenceLeft.length > 6 ? "…" : ""}.</span></div></div>` : ""}
+      ${block(2, "finishElsewhere", "Their other sequences", `What you chose for the other sequences people are active or paused in.${Object.keys(bySeqMode).length ? ` ${esc(Object.entries(bySeqMode).map(([k, n]) => `${k} ${n}`).join(" · "))}` : " Anyone set to Keep active stays as is."}`, pl.finishElsewhere, `Update ${plural(pl.finishElsewhere.length, "enrollment")}…`)}
       ${block(3, "moveTo", "Move to another sequence", `Adds them after step 1 removes them here. Apollo always starts added contacts at step 1.${Object.keys(moveBySeq).length ? ` ${Object.entries(moveBySeq).map(([sid, it]) => `${esc(seqName(sid))}: ${it.length}`).join(" · ")}` : ""}`, pl.moveTo, `Move ${pl.moveTo.length}…`)}
       ${block("·", "", "Follow up manually", "Tagged here only. Nothing is written to Apollo.", pl.tagged, "")}
       <section class="card"><div class="card-head"><div><h2>Re-add anyone removed by mistake</h2><p class="muted">Puts them back in this sequence with their original mailbox. Apollo starts them at step 1, not where they were.</p></div></div>
         ${canReAdd.length ? `<ul class="names">${canReAdd.map((l) => `<li><label class="inline"><input type="checkbox" data-act="readd-pick" data-uid="${esc(l.uid)}" ${S.readd.has(l.uid) ? "checked" : ""}> ${esc(l.name)}</label></li>`).join("")}</ul><div class="card-foot"><button class="btn" data-act="ask-confirm" data-kind="reAdd" ${S.readd.size && !S.applying ? "" : "disabled"}>Re-add ${S.readd.size}…</button></div>` : `<p class="muted">Nobody has been removed from this check yet.</p>`}</section>
-      ${S.actionLog.length ? `<section class="card"><div class="card-head"><h2>What was written</h2></div><div class="table-wrap short"><table class="mini"><thead><tr><th>When</th><th>Contact</th><th>Action</th><th>Result</th></tr></thead><tbody>${S.actionLog.slice().reverse().slice(0, 400).map((l) => `<tr><td class="nowrap">${new Date(l.at).toLocaleString()}</td><td>${esc(l.name)}</td><td>${esc(l.action)}</td><td>${l.ok ? `<span class="tag ok">Done</span>` : `<span class="tag bad">Failed</span> ${esc(l.msg)}`}</td></tr>`).join("")}</tbody></table></div></section>` : ""}`;
+      ${S.actionLog.length ? `<section class="card"><div class="card-head"><h2>What was written</h2></div><div class="table-wrap short"><table class="mini"><thead><tr><th>When</th><th>Contact</th><th>Action</th><th>Result</th></tr></thead><tbody>${S.actionLog.slice().reverse().slice(0, 400).map((l) => `<tr><td class="nowrap">${new Date(l.at).toLocaleString()}</td><td>${esc(l.name)}</td><td>${esc(actionLabel(l.action))}</td><td>${l.ok ? `<span class="tag ok">Done</span>` : `<span class="tag bad">Failed</span> ${esc(l.msg)}`}</td></tr>`).join("")}</tbody></table></div></section>` : ""}`;
   }
   const metric = (k, v) => `<div class="metric"><span class="metric-v">${v}</span><span class="metric-k">${esc(k)}</span></div>`;
   function confirmBox() {
     if (S.confirm === "skipTasks" || S.confirm === "skipRemove" || S.confirm === "completeTasks") return skipConfirm();
     const pl = plan(), meta = S.data.meta, k = S.confirm;
     let items = [], title = "", verb = "";
-    if (k === "removeHere") { items = pl.removeHere; title = `${meta.targetEverSent ? "Stop" : "Remove"} ${plural(items.length, "contact")} in “${meta.targetName}”`; verb = meta.targetEverSent ? "Stop them" : "Remove them"; }
-    if (k === "finishElsewhere") { items = pl.finishElsewhere.map((x) => ({ ...x, extra: seqName(x.sequenceId) })); title = `Finish ${plural(items.length, "enrollment")} in other sequences`; verb = "Finish them"; }
+    if (k === "removeHere") { items = pl.removeHere.map((x) => ({ ...x, extra: x.mode === "remove" ? "Remove" : "Finish" })); title = `Take ${plural(items.length, "contact")} out of “${meta.targetName}”`; verb = "Take them out"; }
+    if (k === "finishElsewhere") { items = pl.finishElsewhere.map((x) => ({ ...x, extra: `${x.mode === "remove" ? "Remove from" : "Finish in"} ${seqName(x.sequenceId)}` })); title = `Update ${plural(items.length, "enrollment")} in other sequences`; verb = "Update them"; }
+    const removing = (k === "removeHere" || k === "finishElsewhere") ? items.filter((x) => x.mode === "remove").length : 0;
     if (k === "moveTo") { items = pl.moveTo.map((x) => ({ ...x, extra: seqName(x.sequenceId) })); title = `Add ${plural(items.length, "contact")} to another sequence`; verb = "Add them"; }
     if (k === "reAdd") { items = S.result.people.filter((p) => S.readd.has(p.uid)); title = `Re-add ${items.length} to “${meta.targetName}”`; verb = "Re-add them"; }
     return `<div class="scrim" data-act="cancel-confirm"></div><div class="confirm" role="alertdialog" aria-modal="true" aria-label="${esc(title)}"><div class="confirm-ic">${icon("alert")}</div><h2>${esc(title)}</h2><p>This writes to your live Apollo account. Everyone affected:</p>
       <ul class="names scroll">${items.map((x) => `<li><span class="avatar sm">${esc(initials(x.name))}</span><div>${esc(x.name)}<div class="sub">${esc(x.company || "")} · ${esc(x.email || "")}${x.extra ? ` → ${esc(x.extra)}` : ""}</div>${x.note || x.reason ? `<div class="sub why-line">Why: ${esc(x.note || x.reason)}</div>` : ""}</div></li>`).join("")}</ul>
-      ${k === "removeHere" || k === "finishElsewhere" ? `<label class="field"><span>Reason (optional, saved to History${k === "removeHere" && meta.targetEverSent ? " and sent to Apollo as the stop reason" : ""})</span><input class="input" type="text" data-act="apply-reason" value="${esc(S.applyReason)}" maxlength="200" placeholder="Leave blank to keep each person's own reason above"></label>` : ""}
-      <div class="card-foot"><button class="btn ghost" data-act="cancel-confirm">Cancel</button><button class="btn danger" data-act="do-confirm">${esc(verb)}</button></div></div>`;
+      ${removing ? `<label class="inline ack"><input type="checkbox" data-act="confirm-ack" ${S.confirmAck ? "checked" : ""}> I understand ${plural(removing, "enrollment")} will be <strong>deleted</strong> in Apollo, history included, and can't be undone.</label>` : ""}
+      ${k === "removeHere" || k === "finishElsewhere" ? `<label class="field"><span>Reason (optional, saved to History and sent to Apollo as the finish reason)</span><input class="input" type="text" data-act="apply-reason" value="${esc(S.applyReason)}" maxlength="200" placeholder="Leave blank to keep each person's own reason above"></label>` : ""}
+      <div class="card-foot"><button class="btn ghost" data-act="cancel-confirm">Cancel</button><button class="btn danger" data-act="do-confirm" ${removing && !S.confirmAck ? "disabled" : ""}>${esc(verb)}</button></div></div>`;
   }
 
   // ----- Skip steps -----
@@ -1358,8 +1615,8 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
     if (rules) {
       const inList = new Set(all.map((t) => t.contactId));
       const rmAll = [...rules.by.entries()].filter(([, v]) => v.bucket === "REMOVE");
-      const already = rmAll.filter(([id]) => sk.takenOut.has(id) || S.actionLog.some((l) => l.ok && l.contactId === id && l.action.startsWith("removed"))).length;
-      const rm = rmAll.filter(([id]) => !(sk.takenOut.has(id) || S.actionLog.some((l) => l.ok && l.contactId === id && l.action.startsWith("removed"))));
+      const already = rmAll.filter(([id]) => sk.takenOut.has(id) || S.actionLog.some((l) => l.ok && l.contactId === id && l.action.startsWith("removed ("))).length;
+      const rm = rmAll.filter(([id]) => !(sk.takenOut.has(id) || S.actionLog.some((l) => l.ok && l.contactId === id && l.action.startsWith("removed ("))));
       const rmHere = rm.filter(([id]) => inList.has(id)).length, rv = [...rules.by.values()].filter((v) => v.bucket !== "REMOVE").length;
       rulesCard = `<section class="card rules-card"><div class="card-head"><div><h2>Clean by the rules</h2><p class="muted">From the rules check of ${fmtDate(rules.at)}: <strong>${peopleN(rm.length)}</strong> still to remove (contact made, not interested, a client, already in another system)${already ? `, ${already} already taken out` : ""}, ${rv} to review.${rm.length > rmHere ? ` ${rm.length - rmHere} of the removes have no open task here; take them out from Review → Apply.` : ""}</p></div>
         <div class="skip-tools"><button class="btn" data-act="view" data-v="review">Open the review</button><button class="btn primary" data-act="skip-pick-rules" ${rmHere && !busy ? "" : "disabled"}>${rmHere ? `Pick the ${rmHere} rule removes` : "No rule removes left here"}</button></div></div></section>`;
@@ -1384,6 +1641,7 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
       </section>
       <section class="card skip-act"><div class="card-head"><div><h2>${sel.length ? `${plural(sel.length, "task")} picked · ${peopleN(people)}` : "Nothing picked yet"}</h2>
         <p class="muted">Complete marks the step done (only if you really made the call or sent the message) and moves them to the next step. Skip moves them past it without doing it. Take out stops them in this sequence altogether.</p></div>${sel.length ? `<button class="link" data-act="skip-clear">Clear</button>` : ""}</div>
+        <label class="field"><span>Take out as</span><select class="input" data-act="skip-mode" ${busy ? "disabled" : ""}><option value="finish" ${sk.mode !== "remove" ? "selected" : ""}>Finish: stop their steps, keep history</option><option value="remove" ${sk.mode === "remove" ? "selected" : ""}>Remove: delete the enrollment and its history</option></select></label>
         <label class="field"><span>Note for Apollo (optional)</span><input class="input" type="text" data-act="skip-note" value="${esc(sk.note)}" placeholder="e.g. Step 1 calls cleared before restart" maxlength="200"></label>
         ${busy ? `<p class="muted" id="skip-run" role="status">${sk.running.kind !== "skipRemove" ? `${sk.running.kind === "completeTasks" ? "Completing" : "Skipping"} ${sk.running.done} of ${sk.running.total}…` : `Taking ${sk.running.total} out…`}</p>` : ""}
         <div class="card-foot">${busy && sk.running.kind !== "skipRemove" ? `<button class="btn ghost" data-act="skip-stop">Stop</button>` : ""}
@@ -1394,7 +1652,7 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
   function skipLog() {
     const log = S.skip.log;
     if (!log.length) return "";
-    return `<section class="card"><div class="card-head"><h2>What was written</h2></div><div class="table-wrap short"><table class="mini"><thead><tr><th>When</th><th>Contact</th><th>Action</th><th>Result</th></tr></thead><tbody>${log.slice().reverse().slice(0, 500).map((l) => `<tr><td class="nowrap">${new Date(l.at).toLocaleString()}</td><td>${esc(l.name)}</td><td>${esc(l.action)}${l.typeLabel ? ` · ${esc(l.typeLabel)}` : ""}</td><td>${l.ok ? `<span class="tag ok">Done</span>` : `<span class="tag bad">Failed</span> ${esc(l.msg)}`}</td></tr>`).join("")}</tbody></table></div></section>`;
+    return `<section class="card"><div class="card-head"><h2>What was written</h2></div><div class="table-wrap short"><table class="mini"><thead><tr><th>When</th><th>Contact</th><th>Action</th><th>Result</th></tr></thead><tbody>${log.slice().reverse().slice(0, 500).map((l) => `<tr><td class="nowrap">${new Date(l.at).toLocaleString()}</td><td>${esc(l.name)}</td><td>${esc(actionLabel(l.action))}${l.typeLabel ? ` · ${esc(l.typeLabel)}` : ""}</td><td>${l.ok ? `<span class="tag ok">Done</span>` : `<span class="tag bad">Failed</span> ${esc(l.msg)}`}</td></tr>`).join("")}</tbody></table></div></section>`;
   }
   function skipConfirm() {
     const sk = S.skip, k = S.confirm, items = skipSelected();
@@ -1404,11 +1662,11 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
     const skipping = k === "skipTasks" || completing;
     const list = skipping ? items : people;
     const title = completing ? `Complete ${plural(items.length, "task")} in “${seq.name}”` : skipping ? `Skip ${plural(items.length, "task")} in “${seq.name}”` : `Take ${peopleN(people.length)} out of “${seq.name}”`;
-    const what = completing ? "Only do this for steps you have really done. Each task is marked done and the person moves to the next step, and if that step is an automatic email Apollo can send it right away. Apollo can't reopen a completed task." : skipping ? "Each person moves past that step. Apollo can't reopen a skipped task." : seq.delivered ? "This sequence has sent, so Apollo stops them and keeps their history. Their open tasks here go too." : "This sequence has never sent, so Apollo removes them outright. Their open tasks here go too.";
+    const what = completing ? "Only do this for steps you have really done. Each task is marked done and the person moves to the next step, and if that step is an automatic email Apollo can send it right away. Apollo can't reopen a completed task." : skipping ? "Each person moves past that step. Apollo can't reopen a skipped task." : sk.mode === "remove" ? "Apollo deletes their enrollment here, history included, and it can't be undone. Their open tasks here go too." : "Apollo finishes them here: their remaining steps stop and their history stays. Their open tasks here go too.";
     return `<div class="scrim" data-act="cancel-confirm"></div><div class="confirm" role="alertdialog" aria-modal="true" aria-label="${esc(title)}"><div class="confirm-ic">${icon("alert")}</div><h2>${esc(title)}</h2><p>This writes to your live Apollo account. ${esc(what)} Everyone affected:</p>
       <ul class="names scroll">${list.map((x) => `<li><span class="avatar sm">${esc(initials(x.name))}</span><div>${esc(x.name)}<div class="sub">${skipping ? `Step ${esc(x.step ?? "?")} · ${esc(x.typeLabel)} · due ${esc(fmtDate(x.dueDate))}` : esc(`${items.filter((t) => t.contactId === x.contactId).length} picked task(s)`)}</div></div></li>`).join("")}</ul>
       ${sk.note.trim() ? `<p class="muted">Note: “${esc(sk.note.trim())}”</p>` : ""}
-      <div class="card-foot"><button class="btn ghost" data-act="cancel-confirm">Cancel</button><button class="btn danger" data-act="do-confirm">${completing ? "Complete them" : skipping ? "Skip them" : "Take them out"}</button></div></div>`;
+      <div class="card-foot"><button class="btn ghost" data-act="cancel-confirm">Cancel</button><button class="btn danger" data-act="do-confirm">${completing ? "Complete them" : skipping ? "Skip them" : sk.mode === "remove" ? "Remove them" : "Finish them"}</button></div></div>`;
   }
 
   // ----- History -----
@@ -1430,7 +1688,708 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
       <section class="card"><div class="card-head"><div><h2>Removed and other changes</h2><p class="muted">Everything this tool wrote to Apollo, with the reason recorded at the time.</p></div></div>
         <div class="row-gap hist-filters"><input id="hist-q" class="input" type="search" data-act="hist-q" value="${esc(S.historyQ)}" placeholder="Search name, company, email or reason" aria-label="Search history">
           <select class="input" data-act="hist-seq" aria-label="Sequence"><option value="">All sequences</option>${seqOpts.map(([id, n]) => `<option value="${esc(id)}" ${S.historySeq === id ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></div>
-        ${rows.length ? `<div class="table-wrap"><table class="mini hist-table"><thead><tr><th>When</th><th>Person</th><th>Sequence</th><th>What happened</th><th>Why</th><th>By</th><th>Result</th></tr></thead><tbody>${rows.slice(0, 1000).map((h) => `<tr><td class="nowrap">${esc(new Date(h.at).toLocaleString([], { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" }))}</td><td><strong>${esc(h.name || "")}</strong>${h.company ? `<div class="sub">${esc(h.company)}</div>` : ""}</td><td>${esc(h.sequenceName || "")}${h.step != null ? `<div class="sub">Step ${esc(h.step)}</div>` : ""}</td><td>${esc(h.action)}<div class="sub">${esc(h.via || "")}</div></td><td class="why">${h.reason ? esc(h.reason) : `<span class="muted">No reason recorded</span>`}</td><td>${esc(h.by || "—")}</td><td>${h.ok ? `<span class="tag ok">Done</span>` : `<span class="tag bad">Failed</span> ${esc(h.msg || "")}`}</td></tr>`).join("")}</tbody></table></div>${rows.length > 1000 ? `<p class="muted">Showing the newest 1,000. Search to narrow it.</p>` : ""}` : `<p class="muted">${S.history.length ? "Nothing matches." : "Nothing has been written to Apollo from this tool yet."}</p>`}</section>`;
+        ${rows.length ? `<div class="table-wrap"><table class="mini hist-table"><thead><tr><th>When</th><th>Person</th><th>Sequence</th><th>What happened</th><th>Why</th><th>By</th><th>Result</th></tr></thead><tbody>${rows.slice(0, 1000).map((h) => `<tr><td class="nowrap">${esc(new Date(h.at).toLocaleString([], { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" }))}</td><td><strong>${esc(h.name || "")}</strong>${h.company ? `<div class="sub">${esc(h.company)}</div>` : ""}</td><td>${esc(h.sequenceName || "")}${h.step != null ? `<div class="sub">Step ${esc(h.step)}</div>` : ""}</td><td>${esc(actionLabel(h.action))}<div class="sub">${esc(h.via || "")}</div></td><td class="why">${h.reason ? esc(h.reason) : `<span class="muted">No reason recorded</span>`}</td><td>${esc(h.by || "—")}</td><td>${h.ok ? `<span class="tag ok">Done</span>` : `<span class="tag bad">Failed</span> ${esc(h.msg || "")}`}</td></tr>`).join("")}</tbody></table></div>${rows.length > 1000 ? `<p class="muted">Showing the newest 1,000. Search to narrow it.</p>` : ""}` : `<p class="muted">${S.history.length ? "Nothing matches." : "Nothing has been written to Apollo from this tool yet."}</p>`}</section>`;
+  }
+
+  // ----- Prompts: read from Apollo, never written back -----
+  const PRM_DOC_MAX = 180000; // stay well under the 256 KiB per-document limit
+  async function loadPrompts() {
+    if (S.prompts) return;
+    let items = [], meta = null;
+    if (!S.demo && S.store) { try { meta = await S.store.get("prmmeta"); if (meta && meta.n) items = await loadList("prm", meta.n); } catch { /* first visit */ } }
+    S.prm.meta = meta;
+    S.prm.dismissed = new Set((meta && meta.dismissed) || []);
+    S.prm.steps = (meta && meta.steps) || {};
+    S.prm.last = (meta && meta.last) || null;
+    S.prm.seqFolder = (meta && meta.seqFolder) || {};
+    S.prm.folders = (meta && meta.folders) || [];
+    const seeds = window.SH_PROMPT_SEEDS || { SEEDS: [], AT: "" };
+    const add = P.seedsToAdd(seeds.SEEDS, seeds.AT, new Set(items.map((p) => p.id)), S.prm.dismissed);
+    S.prompts = items.map(P.withHistoryFields).concat(add);
+    if (add.length) await savePrompts();
+  }
+  async function savePrompts() {
+    if (S.demo || !S.store) return;
+    try {
+      const chunks = []; let cur = [], size = 0;
+      for (const p of S.prompts) { const n = JSON.stringify(p).length; if (cur.length && size + n > PRM_DOC_MAX) { chunks.push(cur); cur = []; size = 0; } cur.push(p); size += n; }
+      if (cur.length) chunks.push(cur);
+      for (let i = 0; i < chunks.length; i++) await S.store.set(`prm__${i}`, { kind: "prm", items: chunks[i] });
+      const old = (S.prm.meta && S.prm.meta.n) || 0;
+      S.prm.meta = { kind: "prmmeta", n: chunks.length, dismissed: [...S.prm.dismissed], steps: S.prm.steps, last: S.prm.last, seqFolder: S.prm.seqFolder, folders: S.prm.folders, at: Date.now() };
+      await S.store.set("prmmeta", S.prm.meta);
+      for (let i = chunks.length; i < old; i++) await S.store.del(`prm__${i}`).catch(() => {});
+    } catch (e) { S.toast = `Couldn't save prompts: ${e.message}`; }
+  }
+  const promptSeqSet = () => new Set((S.cfg.promptSequences || []).map((n) => n.trim().toLowerCase()));
+  const isPromptSeq = (name) => promptSeqSet().has(String(name || "").trim().toLowerCase());
+  const seqByName = (name) => Object.values(S.sequences || {}).find((x) => (x.name || "").trim().toLowerCase() === (name || "").trim().toLowerCase());
+  const seqOfFile = (f) => (S.sequences && f.sequenceId && S.sequences[f.sequenceId]) || seqByName(f.sequence);
+  async function syncPrompts() {
+    if (S.prm.syncing || S.demo || !S.mcp) return;
+    if (!S.sequences) await loadSequences();
+    if (!S.sequences) return;
+    await loadPrompts();
+    const live = S.prompts.filter(P.isActive);
+    const ids = new Set(live.map((p) => p.sequenceId).filter(Boolean)), names = new Set(live.map((p) => (p.sequence || "").toLowerCase()));
+    // Every sequence in the current Show view that has an email step, or already has prompts on file.
+    const targets = viewSeqs().filter((x) => isPromptSeq(x.name) && ((x.steps || []).some((st) => /email/.test(st.type || "")) || ids.has(x.id) || names.has((x.name || "").toLowerCase())));
+    S.prm.syncing = { done: 0, total: targets.length, failed: [] }; render();
+    const col = new C.Collector({ mcp: S.mcp, store: S.store, cfg: S.cfg });
+    const incoming = [], read = [];
+    try {
+      await col.loadBudget();
+      for (const x of targets) {
+        try {
+          const d = await C.sequenceDetail(col, x.id);
+          incoming.push(...P.promptsFromCampaign(d));
+          read.push(d.emailer_campaign.name || x.name);
+          S.prm.steps[d.emailer_campaign.name || x.name] = P.stepsFromCampaign(d);
+        } catch (e) {
+          S.prm.syncing.failed.push(`${x.name}: ${e.message}`);
+          if (e instanceof C.BudgetHit || e instanceof C.Stopped || e instanceof C.SourceDown) break;
+        }
+        S.prm.syncing.done++; render();
+      }
+      await col.saveBudget();
+    } catch (e) { S.prm.syncing.failed.push(e.message); }
+    const r = P.syncPromptsFromApollo(S.prompts, incoming, read);
+    S.prompts = r.prompts;
+    const failed = S.prm.syncing.failed;
+    S.prm.last = { at: new Date().toISOString(), by: S.actor ? S.actor.name : "", read: read.length, failed: failed.length, added: r.added.length, replaced: r.replaced.length, retired: r.retired.length };
+    S.prm.syncing = null;
+    await savePrompts();
+    const bits = [`Read ${plural(read.length, "sequence")} from Apollo`];
+    if (r.added.length) bits.push(`${r.added.length} new`);
+    if (r.replaced.length) bits.push(`${r.replaced.length} changed (old wording kept)`);
+    if (r.retired.length) bits.push(`${r.retired.length} no longer running`);
+    if (!r.added.length && !r.replaced.length && !r.retired.length) bits.push("no changes");
+    S.toast = `${bits.join(" · ")}.${failed.length ? ` ${plural(failed.length, "sequence")} couldn't be read: ${failed.slice(0, 2).join("; ")}` : ""}`;
+    render();
+  }
+  async function copyText(text) {
+    try { await navigator.clipboard.writeText(text); return true; } catch { /* fall back below */ }
+    try {
+      const ta = document.createElement("textarea"); ta.value = text; ta.setAttribute("readonly", ""); ta.style.position = "fixed"; ta.style.opacity = "0";
+      document.body.appendChild(ta); ta.select(); const ok = document.execCommand("copy"); ta.remove(); return ok;
+    } catch { return false; }
+  }
+  const promptById = (id) => (S.prompts || []).find((p) => p.id === id);
+  async function patchPrompts(ids, patch) {
+    const set = new Set(ids), now = new Date().toISOString();
+    S.prompts = S.prompts.map((p) => (set.has(p.id) ? { ...p, ...patch, updatedAt: now } : p));
+    await savePrompts();
+  }
+
+  function promptFilesInView() {
+    const q = S.prm.q.trim().toLowerCase();
+    const hay = (p) => [p.sequence, p.step, p.subject, p.systemPrompt, p.userPrompt, p.title, p.notes, ...(p.tags || [])].join(" ").toLowerCase();
+    return P.sequenceFiles(S.prompts || []).filter((f) => {
+      if (!isPromptSeq(f.sequence)) return false;
+      const seq = seqOfFile(f);
+      if (seq && !seqInView(seq.id)) return false;
+      if (S.prm.line && P.lineFromSequenceName(f.sequence) !== S.prm.line) return false;
+      if (f.archived && !S.prm.archived) return false;
+      if (q && !(S.prompts || []).some((p) => (p.sequence || "").toLowerCase() === f.sequence.toLowerCase() && hay(p).includes(q))) return false;
+      return true;
+    });
+  }
+  const STALE_MS = 14 * 86400000;
+  function fileFlags(f) {
+    if (S.demo) return "";
+    const seq = seqOfFile(f);
+    if (S.sequences && !seq) return `<span class="tag warn" title="No sequence by this name in Apollo now. Its history stays here.">Not in Apollo</span>`;
+    if (seq && !seq.active) return `<span class="tag" title="Paused or inactive in Apollo">Paused</span>`;
+    if (f.activeCount && f.lastSeenAt && Date.now() - R.toMs(f.lastSeenAt) > STALE_MS) return `<span class="tag warn" title="Not read from Apollo in over two weeks. Sync to refresh.">Not synced lately</span>`;
+    return "";
+  }
+  const waitText = (st) => {
+    if (!st.waitTime) return "right away";
+    const unit = { minute: "min", hour: "hour", day: "day" }[st.waitMode] || st.waitMode || "day";
+    return `after ${st.waitTime} ${unit}${st.waitTime === 1 || unit === "min" ? "" : "s"}`;
+  };
+  const typeText = (t) => ({ auto_email: "Automatic email", manual_email: "Manual email", call: "Call", action_item: "Task", linkedin_step_message: "LinkedIn message", linkedin_step_connect: "LinkedIn connect", linkedin_step_view_profile: "LinkedIn profile view", linkedin_step_interact_post: "LinkedIn post" }[t] || String(t || "Step").replace(/_/g, " "));
+  const stepTitle = (base) => { const m = /^step\s*(\d+)\s*(.*)$/i.exec(base || ""); return m ? `Step ${m[1]} · ${typeText(m[2].trim().replace(/\s+/g, "_"))}` : base; };
+  const stepLabelNice = (label) => { const { base, variant } = P.splitStepLabel(label || ""); return `${stepTitle(base)}${variant ? `, variant ${variant}` : ""}`; };
+  const pctText = (v) => (v == null ? "—" : `${v}%`);
+  const numText = (v) => (v == null ? "—" : String(v));
+  const DRAFT_STATUS = { working: "Working", ready: "Ready" };
+  const shortDate = (s) => { const t = R.toMs(s); return t ? new Date(t).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "?"; };
+  const allDrafts = () => (S.prompts || []).filter(P.isDraft);
+  const folderOf = (f) => S.prm.seqFolder[(f.sequence || "").toLowerCase()] || f.folder || "Unfiled";
+  const liveDrafts = (name) => draftsOfSeq(name).filter((d) => !d.archivedAt);
+  const archivedDrafts = (name) => draftsOfSeq(name).filter((d) => d.archivedAt);
+  const pastOf = (f) => f.slots.reduce((n, sl) => n + sl.past.length, 0);
+  const draftsOfSeq = (name) => allDrafts().filter((d) => (d.sequence || "").toLowerCase() === (name || "").toLowerCase()).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+  const creditsNote = () => `<span class="credit-pill" title="Prompts and Generator only read sequences from Apollo. Reading a sequence costs no credits, and every tool that spends credits is blocked in code.">${icon("check")}0 Apollo credits used</span>`;
+
+  /** Every live Apollo prompt in the prompt sequences, for picking a starting point. */
+  function liveChoices() {
+    const out = [];
+    for (const f of P.sequenceFiles(S.prompts || [])) {
+      if (!isPromptSeq(f.sequence)) continue;
+      for (const g of P.stepGroups(f)) for (const v of g.variants) if (v.slot.active) out.push({ p: v.slot.active, seq: f.sequence, label: `${stepTitle(g.base)}${v.variant ? `, variant ${v.variant}` : ""}`, variant: v.variant });
+    }
+    return out;
+  }
+
+  // ----- Prompt library -----
+  function viewPrompts() {
+    if (!S.prompts) return `<section class="card"><p class="muted">Loading prompts…</p></section>`;
+    const files = promptFilesInView();
+    if (S.prm.sel && !files.some((f) => f.sequence === S.prm.sel)) S.prm.sel = "";
+    const sel = files.find((f) => f.sequence === S.prm.sel);
+    const sy = S.prm.syncing, last = S.prm.last;
+    const lastText = last ? `Synced ${new Date(last.at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}${last.by ? ` by ${last.by}` : ""}` : "Not synced yet. Showing the copies saved Nov 23.";
+    const toolbar = `<div class="prm-toolbar">
+        ${S.sequences ? ownerSwitch() : ""}
+        <input id="prm-q" class="input grow" type="search" data-act="prm-q" value="${esc(S.prm.q)}" placeholder="Search prompts and drafts" aria-label="Search prompts">
+        <select class="input" data-act="prm-line" aria-label="Product line"><option value="">All product lines</option>${Object.entries(P.LINES).map(([k, v]) => `<option value="${k}" ${S.prm.line === k ? "selected" : ""}>${esc(v)}</option>`).join("")}</select>
+        <label class="check-inline"><input type="checkbox" data-act="prm-archived" ${S.prm.archived ? "checked" : ""}> Archived</label>
+      </div>
+      <div class="prm-status"><span class="muted">${esc(lastText)} · reads Apollo, never writes to it</span>${creditsNote()}</div>
+      ${sy ? `<div class="apply-run"><div class="apply-bar"><span style="width:${sy.total ? Math.round((sy.done / sy.total) * 100) : 0}%"></span></div><span class="muted">Reading sequence ${Math.min(sy.done + 1, sy.total)} of ${sy.total} from Apollo…</span></div>` : ""}`;
+    if (!files.length) return `${toolbar}<section class="card"><p class="muted">${(S.prompts || []).length ? "No sequence matches these filters." : "No prompts saved yet. Sync from Apollo to pull in every email step's prompts."}</p></section>`;
+    const editing = S.prm.editId && promptById(S.prm.editId);
+    if (editing) return `${toolbar}${draftEditor(editing)}`;
+    if (sel) return `${toolbar}${promptFile(sel)}`;
+    return `${toolbar}${folderCards(files)}`;
+  }
+
+  // Folder home: one card per folder, a card per sequence inside it.
+  function folderCards(files) {
+    const names = [];
+    for (const f of files) { const n = folderOf(f); if (!names.some((x) => x.toLowerCase() === n.toLowerCase())) names.push(n); }
+    for (const n of S.prm.folders) if (!names.some((x) => x.toLowerCase() === n.toLowerCase())) names.push(n);
+    const order = (n) => (/dynamic/i.test(n) ? 0 : /m365|azure/i.test(n) ? 1 : 2);
+    names.sort((a, b) => order(a) - order(b) || a.localeCompare(b));
+    const card = (f) => {
+      const seq = seqOfFile(f), live = f.activeCount, nd = liveDrafts(f.sequence).length, na = pastOf(f) + archivedDrafts(f.sequence).length;
+      return `<button class="prm-file prm-seqcard" data-act="prm-sel" data-v="${esc(f.sequence)}">
+        <span class="prm-file-name">${esc(f.sequence)}</span>
+        <span class="prm-file-meta">${seq && seq.owner ? `${esc(firstName(seq.owner))} · ` : ""}${plural(P.stepGroups(f).length, "email step")}</span>
+        <span class="prm-counts"><span class="cnt live"><b>${live}</b> in use</span><span class="cnt draft"><b>${nd}</b> ${nd === 1 ? "draft" : "drafts"}</span><span class="cnt arch"><b>${na}</b> archived</span></span>${fileFlags(f)}</button>`;
+    };
+    const folders = names.map((n) => {
+      const fs = files.filter((f) => folderOf(f).toLowerCase() === n.toLowerCase());
+      return `<section class="card prm-folder"><div class="prm-folder-h"><span class="prm-folder-ico">${icon("prompt")}</span><div><h2>${esc(n)}</h2><p class="muted small">${plural(fs.length, "sequence")}</p></div></div>
+        ${fs.length ? `<div class="prm-seqgrid">${fs.map(card).join("")}</div>` : `<p class="muted small">Empty. Open a sequence and pick this folder under Folder to move it here.</p>`}</section>`;
+    }).join("");
+    return `<div class="prm-folders">${folders}
+      <section class="card prm-folder new"><div class="row-gap"><input id="prm-folder-name" class="input" type="text" maxlength="40" placeholder="New folder name" aria-label="New folder name"><button class="btn sm" data-act="prm-newfolder">+ New folder</button></div></section></div>`;
+  }
+
+  function promptFile(f) {
+    const seq = seqOfFile(f);
+    const drafts = liveDrafts(f.sequence), arch = pastOf(f) + archivedDrafts(f.sequence).length;
+    const tab = ["drafts", "archived"].includes(S.prm.tab) ? S.prm.tab : "steps";
+    const link = seq && safeUrl(seq.link) ? `<a class="btn sm ghost" href="${esc(seq.link)}" target="_blank" rel="noopener">Open in Apollo ↗</a>` : "";
+    const allIds = (S.prompts || []).filter((p) => (p.sequence || "").toLowerCase() === f.sequence.toLowerCase() && !P.isDraft(p)).map((p) => p.id);
+    const folder = folderOf(f);
+    const folderNames = [...new Set([...P.sequenceFiles(S.prompts || []).filter((x) => isPromptSeq(x.sequence)).map(folderOf), ...S.prm.folders, ...Object.values(P.LINES)])];
+    const tabBtn = (v, label) => `<button class="seg-btn ${tab === v ? "on" : ""}" role="tab" aria-selected="${tab === v}" data-act="prm-tab" data-v="${v}">${label}</button>`;
+    const tabs = `<div class="seg" role="tablist">${tabBtn("steps", `In use (${f.activeCount})`)}${tabBtn("drafts", `Drafts (${drafts.length})`)}${tabBtn("archived", `Archived (${arch})`)}</div>`;
+    return `<nav class="prm-crumb"><button class="link" data-act="prm-home">← All folders</button><span class="muted">/ ${esc(folder)}</span></nav>
+      <section class="card prm-file-card"><div class="card-head"><div><h2>${esc(f.sequence)}</h2>
+        <p class="muted">${seq && seq.owner ? `${esc(ownerName(seq.owner))} · ` : ""}${esc(P.lineLabel(P.lineFromSequenceName(f.sequence)))}</p></div>
+        <div class="row-gap"><label class="field inline"><span>Folder</span><select class="input" data-act="prm-folder" data-seq="${esc(f.sequence)}">${folderNames.map((n) => `<option ${n.toLowerCase() === folder.toLowerCase() ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></label>${link}<button class="btn sm ghost" data-act="prm-archive" data-ids="${esc(allIds.join(","))}" data-v="${f.archived ? "0" : "1"}">${f.archived ? "Unarchive sequence" : "Archive sequence"}</button></div></div>
+      <div class="prm-tabs">${tabs}${tab === "drafts" ? `<button class="btn sm" data-act="prm-new" data-seq="${esc(f.sequence)}">+ Blank draft</button>` : ""}</div>
+      ${tab === "steps" ? stepsOverview(f, seq) : tab === "drafts" ? draftsTab(f, drafts) : archivedTab(f)}</section>`;
+  }
+
+  // Archived: wordings Apollo used before (kept with their dates) and drafts put away.
+  function archivedTab(f) {
+    const groups = P.stepGroups(f);
+    const live = (slot) => slot.active;
+    const past = [];
+    for (const g of groups) for (const v of g.variants) for (const p of v.slot.past) past.push({ g, v, p });
+    const ad = archivedDrafts(f.sequence);
+    if (!past.length && !ad.length) return `<div class="prm-empty"><p><strong>Nothing archived yet.</strong></p><p class="muted">When Apollo's wording on a step changes, the old one lands here with the dates it ran. Drafts you archive land here too.</p></div>`;
+    const pastHtml = past.map(({ g, v, p }) => `<div class="prm-past card-in"><div class="prm-meta"><strong>${esc(stepTitle(g.base))}${v.variant ? `, variant ${esc(v.variant)}` : ""}</strong><span class="tag">Used ${esc(P.runLabel(p))}</span></div>
+        <div class="prm-subject"><span class="muted">Subject</span> ${esc(p.subject || "—")}</div>
+        ${p.isLiteralBody ? promptBlock(p, "userPrompt", "Email body") : promptBlock(p, "systemPrompt", "System prompt") + promptBlock(p, "userPrompt", "User prompt")}
+        ${live(v.slot) ? compareBlock(p, v.slot.active, "Compare with what's live") : ""}
+        <div class="row-gap"><button class="btn sm ghost" data-act="prm-from" data-id="${esc(p.id)}" data-var="${esc(v.variant)}">Edit a copy</button></div></div>`).join("");
+    return `${past.length ? `<div class="prm-sec"><h3>Used before in Apollo (${past.length})</h3><p class="muted small">Kept automatically when a wording changes. Never deleted.</p>${pastHtml}</div>` : ""}
+      ${ad.length ? `<div class="prm-sec"><h3>Archived drafts (${ad.length})</h3>${ad.map((d) => draftCard(d)).join("")}</div>` : ""}`;
+  }
+
+  function stepsOverview(f, seq) {
+    const steps = (S.prm.steps[f.sequence] && S.prm.steps[f.sequence].length ? S.prm.steps[f.sequence] : (seq ? (seq.steps || []).map((x) => ({ position: x.position, type: x.type })) : []))
+      .slice().sort((a, b) => (a.position || 0) - (b.position || 0));
+    const groups = P.stepGroups(f);
+    const drafts = liveDrafts(f.sequence);
+    const used = new Set(), out = [];
+    for (const st of steps) {
+      const g = groups.find((x) => x.position === st.position);
+      if (g) { used.add(g); out.push(stepRow(f, g, st, drafts)); }
+      else out.push(`<div class="prm-row thin"><span class="prm-dot"></span><span class="prm-row-t"><strong>Step ${esc(st.position)}</strong> · ${esc(typeText(st.type))}</span><span class="muted">${esc(waitText(st))}</span>${/email/.test(st.type || "") ? `<span class="muted small">no prompt on file, sync to read it</span>` : ""}</div>`);
+    }
+    for (const g of groups) if (!used.has(g)) out.push(stepRow(f, g, null, drafts, !!steps.length));
+    return `${steps.length ? "" : `<p class="muted small">Step order shows after this sequence is synced. Showing its email steps only.</p>`}<div class="prm-steps">${out.join("")}</div>`;
+  }
+
+  function stepRow(f, g, st, drafts, gone) {
+    const key = `${f.sequence}||${g.base}`;
+    const open = S.prm.open.has(`step|${key}`);
+    const letters = g.variants.map((v) => v.variant);
+    const liveVariants = g.variants.filter((v) => v.slot.active);
+    const stepDrafts = drafts.filter((d) => !d.archivedAt && P.splitStepLabel(d.step || "").base.toLowerCase() === g.base.toLowerCase());
+    const since = liveVariants.length ? liveVariants.map((v) => R.toMs(v.slot.active.firstSeenAt)).filter(Boolean).sort((a, b) => a - b)[0] : null;
+    const summary = [
+      st ? esc(waitText(st)) : "",
+      liveVariants.length > 1 ? `<span class="tag">${liveVariants.length} variants (${liveVariants.map((v) => v.variant).join("/")})</span>` : liveVariants.length ? "1 variant" : `<span class="tag warn">Nothing live</span>`,
+      since ? `live since ${esc(shortDate(new Date(since).toISOString()))}` : "",
+      stepDrafts.length ? `<span class="tag draft">${plural(stepDrafts.length, "draft")}</span>` : "",
+      gone ? `<span class="tag warn">No longer in the sequence</span>` : "",
+    ].filter(Boolean).join(" · ");
+    const head = `<button class="prm-row ${open ? "open" : ""}" data-act="prm-open" data-k="step|${esc(key)}" aria-expanded="${open}"><span class="prm-dot email"></span><span class="prm-row-t"><strong>${esc(stepTitle(g.base))}</strong></span><span class="prm-row-s">${summary}</span><span class="chev">${open ? "▾" : "▸"}</span></button>`;
+    if (!open) return `<article class="prm-step">${head}</article>`;
+    const pick = letters.includes(S.prm.variant[key]) ? S.prm.variant[key] : (liveVariants[0] || g.variants[0]).variant;
+    const { slot, variant } = g.variants.find((v) => v.variant === pick);
+    const tabs = letters.length > 1 ? `<div class="seg sm" role="tablist">${g.variants.map((v) => `<button class="seg-btn ${v.variant === pick ? "on" : ""}" role="tab" aria-selected="${v.variant === pick}" data-act="prm-var" data-k="${esc(key)}" data-v="${esc(v.variant)}">Variant ${esc(v.variant)}${v.slot.active ? "" : " (off)"}</button>`).join("")}</div>` : "";
+    const a = slot.active;
+    let body;
+    if (a) {
+      const status = a.apolloStatus && a.apolloStatus !== "approved" ? `<span class="tag warn">${esc(a.apolloStatus === "to_be_reviewed" ? "Not approved in Apollo" : a.apolloStatus)}</span>` : "";
+      const stats = [a.sent, a.openRate, a.replyRate, a.meetings];
+      const statsLine = stats.every((v) => v == null) ? `<span class="muted small">No numbers from Apollo yet</span>`
+        : `<span class="prm-statline" title="Apollo counts per step, across every wording used on it, not per wording.">Step totals: <b>${numText(a.sent)}</b> sent · <b>${pctText(a.openRate)}</b> opened · <b>${pctText(a.replyRate)}</b> replied · <b>${numText(a.meetings)}</b> meetings</span>`;
+      body = `<div class="prm-live">
+        <div class="prm-meta"><span class="tag live">Live ${esc(P.runLabel(a))}</span>${status}${a.isLiteralBody ? `<span class="tag warn" title="A hand-written email, not an AI prompt">Fixed email text</span>` : ""}${statsLine}</div>
+        <div class="prm-subject"><span class="muted">Subject</span> ${a.subject ? esc(a.subject) : `<span class="muted">none</span>`}</div>
+        ${a.isLiteralBody ? promptBlock(a, "userPrompt", "Email body") : promptBlock(a, "systemPrompt", "System prompt") + promptBlock(a, "userPrompt", "User prompt")}
+        <div class="row-gap"><button class="btn primary sm" data-act="prm-from" data-id="${esc(a.id)}" data-var="${esc(variant)}">Edit a copy</button><button class="btn sm" data-act="gen-from" data-id="${esc(a.id)}">Generate for a service…</button></div></div>`;
+    } else {
+      const lastOne = slot.past[0];
+      body = `<p class="muted">Nothing live on this ${letters.length > 1 ? "variant" : "step"} now${lastOne ? `. Last ran ${esc(P.runLabel(lastOne))}.` : "."}</p>`;
+    }
+    const past = slot.past.length ? `<div class="prm-sec"><button class="link small" data-act="prm-tab" data-v="archived">${plural(slot.past.length, "older wording")} for this ${letters.length > 1 ? "variant" : "step"} in Archived →</button></div>` : "";
+    const dl = stepDrafts.length ? `<div class="prm-sec"><h3>Drafts for this step</h3>${stepDrafts.map((d) => draftCard(d, true)).join("")}</div>` : "";
+    return `<article class="prm-step open">${head}<div class="prm-step-body">${tabs}${body}${past}${dl}</div></article>`;
+  }
+
+  function draftsTab(f, drafts) {
+    if (!drafts.length) return `<div class="prm-empty"><p><strong>No drafts yet.</strong></p><p class="muted">Open a step under Live prompts and press <b>Edit a copy</b>, or use the Generator to make a version for a Wired CIO service.</p></div>`;
+    const groups = new Map();
+    for (const d of drafts) { const k = d.step ? stepTitle(P.splitStepLabel(d.step).base) : "Not tied to a step"; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(d); }
+    return [...groups.entries()].map(([k, ds]) => `<div class="prm-dgroup"><div class="prm-dgroup-h">${esc(k)}</div>${ds.map((d) => draftCard(d)).join("")}</div>`).join("");
+  }
+
+  function draftCard(d, compact) {
+    const base = d.basedOn;
+    const changed = base ? P.changedFields(d, base) : [];
+    const from = base ? `Copied from ${base.variant ? `variant ${esc(base.variant)}, ` : ""}live wording of ${esc(shortDate(base.firstSeenAt))}` : "Started blank";
+    const dAngles = (d.angleIds || (d.angleId ? [d.angleId] : [])).map(angleById).filter(Boolean);
+    const angle = dAngles.length ? { name: G.nameOf(dAngles) } : null;
+    const st = d.status === "ready" ? "ready" : "working";
+    return `<div class="prm-dcard"><div class="prm-dcard-h"><strong>${esc(d.title || d.subject || "Untitled draft")}</strong>${d.archivedAt ? `<span class="tag">Archived ${esc(shortDate(d.archivedAt))}</span>` : `<span class="tag ${st === "ready" ? "ok" : "draft"}">${DRAFT_STATUS[st]}</span>`}${angle ? `<span class="tag">${esc(angle.name)}</span>` : ""}
+        <span class="row-gap"><button class="btn sm" data-act="prm-edit" data-id="${esc(d.id)}">Open</button>${compact ? "" : `<button class="btn sm ghost" data-act="prm-dup" data-id="${esc(d.id)}">Duplicate</button><button class="btn sm ghost" data-act="prm-darch" data-id="${esc(d.id)}" data-v="${d.archivedAt ? "0" : "1"}">${d.archivedAt ? "Restore" : "Archive"}</button>`}<button class="btn sm ghost" data-act="prm-del" data-id="${esc(d.id)}">${S.prm.pendingDel === d.id ? "Confirm delete" : "Delete"}</button></span></div>
+      <div class="prm-dcard-m muted small">${from}${base ? ` · ${changed.length ? `changed: ${esc(changed.join(", "))}` : "no changes yet"}` : ""} · edited ${esc(fmtDate(d.updatedAt))}</div></div>`;
+  }
+
+  function promptBlock(p, field, label) {
+    const text = p[field] || "";
+    const k = `${p.id}|${field}`, open = S.prm.open.has(k);
+    if (!text) return `<div class="prm-block empty"><span class="muted">${esc(label)}: none</span></div>`;
+    return `<div class="prm-block"><div class="prm-block-h"><button class="link" data-act="prm-open" data-k="${esc(k)}" aria-expanded="${open}">${open ? "▾" : "▸"} ${esc(label)}</button><span class="muted small">${plural(text.split("\n").length, "line")}</span>
+      <button class="btn sm ghost" data-act="prm-copy" data-id="${esc(p.id)}" data-f="${field}">Copy</button></div>
+      ${open ? `<pre class="prm-pre">${esc(text)}</pre>` : `<p class="prm-peek">${esc(text.slice(0, 160))}${text.length > 160 ? "…" : ""}</p>`}</div>`;
+  }
+  function diffHtml(a, b) {
+    return [["Subject", "subject"], ["System prompt", "systemPrompt"], ["User prompt", "userPrompt"]].map(([n, f]) => {
+      const d = P.diffLines(a[f], b[f]);
+      if (!d.added.length && !d.removed.length) return `<div class="small"><strong>${n}:</strong> <span class="muted">same</span></div>`;
+      return `<div class="small"><strong>${n}</strong>${d.removed.map((l) => `<div class="diff-del">− ${esc(l)}</div>`).join("")}${d.added.map((l) => `<div class="diff-add">+ ${esc(l)}</div>`).join("")}</div>`;
+    }).join("");
+  }
+  function compareBlock(p, live, label) {
+    const k = `cmp|${p.id}|${live.id}`;
+    if (!S.prm.open.has(k)) return `<button class="link small" data-act="prm-open" data-k="${esc(k)}">▸ ${esc(label)}</button>`;
+    return `<div class="prm-diff"><button class="link small" data-act="prm-open" data-k="${esc(k)}">▾ ${esc(label)}</button><p class="muted small">− only in this version · + only in the live one</p>${diffHtml(p, live)}</div>`;
+  }
+  function checkHtml(d) {
+    const hits = G.copyCheck([d.subject, d.systemPrompt, d.userPrompt].join("\n"));
+    if (!hits.length) return `<p class="prm-check ok">${icon("check")}Copy check: none of your banned or pressure words.</p>`;
+    return `<p class="prm-check warn">${icon("alert")}Copy check: ${hits.map((h) => `<b>${esc(h.word)}</b>${h.count > 1 ? ` ×${h.count}` : ""}`).join(", ")}. Lines that tell the AI what to avoid are skipped.</p>`;
+  }
+
+  // Full-panel editor: live copy on the left (read only), the draft on the right. Saves as you type.
+  function draftEditor(d) {
+    const base = d.basedOn;
+    const changed = new Set(base ? P.changedFields(d, base) : []);
+    const f = P.sequenceFiles(S.prompts || []).find((x) => x.sequence.toLowerCase() === (d.sequence || "").toLowerCase());
+    const stepOpts = f ? [...new Set(f.slots.filter((x) => P.isFromApollo(x.active || x.past[0] || {})).map((x) => x.step))] : [];
+    if (d.step && !stepOpts.includes(d.step)) stepOpts.push(d.step);
+    const row = (k, label, rows) => {
+      const live = base ? base[k] || "" : null;
+      const input = rows ? `<textarea class="input mono" rows="${rows}" data-act="prm-df" data-k="${k}" aria-label="Draft ${label}">${esc(d[k] || "")}</textarea>` : `<input class="input" type="text" data-act="prm-df" data-k="${k}" value="${esc(d[k] || "")}" aria-label="Draft ${label}">`;
+      return `<div class="ed-row"><div class="ed-label">${esc(label)}${changed.has(label) ? ` <span class="tag draft">Changed</span>` : ""}</div>
+        <div class="ed-cols ${base ? "" : "solo"}">${base ? `<div class="ed-live">${live ? `<pre class="prm-pre">${esc(live)}</pre>` : `<span class="muted">none</span>`}</div>` : ""}<div class="ed-draft">${input}</div></div></div>`;
+    };
+    const st = d.status === "ready" ? "ready" : "working";
+    return `<section class="card prm-editor"><div class="ed-top"><button class="btn sm ghost" data-act="prm-close">← Back to ${esc(d.sequence || "sequence")}</button><span class="saved" id="prm-saved" aria-live="polite">${esc(S.prm.savedNote || "Saved")}</span></div>
+      <div class="ed-head">
+        <label class="field grow"><span>Draft name</span><input class="input" type="text" data-act="prm-df" data-k="title" value="${esc(d.title || "")}" maxlength="120" placeholder="e.g. Shorter opener, softer ask"></label>
+        <label class="field"><span>Step</span><select class="input" data-act="prm-df" data-k="step"><option value="">Not tied to a step</option>${stepOpts.map((x) => `<option value="${esc(x)}" ${d.step === x ? "selected" : ""}>${esc(stepLabelNice(x))}</option>`).join("")}</select></label>
+        <div class="field"><span>Status</span><div class="seg sm">${Object.entries(DRAFT_STATUS).map(([k, v]) => `<button class="seg-btn ${st === k ? "on" : ""}" data-act="prm-status" data-v="${k}" aria-pressed="${st === k}">${v}</button>`).join("")}</div></div>
+      </div>
+      <p class="muted small">${base ? `Left: what's live in Apollo (copied ${esc(shortDate(base.firstSeenAt))}). Right: your draft.` : "A blank draft."} Saved in this tool only. To use it, paste it into Apollo yourself.</p>
+      ${checkHtml(d)}
+      ${base ? `<div class="ed-cols-h"><span>Live in Apollo</span><span>Your draft</span></div>` : ""}
+      ${row("subject", "Subject", 0)}${row("systemPrompt", "System prompt", 12)}${row("userPrompt", "User prompt", 10)}
+      <label class="field"><span>Notes</span><input class="input" type="text" data-act="prm-df" data-k="notes" value="${esc(d.notes || "")}" maxlength="400" placeholder="What you're testing and why"></label>
+      <div class="card-foot"><button class="btn primary" data-act="prm-close">Done</button><button class="btn sm ghost" data-act="prm-copyall" title="Copy subject, system and user prompt together">Copy all</button></div></section>`;
+  }
+  let draftTimer = null;
+  function queueDraftSave() {
+    S.prm.savedNote = "Saving…"; const el = $("#prm-saved"); if (el) el.textContent = S.prm.savedNote;
+    clearTimeout(draftTimer);
+    draftTimer = setTimeout(async () => { await savePrompts(); S.prm.savedNote = "Saved"; const e2 = $("#prm-saved"); if (e2) e2.textContent = "Saved"; }, 500);
+  }
+  async function openNewDraft(patch) {
+    const d = P.newDraft({ status: "working", ...patch });
+    S.prompts = S.prompts.concat(d);
+    S.prm.editId = d.id; S.prm.sel = d.sequence || S.prm.sel; S.prm.savedNote = "Saved";
+    S.view = "prompts";
+    await savePrompts();
+  }
+  function draftFrom(p, variant, extra) {
+    return { sequence: p.sequence, step: p.step, subject: p.subject, systemPrompt: p.systemPrompt, userPrompt: p.userPrompt,
+      title: `Copy of ${stepTitle(P.splitStepLabel(p.step || "").base)}${variant ? ` ${variant}` : ""}`, basedOn: P.baseSnapshot(p, variant), ...(extra || {}) };
+  }
+
+  // ----- Generator: a version of a prompt aimed at one product area or service -----
+  async function loadAngles() {
+    if (S.angles) return;
+    let doc = null;
+    if (!S.demo && S.store) { try { doc = await S.store.get("prmangles"); } catch { /* first visit */ } }
+    S.anglesRemoved = (doc && doc.removed) || [];
+    S.angles = G.mergeAngles(doc && doc.items, S.anglesRemoved);
+  }
+  async function saveAngles() {
+    if (S.demo || !S.store) return;
+    const defaults = new Map(G.DEFAULT_ANGLES.map((a) => [a.id, JSON.stringify(a)]));
+    const items = S.angles.filter((a) => defaults.get(a.id) !== JSON.stringify(a));
+    try { await S.store.set("prmangles", { kind: "prmangles", items, removed: S.anglesRemoved }); } catch (e) { S.toast = `Couldn't save angles: ${e.message}`; }
+  }
+  const angleById = (id) => (S.angles || G.DEFAULT_ANGLES).find((a) => a.id === id);
+  // Picked angles, in the order they were picked; ones deleted since drop out.
+  const pickedAngles = () => S.gen.angleIds.map(angleById).filter(Boolean);
+
+  /** A small i that explains a control on hover or tap. rows: [label, text]; a row labelled "e.g." is an example. */
+  const info = (label, rows) => `<span class="info" tabindex="0" role="button" aria-label="What ${esc(label)} means">i<span class="info-tip" role="tooltip">${rows.map(([k, v]) => `<span class="info-row${k === "e.g." ? " ex" : ""}">${k ? `<strong>${esc(k)}</strong> ` : ""}${esc(v)}</span>`).join("")}</span></span>`;
+  const GEN_HELP = {
+    start: [["", "The live Apollo prompt (or your draft) this version is built on. Its system prompt is kept word for word, and the Generator adds its focus after it."],
+      ["e.g.", "Pick Carly Dynamics Sequence, Step 2, to keep her rules and voice, then aim it at Business Central."],
+      ["Blank prompt", "Starts from nothing. Only the focus block and the angle line."]],
+    aim: [["", "The product area or service the email is about. Each angle tells the AI who it's for, what they deal with and where Wired CIO gets them."],
+      ["e.g.", "Business Central / ERP for a CFO on QuickBooks. Pick two, like Business Central + M365 ongoing support, and the AI leads with whichever fits each person best."],
+      ["Broad", "Use when you don't know the need yet, like a list of Microsoft shops."]],
+    tune: [["", "How the email reads: who it's from, how long it is and how it ends. Hover any option for its exact rule."]],
+    subject: [["", "Leave blank to keep the starting prompt's subject. Type one to replace it."], ["e.g.", "microsoft partner solutions"]],
+    extra: [["", "One extra instruction added to the end of the focus block, for this version only."],
+      ["e.g.", "Mention they just opened a second location."], ["e.g.", "Keep it to one paragraph."]],
+    parts: [["", "Optional. Build the user prompt from paragraphs of other live prompts, word for word or edited. The angle line always stays on top."],
+      ["e.g.", "Take the opening paragraph from Jack M365 Step 1 and the writing rules from Carly Dynamics Step 2."]],
+    out: [["", "What you paste into Apollo. Read only until you click Edit."],
+      ["Copy", "Copy system prompt or Copy full user prompt to paste one field at a time. Copy all takes subject, system and user together."],
+      ["Edit", "Change the text by hand. Your edits stick until you click Rebuild from settings."],
+      ["Save as draft", "Keeps it in the Prompt library under the sequence, and adds an entry to the Generation audit."]],
+    rules: [["", "Everything the Generator adds, in the order Apollo's AI reads it, and why each part is there. Greyed parts are skipped for this version."]],
+    audit: [["", "A permanent record of every version that was copied or saved: when, who, what it was aimed at and the exact prompts."],
+      ["e.g.", "Filter to Business Central / ERP to see every version aimed at it and who made each one."]],
+  };
+  function viewGenerator() {
+    if (!S.prompts || !S.angles) return `<section class="card"><p class="muted">Loading…</p></section>`;
+    const g = S.gen;
+    const choices = liveChoices();
+    const drafts = allDrafts().filter((d) => isPromptSeq(d.sequence) || !d.sequence);
+    const baseP = g.baseId ? promptById(g.baseId) : null;
+    const picked = pickedAngles();
+    const angle = picked.length ? { name: G.nameOf(picked) } : null;
+    const opts = { sender: g.sender, touch: g.touch, length: g.length, cta: g.cta, extra: g.extra, subject: g.subject, userBody: userBodyOf(g) };
+    const built = picked.length ? G.generate(baseP || {}, picked, opts) : null;
+    const ovr = g.override || {}, edited = Object.keys(ovr).length > 0;
+    const out = built ? { ...built, ...ovr } : null;
+    const baseSel = `<select class="input" data-act="gen-base" aria-label="Start from"><option value="">Blank prompt</option>
+      ${[...new Set(choices.map((c) => c.seq))].map((s) => `<optgroup label="${esc(s)} · live">${choices.filter((c) => c.seq === s).map((c) => `<option value="${esc(c.p.id)}" ${g.baseId === c.p.id ? "selected" : ""}>${esc(c.label)}${c.p.subject ? ` — ${esc(c.p.subject.slice(0, 40))}` : ""}</option>`).join("")}</optgroup>`).join("")}
+      ${drafts.length ? `<optgroup label="Your drafts">${drafts.map((d) => `<option value="${esc(d.id)}" ${g.baseId === d.id ? "selected" : ""}>${esc(d.title || d.subject || "Untitled draft")}${d.sequence ? ` (${esc(d.sequence)})` : ""}</option>`).join("")}</optgroup>` : ""}</select>`;
+    const angleCards = Object.entries(G.LINES).map(([line, label]) => {
+      const as = S.angles.filter((a) => a.line === line);
+      if (!as.length) return "";
+      return `<div class="gen-line"><div class="gen-line-h">${esc(label)}</div><div class="gen-angles">${as.map((a) => `<button class="gen-angle ${g.angleIds.includes(a.id) ? "on" : ""}" data-act="gen-angle" data-id="${esc(a.id)}" aria-pressed="${g.angleIds.includes(a.id)}"><strong>${esc(a.name)}</strong><span>${esc((a.audience || "").slice(0, 80))}${(a.audience || "").length > 80 ? "…" : ""}</span></button>`).join("")}</div></div>`;
+    }).join("");
+    const asIs = baseP ? (G.wordLimitOf(baseP.userPrompt) || G.wordLimitOf(baseP.systemPrompt)) : null;
+    const asIsText = asIs ? (asIs.min ? `${asIs.min}–${asIs.max} words` : `up to ${asIs.max} words`) : (baseP ? "no limit set" : "no limit set");
+    const segLabel = (key, k) => key === "touch" ? G.TOUCH_LABELS[k] : key === "length" ? `${{ short: "Short", standard: "Standard" }[k]} · ${G.LENGTH_RANGES[k].join("–")}` : ({ ...G.CTA_LABELS, jack: "Jack", carly: "Carly", both: "Both (Jack + Carly)" }[k]);
+    const seg = (key, map) => `<div class="seg sm">${Object.keys(map).map((k) => `<button class="seg-btn ${g[key] === k ? "on" : ""}" data-act="gen-opt" data-k="${key}" data-v="${k}" aria-pressed="${g[key] === k}" title="${esc(key === "sender" ? "" : map[k])}">${esc(segLabel(key, k))}</button>`).join("")}${key === "cta" ? "" : `<button class="seg-btn ${!g[key] ? "on" : ""}" data-act="gen-opt" data-k="${key}" data-v="" aria-pressed="${!g[key]}">${key === "length" ? `As is · ${esc(asIsText)}` : "As is"}</button>`}</div>`;
+    const left = `<section class="card gen-setup">
+        <div class="gen-step"><span class="gen-n">1</span><div class="grow"><h3>Start from${info("Start from", GEN_HELP.start)}</h3>${baseSel}<p class="muted small">${baseP ? `${esc(baseP.sequence || "")} · ${esc(stepLabelNice(baseP.step))}` : "Starts with only the service focus. Pick a live prompt to keep its voice and rules."}</p></div></div>
+        <div class="gen-step"><span class="gen-n">2</span><div class="grow"><div class="gen-step-h"><h3>Aim it at${info("Aim it at", GEN_HELP.aim)}</h3><span class="row-gap">${g.angleIds.length ? `<span class="muted small">${g.angleIds.length} picked</span><button class="link small" data-act="gen-angles-clear">Clear</button>` : ""}<button class="link small" data-act="gen-angles-edit">${S.gen.editAngles ? "Done editing" : "Edit angles"}</button></span></div>${S.gen.editAngles ? "" : `<p class="muted small">Pick one, or several to let the AI lead with whichever fits each person best. Broad keeps it generic.</p>`}${S.gen.editAngles ? anglesEditor() : angleCards}${S.gen.editAngles ? "" : rulesPanel(picked, opts, baseP)}</div></div>
+        <div class="gen-step"><span class="gen-n">3</span><div class="grow"><h3>Tune${info("Tune", GEN_HELP.tune)}</h3>
+          <div class="gen-opts"><div><span class="gen-opt-lbl"><span class="muted small">From</span>${info("From", [["Jack", "Written as Jack from Wired CIO, in his plain, direct voice."], ["Carly", "Written as Carly from Wired CIO, in her warm, softer voice."], ["Both (Jack + Carly)", "For a sequence that sends from both mailboxes. Uses {{sender_first_name}} and writes in whoever is sending."], ["As is", "Adds no sender. The starting prompt's own sender stands."]])}</span>${seg("sender", G.SENDERS)}</div>
+          <div><span class="gen-opt-lbl"><span class="muted small">Touchpoint</span>${info("Touchpoint", [["", "Where this email sits in the sequence. Apollo's AI can't see the earlier emails, so this tells it."], ["First", "Their first email from us. No \"following up\". e.g. opens with who we are and why them."], ["Second", "One earlier email, no reply. A light nod to it, then a new angle. e.g. \"Reached out last week about...\""], ["Third", "Two earlier emails. Shorter, a different angle, earlier outreach mentioned once at most."], ["Final", "The last email. Brief and gracious, door left open, never called a last email. e.g. \"Feel free to reach out whenever the timing makes sense.\""], ["As is", "Adds nothing. The starting prompt's own wording about earlier outreach stands."]])}</span>${seg("touch", G.TOUCHES)}</div>
+          <div><span class="gen-opt-lbl"><span class="muted small">Length (words)</span>${info("Length", [["Short", "50 to 70 words, in two short paragraphs. About four or five sentences."], ["Standard", "70 to 90 words, in three short paragraphs. About six or seven sentences."], ["As is", baseP ? `The starting prompt's own limit: ${asIsText}.` : "No limit added. A blank prompt sets none."], ["", "Short and Standard replace any word count the starting prompt sets."]])}</span>${seg("length", G.LENGTHS)}</div>
+          <div class="gen-opt-wide"><span class="gen-opt-lbl"><span class="muted small">How it closes</span>${info("How it closes", [["Open statement", "Ends on a statement that leaves the door open. No question, no meeting ask. e.g. \"Feel free to reach out whenever the timing makes sense.\""], ["Statement + question", "A short open statement, then one open question. e.g. \"Happy to share what we see with teams like yours. What does support look like on your side today?\""], ["Question", "One short open question that grows out of the email. The default. e.g. \"Who handles Microsoft for you today?\""], ["Soft offer", "Offers to share more. No meeting ask. e.g. \"Happy to send over a short overview if useful.\""], ["Propose a call", "Suggests a short call when it suits them. No set day or time, no link. e.g. \"If it's worth a look, open to a quick call sometime?\""], ["", "These are examples. The AI writes its own line for each person."]])}</span>${seg("cta", G.CTAS)}</div></div>
+          <label class="field"><span>Subject (optional)${info("Subject", GEN_HELP.subject)}</span><input id="gen-subject" class="input" type="text" data-act="gen-text" data-k="subject" value="${esc(g.subject)}" placeholder="${esc(baseP && baseP.subject ? `Keeps "${baseP.subject}"` : "Leave blank to keep the subject")}"></label>
+          <label class="field"><span>Anything else for the AI (optional)${info("Anything else for the AI", GEN_HELP.extra)}</span><input id="gen-extra" class="input" type="text" data-act="gen-text" data-k="extra" value="${esc(g.extra)}" placeholder="e.g. mention they're hiring for an IT role"></label></div></div>
+        <div class="gen-step"><span class="gen-n">4</span><div class="grow">${partsBuilder(baseP, choices, drafts)}</div></div>
+      </section>`;
+    const right = out ? `<section class="card gen-out"><div class="card-head"><div><h2>Generated version${info("Generated version", GEN_HELP.out)}</h2><p class="muted small">${esc(angle.name)} · built from ${baseP ? "the prompt you picked" : "a blank prompt"}. Apollo's AI writes the email from this.</p></div>
+        <div class="row-gap nowrap">${g.editing ? `<button class="btn sm" data-act="gen-edit-done">Done editing</button>` : `<button class="btn sm ghost" data-act="gen-edit">Edit</button>`}<button class="btn sm ghost" data-act="gen-copy">Copy all</button><button class="btn sm ghost" data-act="push-open">Push to Apollo…</button><button class="btn primary sm" data-act="gen-save">Save as draft</button></div></div>
+        ${edited ? `<div class="gen-ov-note small">Edited by hand. Changing the angle or Tune won't overwrite your edits. <button class="link small" data-act="gen-rebuild">Rebuild from settings</button></div>` : ""}
+        ${built && built.dynamicsRemoved ? `<div class="gen-ov-note small">Dynamics wording taken out of the starting prompt in ${built.dynamicsRemoved} place${built.dynamicsRemoved === 1 ? "" : "s"}, since no Dynamics angle is picked. It says systems and platforms instead. Pick a Dynamics angle to keep it.</div>` : ""}
+        ${built && built.senderSwapped ? `<div class="gen-ov-note small">From is ${esc({ jack: "Jack", carly: "Carly", both: "Both" }[g.sender] || "")}: the starting prompt's own name and pronouns were changed to match in ${built.senderSwapped} place${built.senderSwapped === 1 ? "" : "s"}${g.sender === "both" ? " ({{sender_first_name}})" : ""}.</div>` : ""}
+        ${checkHtml(out)}
+        ${g.editing ? `<label class="field"><span>Subject</span><input id="gen-ov-subject" class="input" type="text" data-act="gen-ov" data-k="subject" value="${esc(out.subject)}"></label>
+        <div class="gen-field"><div class="gen-field-h">System prompt</div><textarea id="gen-ov-system" class="input gen-ov-ta" data-act="gen-ov" data-k="systemPrompt" rows="16">${esc(out.systemPrompt)}</textarea></div>
+        <div class="gen-field"><div class="gen-field-h">User prompt ${"userPrompt" in ovr ? `<button class="link small" data-act="gen-ov-paras">Back to paragraphs</button>` : `<button class="link small" data-act="gen-ov-block">Edit as one block</button> <span class="muted small">· or edit, swap or remove a paragraph</span>`}</div>
+          ${"userPrompt" in ovr ? `<textarea id="gen-ov-user" class="input gen-ov-ta" data-act="gen-ov" data-k="userPrompt" rows="16">${esc(out.userPrompt)}</textarea>` : outUserParts(out, baseP, choices, drafts)}</div>`
+        : `<div class="prm-subject"><span class="muted">Subject</span> ${out.subject ? esc(out.subject) : `<span class="muted">none</span>`}</div>
+        <div class="gen-field"><div class="gen-field-h">System prompt <button class="link small" data-act="gen-copy-part" data-k="systemPrompt">Copy system prompt</button></div><pre class="prm-pre">${esc(out.systemPrompt)}</pre></div>
+        <div class="gen-field"><div class="gen-field-h">User prompt <button class="link small" data-act="gen-copy-part" data-k="userPrompt">Copy full user prompt</button></div><pre class="prm-pre">${esc(out.userPrompt)}</pre></div>`}
+        ${baseP ? `<details class="prm-diff"><summary class="small">What changed from the starting prompt</summary><p class="muted small">− removed · + added</p>${diffHtml(baseP, out)}</details>` : ""}</section>`
+      : `<section class="card gen-out empty"><p><strong>Pick an angle</strong></p><p class="muted">Choose one or more product areas or services on the left, or a broad angle to keep it generic. The version shows here, ready to save as a draft or copy.</p></section>`;
+    if (!S.gaudit) loadAudit().then(render);
+    return `<div class="prm-status"><span class="muted">Builds a prompt version aimed at the product areas or services you pick. Nothing is sent to Apollo and no AI runs here.</span>${creditsNote()}</div><div class="gen-shell">${left}${right}</div>${auditPanel()}`;
+  }
+  // ----- push to Apollo (built, switched off) -----
+  // Off until Jack turns it on: the panel plans the exact change and logs it, and nothing is written to Apollo.
+  const PUSH_ENABLED = false;
+  const VARIANT_MAX = 3; // Apollo allows up to three variants (touches) per email step.
+  function currentGenOut() {
+    const picked = pickedAngles(); if (!picked.length) return null;
+    const base = S.gen.baseId ? promptById(S.gen.baseId) : null;
+    return { picked, base, out: { ...G.generate(base || {}, picked, { ...S.gen, userBody: userBodyOf(S.gen) }), ...(S.gen.override || {}) } };
+  }
+  /** The email steps of one sequence, each with its live variants, from the synced prompt library. */
+  function pushSteps(seq) {
+    const f = P.sequenceFiles(S.prompts || []).find((x) => x.sequence.toLowerCase() === String(seq || "").toLowerCase());
+    if (!f) return [];
+    return P.stepGroups(f).map((g) => ({ base: g.base, position: g.position, variants: g.variants.filter((v) => v.slot.active).map((v) => ({ variant: v.variant || "A", p: v.slot.active })) }))
+      .filter((g) => g.variants.length).sort((a, b) => (a.position || 0) - (b.position || 0));
+  }
+  function openPush() {
+    const cur = currentGenOut(); if (!cur) { S.toast = "Pick an angle first."; return; }
+    const seqs = [...new Set(liveChoices().map((c) => c.seq))];
+    const b = cur.base && !P.isDraft(cur.base) ? cur.base : null;
+    const seq = b ? b.sequence : (seqs[0] || "");
+    const sp = b ? P.splitStepLabel(b.step) : null;
+    const steps = pushSteps(seq);
+    const step = sp && steps.some((g) => g.base === sp.base) ? sp.base : (steps[0] ? steps[0].base : "");
+    S.push = { seq, step, mode: "replace", variant: sp ? (sp.variant || "A") : "A", hold: true, confirm: false };
+    fixPushVariant();
+  }
+  function fixPushVariant() {
+    const P_ = S.push; const g = pushSteps(P_.seq).find((x) => x.base === P_.step);
+    if (!g) return;
+    if (P_.mode === "replace" && !g.variants.some((v) => v.variant === P_.variant)) P_.variant = g.variants[0].variant;
+    if (P_.mode === "add") P_.variant = "ABCDEFGH"[g.variants.length] || "";
+    P_.confirm = false;
+  }
+  function pushPanel() {
+    const cur = currentGenOut();
+    if (!cur) return "";
+    const st = S.push, seqs = [...new Set(liveChoices().map((c) => c.seq))];
+    const steps = pushSteps(st.seq), g = steps.find((x) => x.base === st.step);
+    const full = g ? g.variants.length >= VARIANT_MAX : false;
+    const live = g && st.mode === "replace" ? (g.variants.find((v) => v.variant === st.variant) || {}).p : null;
+    const target = g ? `${st.seq} · ${stepTitle(st.step)} · ${st.mode === "replace" ? `replace variant ${st.variant}` : `add variant ${st.variant}${st.hold ? " (held as To be reviewed)" : ""}`}` : "";
+    const compare = !g ? "" : st.mode === "replace"
+      ? `<p class="muted small">− in Apollo now · + what this version would put there. From the copy synced ${live && live.lastSeenAt ? new Date(live.lastSeenAt).toLocaleDateString([], { month: "short", day: "numeric" }) : "last"}; a real push reads the step fresh from Apollo first.</p><div class="push-diff">${live ? diffHtml(live, cur.out) : ""}</div>`
+      : `<div class="push-vars">${g.variants.map((v) => `<div class="push-var"><span class="status-pill">Variant ${esc(v.variant)}</span> <span class="small">${esc(v.p.subject || "no subject")}</span> <span class="muted small">stays as is</span></div>`).join("")}
+        ${full ? `<p class="small push-warn">This step already has ${VARIANT_MAX} variants, Apollo's limit. Replace one instead.</p>` : `<div class="push-var new"><span class="status-pill">Variant ${esc(st.variant)} · new</span> <span class="small">${esc(cur.out.subject || "no subject")}</span> <span class="muted small">this version</span></div>
+        <p class="muted small">Apollo splits this step's sends across its variants, so the new one starts going out to a share of contacts once it's live.</p>`}</div>`;
+    const seg = (k, v, label, dis) => `<button class="seg-btn ${st[k] === v ? "on" : ""}" data-act="push-mode" data-v="${v}" ${dis ? "disabled" : ""} aria-pressed="${st[k] === v}">${esc(label)}</button>`;
+    return `<div class="scrim push-scrim" data-act="push-close"></div><div class="confirm push-dlg" role="dialog" aria-modal="true" aria-label="Push to Apollo">
+      <div class="push-h"><h2>Push to Apollo</h2>${PUSH_ENABLED ? "" : `<span class="status-pill warn">Pushing is off · nothing is sent</span>`}</div>
+      <p class="muted small">Change a live email step in an Apollo sequence to this version: replace one of its variants, or add this as a new A/B variant.</p>
+      <div class="push-grid">
+        <label class="field"><span>Sequence</span><select class="input" data-act="push-seq">${seqs.map((s) => `<option ${s === st.seq ? "selected" : ""}>${esc(s)}</option>`).join("")}</select></label>
+        <label class="field"><span>Email step</span><select class="input" data-act="push-step">${steps.map((x) => `<option value="${esc(x.base)}" ${x.base === st.step ? "selected" : ""}>${esc(stepTitle(x.base))} · ${x.variants.length} variant${x.variants.length === 1 ? "" : "s"}</option>`).join("")}</select></label>
+      </div>
+      ${g ? `<div class="push-mode"><div class="seg sm">${seg("mode", "replace", "Replace a variant")}${seg("mode", "add", "Add as a new variant", full)}</div>
+        ${st.mode === "replace" ? `<label class="field push-inline"><span>Variant</span><select class="input" data-act="push-variant">${g.variants.map((v) => `<option ${v.variant === st.variant ? "selected" : ""}>${esc(v.variant)}</option>`).join("")}</select></label>`
+          : full ? "" : `<label class="check-inline"><input type="checkbox" data-act="push-hold" ${st.hold ? "checked" : ""}> Hold it as To be reviewed in Apollo, so it doesn't send until someone approves it there</label>`}</div>
+      ${compare}
+      ${st.mode === "add" && full ? "" : `<label class="check-inline push-confirm"><input type="checkbox" data-act="push-confirm" ${st.confirm ? "checked" : ""}> I checked this: ${esc(target)}</label>`}` : `<p class="muted">No synced email steps for this sequence yet. Sync from Apollo in the Prompt library first.</p>`}
+      <p class="muted small">Every other step and variant in the sequence stays exactly as it is.${PUSH_ENABLED ? "" : " While pushing is off, this saves the plan to the Generation audit as Push prepared, not sent."}</p>
+      <div class="card-foot"><button class="btn ghost" data-act="push-close">Cancel</button><button class="btn primary" data-act="push-go" ${g && st.confirm && !(st.mode === "add" && full) ? "" : "disabled"}>${st.mode === "add" ? "Push as new variant" : "Push and replace"}</button></div></div>`;
+  }
+  // ----- generation audit: every prompt the Generator hands out, kept as it was made -----
+  async function loadAudit() {
+    if (S.gaudit) return;
+    try { S.gaudit = S.store && S.store.listKind ? await S.store.listKind("gaudit") : []; } catch { S.gaudit = []; }
+    S.gaudit.sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  }
+  async function logGeneration(action, picked, base, out, push) {
+    await loadAudit();
+    const by = S.actor ? S.actor.name : "Unknown";
+    const last = S.gaudit[0];
+    // The same prompt handed out again the same way by the same person is one entry, not two.
+    if (!push && last && last.action === action && last.by === by && last.systemPrompt === out.systemPrompt && last.userPrompt === out.userPrompt && last.subject === out.subject) return;
+    const e = {
+      kind: "gaudit", id: `g${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, at: new Date().toISOString(), by, byId: S.actor ? S.actor.id : null, account: S.uid || null, action,
+      aimedAt: G.nameOf(picked),
+      angles: picked.map((a) => ({ id: a.id, name: a.name, line: a.line, group: G.LINES[a.line] || "", audience: a.audience || "", pains: a.pains || "", outcomes: a.outcomes || "", proof: a.proof || "" })),
+      sender: S.gen.sender || "", touch: S.gen.touch || "", length: S.gen.length || "", close: S.gen.cta || "", extra: S.gen.extra || "",
+      startedFrom: base ? { id: base.id, sequence: base.sequence || "", step: base.step || "", title: base.title || "", draft: P.isDraft(base) } : null,
+      subject: out.subject || "", systemPrompt: out.systemPrompt, userPrompt: out.userPrompt,
+      push: push || null,
+    };
+    S.gaudit.unshift(e);
+    if (S.demo || !S.store) return;
+    try { await S.store.set(`gaudit__${e.id}`, e); } catch (err) { S.toast = `Couldn't save the audit entry: ${err.message}`; }
+  }
+  function auditPanel() {
+    if (!S.gaudit) return "";
+    const q = S.gen.auditQ;
+    const aims = [...new Set(S.gaudit.flatMap((e) => (e.angles || []).map((a) => a.name)))].sort();
+    const rows = S.gaudit.filter((e) => !q || (e.angles || []).some((a) => a.name === q));
+    const sender = { jack: "Jack", carly: "Carly", both: "Both (Jack + Carly)" };
+    const when = (iso) => new Date(iso).toLocaleString([], { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
+    const row = (e) => {
+      const open = S.gen.auditOpen === e.id;
+      const from = e.startedFrom ? `${e.startedFrom.sequence || "Draft"} · ${stepLabelNice(e.startedFrom.step) || e.startedFrom.title}` : "Blank prompt";
+      const tune = [e.sender && `From ${sender[e.sender] || e.sender}`, e.touch && `${G.TOUCH_LABELS[e.touch] || e.touch} touchpoint`, e.length && `Length ${e.length}`, e.close && `Close ${G.CTA_LABELS[e.close] || e.close}`].filter(Boolean).join(" · ");
+      return `<div class="gaud-row ${open ? "on" : ""}"><button class="gaud-h" data-act="gaud-open" data-id="${esc(e.id)}" aria-expanded="${open}">
+          <span class="gaud-when">${esc(when(e.at))}</span>
+          <span class="gaud-aim">${(e.angles || []).map((a) => `<span class="status-pill">${esc(a.name)}</span>`).join(" ")}</span>
+          <span class="gaud-by">${esc(e.by)} · ${({ saved: "Saved as draft", copied: "Copied", push: "Push prepared, not sent" })[e.action] || e.action}</span></button>
+        ${open ? `<div class="gaud-b">
+          ${e.push ? `<p class="small gaud-push"><strong>Push target</strong> ${esc(e.push.sequence)} · ${esc(stepTitle(e.push.step))} · ${e.push.mode === "replace" ? `replace variant ${esc(e.push.variant || "A")}` : `add as new variant ${esc(e.push.variant)}${e.push.hold ? ", held as To be reviewed" : ""}`}. ${e.push.sent ? "Sent to Apollo." : "Not sent: pushing to Apollo is switched off."}</p>` : ""}
+          <p class="small"><span class="muted">Aimed at</span> ${esc(e.aimedAt)} · <span class="muted">Started from</span> ${esc(from)}${tune ? ` · ${esc(tune)}` : ""}${e.extra ? ` · <span class="muted">Note</span> ${esc(e.extra)}` : ""}</p>
+          <div class="prm-subject"><span class="muted">Subject</span> ${e.subject ? esc(e.subject) : `<span class="muted">none</span>`}</div>
+          <div class="gen-field"><div class="gen-field-h">System prompt <button class="link small" data-act="gaud-copy" data-id="${esc(e.id)}" data-k="systemPrompt">Copy</button></div><pre class="prm-pre">${esc(e.systemPrompt)}</pre></div>
+          <div class="gen-field"><div class="gen-field-h">User prompt <button class="link small" data-act="gaud-copy" data-id="${esc(e.id)}" data-k="userPrompt">Copy</button></div><pre class="prm-pre">${esc(e.userPrompt)}</pre></div>
+        </div>` : ""}</div>`;
+    };
+    return `<section class="card gaud"><div class="card-head"><div><h2>Generation audit${info("Generation audit", GEN_HELP.audit)}</h2><p class="muted small">Every prompt the Generator handed out (saved as a draft or copied), exactly as it was made, with what it was aimed at and who made it. Kept for good; entries can't be edited or deleted.</p></div>
+        ${aims.length ? `<select class="input" data-act="gaud-q" aria-label="Filter by what it was aimed at"><option value="">Everything aimed at (${S.gaudit.length})</option>${aims.map((n) => `<option value="${esc(n)}" ${q === n ? "selected" : ""}>${esc(n)} (${S.gaudit.filter((e) => (e.angles || []).some((a) => a.name === n)).length})</option>`).join("")}</select>` : ""}</div>
+      ${rows.length ? rows.map(row).join("") : `<p class="muted">Nothing yet. Saving a version as a draft or copying it adds an entry here.</p>`}</section>`;
+  }
+  // The rules the Aim it at area builds into the system prompt, in plain words, so nothing is hidden.
+  function rulesPanel(picked, o, baseP) {
+    const open = S.gen.rulesOpen;
+    const head = `<button class="gen-rules-h" data-act="gen-rules" aria-expanded="${open}">${open ? "▾" : "▸"} How it's built and the rules <span class="muted small">${picked.length ? `· ${esc(G.nameOf(picked))}` : "· always on"}</span></button>`;
+    const headRow = `<div class="gen-rules-hrow">${head}${info("How it's built", GEN_HELP.rules)}</div>`;
+    if (!open) return `<div class="gen-rules">${headRow}</div>`;
+    const li = (x) => `<li>${esc(x)}</li>`;
+    const sentences = (x) => String(x).split(/(?<=\.)\s+(?=[A-Z])/).filter(Boolean);
+    const sec = (title, items, note) => items.length ? `<div class="gen-rules-sec"><div class="gen-rules-t">${esc(title)}${note ? ` <span class="muted small">${esc(note)}</span>` : ""}</div><ul>${items.map(li).join("")}</ul></div>` : "";
+    const angleSecs = picked.map((a, i) => sec(`${picked.length > 1 ? `${i + 1}. ` : ""}${a.name}`, [
+      a.audience && `Who it's for: ${a.audience}`,
+      a.pains && `What they deal with: ${a.pains}`,
+      a.outcomes && `Where Wired CIO gets them: ${a.outcomes}`,
+      a.proof && `Credibility line (one at most): ${a.proof}`,
+    ].filter(Boolean), G.LINES[a.line] ? `· ${G.LINES[a.line]}` : "")).join("");
+    const senderName = { jack: "Jack", carly: "Carly", both: "Both (Jack + Carly)" }[o.sender];
+    // The build, block by block, in the exact order the generated prompt lays it out.
+    const g = S.gen, n = picked.length;
+    const baseName = baseP ? `${baseP.sequence || "draft"} · ${stepLabelNice(baseP.step) || baseP.title || ""}` : "";
+    const userParts = g.parts ? g.parts.filter((x) => x.text.trim()).length : (baseP ? G.splitParts(baseP.userPrompt).length : 0);
+    const blk = (on, title, what) => `<li class="${on ? "" : "off"}"><strong>${esc(title)}</strong><span>${esc(what)}</span></li>`;
+    const build = `<div class="gen-rules-sec"><div class="gen-rules-t">How the prompt is built <span class="muted small">· top to bottom, as Apollo's AI reads it</span></div>
+      <p class="small gen-build-p">Nothing writes an email here. The Generator only assembles the instructions; Apollo's AI writes each email from them when the step sends. Generating again replaces the focus block and the angle line, so they never stack.</p>
+      <div class="gen-build-h">System prompt</div><ol class="gen-build">
+        ${blk(!!baseP, "1. The starting prompt's system prompt", baseP ? `Kept word for word from ${baseName}${n && !picked.some(G.isDynamicsAngle) ? ", except Dynamics wording, which becomes systems and platforms since no Dynamics angle is picked" : ""}. Its voice, word limits and its own rules stay in charge; the focus below is added after it.` : "Blank prompt: none. The focus block below is the whole system prompt.")}
+        ${blk(true, "2. ### Focus for this version", `Opens the block Wired CIO controls${n ? `, named for ${G.nameOf(picked)}` : ""}.`)}
+        ${blk(!!o.sender, "3. Sender", o.sender ? "Who it comes from, how they introduce themselves (first sentence only) and their voice." : "Skipped: From is set to As is, so the starting prompt's sender stands.")}
+        ${blk(!!o.touch, `4. Touchpoint${o.touch ? ` · ${G.TOUCH_LABELS[o.touch]}` : ""}`, o.touch ? G.TOUCHES[o.touch].replace("Touchpoint: ", "") : "Skipped: Touchpoint is As is, so the starting prompt's wording about earlier outreach stands.")}
+        ${blk(n > 0, `5. ${n > 1 ? "The angles" : "The angle"}`, n > 1 ? `A numbered list of the ${n} picked areas, each with who it's for, what they deal with and where Wired CIO gets them.` : n ? "Who it's for, what they deal with, where Wired CIO gets them, one credibility line." : "Pick an angle to fill this.")}
+        ${blk(n > 0, "6. Focus rule", (n > 1 ? "Lead with the one area that fits this person best, one other at most." : "Stay on this one area, list no other services.") + (n && !picked.some(G.isDynamicsAngle) ? " No Dynamics by name, since no Dynamics angle is picked; it says systems and platforms instead." : ""))}
+        ${blk(!!o.length, "7. Length", o.length ? G.LENGTHS[o.length] : `Skipped: Length is As is, so the starting prompt's own limit stands (${baseP ? ((l) => l ? (l.min ? `${l.min} to ${l.max} words` : `up to ${l.max} words`) : "it sets none") (G.wordLimitOf(baseP.userPrompt) || G.wordLimitOf(baseP.systemPrompt)) : "blank prompt, none set"}).`)}
+        ${blk(true, `8. Close · ${G.CTA_LABELS[o.cta] || "Question"}`, G.CTAS[o.cta] || G.CLOSE_DEFAULT)}
+        ${blk(true, "9. Writing rules", "The always-on human writing rules listed below.")}
+        ${blk(!!o.extra, "10. Also", o.extra ? `Your note: ${o.extra}` : "Skipped: nothing in Anything else for the AI.")}
+        ${blk(true, "11. ### End of focus", "Closes the block, so a later version can swap it out cleanly.")}
+      </ol>
+      <div class="gen-build-h">User prompt</div><ol class="gen-build">
+        ${blk(n > 0, "1. Angle line", n ? `"Angle for this email: ${G.nameOf(picked)}." Rebuilt every time.` : "Appears once an angle is picked.")}
+        ${blk(userParts > 0, "2. Paragraphs", g.parts ? `${userParts} paragraph${userParts === 1 ? "" : "s"} you built in step 4, in your order.` : baseP ? `The starting prompt's user prompt as is (${userParts} paragraph${userParts === 1 ? "" : "s"}), including its merge fields like {{contact.first_name}}.` : "None: a blank prompt has only the angle line. Use step 4 to build one.")}
+      </ol>
+      <div class="gen-build-h">Subject</div><ol class="gen-build">${blk(true, "Subject line", g.subject ? `Yours: "${g.subject}".` : baseP && baseP.subject ? `Kept from the starting prompt: "${baseP.subject}".` : "None set.")}</ol>
+      <p class="muted small">Every paragraph of the generated user prompt can still be edited, swapped or removed on the right.</p></div>`;
+    const body = [
+      build,
+      picked.length ? angleSecs : `<p class="muted small">Pick an angle to see what it tells the AI about who the email is for. The rules below apply to every version.</p>`,
+      picked.length ? sec("Focus", [picked.length > 1 ? G.MANY_AREAS : G.ONE_AREA, !picked.some(G.isDynamicsAngle) && G.NO_DYNAMICS].filter(Boolean)) : "",
+      sec("From", senderName ? sentences(G.SENDERS[o.sender]) : [], senderName ? `· ${senderName}` : ""),
+      sec("Touchpoint", o.touch ? [G.TOUCHES[o.touch].replace("Touchpoint: ", "")] : [], o.touch ? `· ${G.TOUCH_LABELS[o.touch]}` : ""),
+      sec("Length", [G.LENGTHS[o.length] || "As is: keeps the word count the starting prompt sets."], o.length ? `· ${G.LENGTH_RANGES[o.length].join(" to ")} words` : "· As is"),
+      sec("Close", [G.CTAS[o.cta] || G.CLOSE_DEFAULT], `· ${G.CTA_LABELS[o.cta] || "Question"}`),
+      sec("Writing rules", sentences(G.HUMAN), "· always on"),
+      o.extra ? sec("Also", [o.extra]) : "",
+      `<div class="gen-rules-sec"><div class="gen-rules-t">Copy check flags <span class="muted small">· in the generated version</span></div><p class="small gen-rules-words">${[...G.BANNED, ...G.FEAR].map(esc).join(" · ")}</p></div>`,
+      `<p class="muted small">Change an angle's wording with Edit angles. Length, close and sender are under Tune.</p>`,
+    ].join("");
+    return `<div class="gen-rules">${headRow}<div class="gen-rules-b">${body}</div></div>`;
+  }
+  // Generated version: the user prompt paragraph by paragraph, each editable or swappable for a
+  // paragraph from another prompt. The first paragraph is the angle line, rebuilt from the angles.
+  function ensureParts() {
+    if (S.gen.parts) return;
+    const b = S.gen.baseId ? promptById(S.gen.baseId) : null;
+    const from = b ? `${b.sequence || "Draft"} · ${stepLabelNice(b.step)}` : "";
+    S.gen.parts = b ? G.splitParts(b.userPrompt).map((x) => ({ text: x, orig: x, from })) : [];
+  }
+  function outUserParts(out, baseP, choices, drafts) {
+    const g = S.gen;
+    const angleLine = out.userPrompt.split(/\n\s*\n/)[0];
+    const parts = g.parts || (baseP ? G.splitParts(baseP.userPrompt).map((x) => ({ text: x, orig: x, from: "" })) : []);
+    const row = (x, i) => {
+      const editing = g.editPart === i, swapping = g.swapPart === i;
+      const body = editing
+        ? `<textarea id="gen-out-part-${i}" class="input gen-part-text" data-act="gen-part" data-i="${i}" rows="${Math.min(10, Math.max(3, x.text.split("\n").length + 1))}">${esc(x.text)}</textarea>`
+        : `<pre class="prm-pre">${x.text.trim() ? esc(x.text) : `<span class="muted">Empty paragraph</span>`}</pre>`;
+      const tag = x.from && x.text !== x.orig ? " · edited" : "";
+      return `<div class="gen-opart ${editing || swapping ? "on" : ""}"><div class="gen-part-h"><span class="muted small">Paragraph ${i + 1}${x.from ? ` · from ${esc(x.from)}` : ""}${tag}</span>
+          <span class="row-gap"><button class="btn sm ${editing ? "primary" : "ghost"}" data-act="gen-opart-edit" data-i="${i}">${editing ? "Done" : "Edit"}</button><button class="btn sm ghost" data-act="gen-opart-swap" data-i="${i}" aria-pressed="${swapping}">${swapping ? "Cancel swap" : "Swap"}</button><button class="btn sm ghost" data-act="gen-part-del" data-i="${i}">Remove</button></span></div>
+        ${body}${swapping ? swapPicker(i, choices, drafts) : ""}</div>`;
+    };
+    return `<pre class="prm-pre gen-angle-line">${esc(angleLine)}</pre>${parts.map(row).join("")}<div class="row-gap"><button class="btn sm ghost" data-act="gen-opart-add">+ Paragraph</button></div>`;
+  }
+  function swapPicker(i, choices, drafts) {
+    const g = S.gen, srcP = g.partSrc ? promptById(g.partSrc) : null;
+    const sel = `<select class="input" data-act="gen-part-src" aria-label="Swap in a paragraph from"><option value="">Swap in a paragraph from…</option>
+      ${[...new Set(choices.map((c) => c.seq))].map((sq) => `<optgroup label="${esc(sq)} · live">${choices.filter((c) => c.seq === sq).map((c) => `<option value="${esc(c.p.id)}" ${g.partSrc === c.p.id ? "selected" : ""}>${esc(c.label)}</option>`).join("")}</optgroup>`).join("")}
+      ${drafts.length ? `<optgroup label="Your drafts">${drafts.map((d) => `<option value="${esc(d.id)}" ${g.partSrc === d.id ? "selected" : ""}>${esc(d.title || d.subject || "Untitled draft")}</option>`).join("")}</optgroup>` : ""}</select>`;
+    const list = srcP ? [["User prompt", "u", G.splitParts(srcP.userPrompt)], ["System prompt", "s", G.splitParts(srcP.systemPrompt)]].filter(([, , ps]) => ps.length)
+      .map(([lbl, k, ps]) => `<div class="gen-src-h muted small">${esc(lbl)}</div>${ps.map((t, j) => `<div class="gen-src-part"><pre class="prm-pre">${esc(t)}</pre><button class="btn sm" data-act="gen-part-swapin" data-i="${i}" data-from="${k}" data-j="${j}">Use this</button></div>`).join("")}`).join("") : "";
+    return `<div class="gen-src">${sel}${list}</div>`;
+  }
+
+  // Step 4: build the user prompt from paragraphs of any prompt, word for word or edited.
+  function userBodyOf(g) { return g.parts ? g.parts.map((x) => x.text.trim()).filter(Boolean).join("\n\n") : undefined; }
+  function partsBuilder(baseP, choices, drafts) {
+    const g = S.gen;
+    if (!g.parts) return `<div class="gen-step-h"><h3>User prompt${info("User prompt", GEN_HELP.parts)}</h3></div><p class="muted small">${baseP ? "Uses the starting prompt's user prompt as is." : "Uses only the angle line."} Want to build your own from parts of other prompts?</p><button class="btn sm" data-act="gen-build-on">Build the user prompt</button>`;
+    const srcP = g.partSrc ? promptById(g.partSrc) : null;
+    const srcSel = `<select class="input" data-act="gen-part-src" aria-label="Take parts from"><option value="">Pick a prompt to take parts from…</option>
+      ${[...new Set(choices.map((c) => c.seq))].map((sq) => `<optgroup label="${esc(sq)} · live">${choices.filter((c) => c.seq === sq).map((c) => `<option value="${esc(c.p.id)}" ${g.partSrc === c.p.id ? "selected" : ""}>${esc(c.label)}</option>`).join("")}</optgroup>`).join("")}
+      ${drafts.length ? `<optgroup label="Your drafts">${drafts.map((d) => `<option value="${esc(d.id)}" ${g.partSrc === d.id ? "selected" : ""}>${esc(d.title || d.subject || "Untitled draft")}</option>`).join("")}</optgroup>` : ""}</select>`;
+    const srcName = srcP ? `${srcP.sequence || "Draft"} · ${stepLabelNice(srcP.step)}` : "";
+    const srcParts = srcP ? [["User prompt", G.splitParts(srcP.userPrompt)], ["System prompt", G.splitParts(srcP.systemPrompt)]] : [];
+    const picker = srcP ? srcParts.filter(([, ps]) => ps.length).map(([lbl, ps]) => `<div class="gen-src-h muted small">${esc(lbl)}</div>${ps.map((t, i) => `<div class="gen-src-part"><pre class="prm-pre">${esc(t)}</pre><button class="btn sm" data-act="gen-part-add" data-from="${lbl === "User prompt" ? "u" : "s"}" data-i="${i}">Add</button></div>`).join("")}`).join("") : "";
+    const rows = g.parts.map((x, i) => `<div class="gen-part"><div class="gen-part-h"><span class="muted small">Part ${i + 1}${x.from ? ` · from ${esc(x.from)}` : ""}${x.from && x.text !== x.orig ? " · edited" : ""}</span><span class="row-gap"><button class="btn sm ghost" data-act="gen-part-move" data-i="${i}" data-v="-1" ${i ? "" : "disabled"} aria-label="Move up">↑</button><button class="btn sm ghost" data-act="gen-part-move" data-i="${i}" data-v="1" ${i < g.parts.length - 1 ? "" : "disabled"} aria-label="Move down">↓</button><button class="btn sm ghost" data-act="gen-part-del" data-i="${i}">Remove</button></span></div>
+        <textarea id="gen-part-${i}" class="input gen-part-text" data-act="gen-part" data-i="${i}" rows="${Math.min(10, Math.max(3, x.text.split("\n").length + 1))}">${esc(x.text)}</textarea></div>`).join("");
+    return `<div class="gen-step-h"><h3>Build the user prompt${info("Build the user prompt", GEN_HELP.parts)}</h3><button class="link small" data-act="gen-build-off">Use the starting prompt's instead</button></div>
+      <p class="muted small">Add paragraphs from any prompt. They go in word for word, and you can edit any of them. The angle line stays on top.</p>
+      ${rows || `<p class="muted small">No parts yet.</p>`}
+      <div class="row-gap"><button class="btn sm ghost" data-act="gen-part-blank">+ Blank part</button></div>
+      <div class="gen-src">${srcSel}${srcP ? `<p class="muted small">${esc(srcName)}: click Add on the paragraphs you want.</p>` : ""}${picker}</div>`;
+  }
+  function anglesEditor() {
+    const ed = S.gen.angleEdit;
+    if (ed) {
+      const fld = (k, label, area) => `<label class="field"><span>${label}</span>${area ? `<textarea class="input" rows="2" data-act="angle-f" data-k="${k}">${esc(ed[k] || "")}</textarea>` : `<input class="input" type="text" data-act="angle-f" data-k="${k}" value="${esc(ed[k] || "")}">`}</label>`;
+      return `<div class="angle-form">${fld("name", "Name")}<label class="field"><span>Group</span><select class="input" data-act="angle-f" data-k="line">${Object.entries(G.LINES).map(([k, v]) => `<option value="${k}" ${ed.line === k ? "selected" : ""}>${esc(v)}</option>`).join("")}</select></label>
+        ${fld("audience", "Who it's for", 1)}${fld("pains", "What they deal with", 1)}${fld("outcomes", "Where Wired CIO gets them", 1)}${fld("proof", "Credibility line", 1)}
+        <div class="row-gap"><button class="btn sm ghost" data-act="angle-cancel">Cancel</button><button class="btn primary sm" data-act="angle-save">Save angle</button></div></div>`;
+    }
+    return `<div class="angle-list">${S.angles.map((a) => `<div class="angle-item"><span><strong>${esc(a.name)}</strong> <span class="muted small">${esc(G.LINES[a.line] || "")}</span></span><span class="row-gap"><button class="btn sm ghost" data-act="angle-edit" data-id="${esc(a.id)}">Edit</button><button class="btn sm ghost" data-act="angle-del" data-id="${esc(a.id)}">${S.gen.pendingDel === a.id ? "Confirm" : "Remove"}</button></span></div>`).join("")}
+      <div class="row-gap"><button class="btn sm" data-act="angle-new">+ New angle</button>${S.anglesRemoved.length ? `<button class="btn sm ghost" data-act="angle-restore">Restore ${plural(S.anglesRemoved.length, "removed starter")}</button>` : ""}</div></div>`;
   }
 
   // ----- Rules -----
@@ -1481,6 +2440,124 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
   }
 
   // ----- Settings -----
+  // ----- Documentation -----
+  // Rules, sources, buckets and phases are read live from the code, so this page can't drift from what runs.
+  const CHANGELOG = [
+    ["v40", "Dec 8, 2026", ["Generator: with no Dynamics angle picked, Dynamics wording is also taken out of the copied starting prompt (system and user), not just ruled out for the AI. \"Microsoft Platforms such as Microsoft Dynamics\" becomes \"Microsoft Platforms\", and other mentions become \"Microsoft systems and platforms\". A note on the generated version says how many places changed.", "Generator: Push to Apollo… on the generated version. Pick the sequence and email step, then Push and replace (choose the variant; shows what's in Apollo now against this version) or Push as new variant (adds B or C next to the existing ones, Apollo allows 3 per step, with an option to hold it as To be reviewed in Apollo). A confirm tick names the exact target. Pushing is switched off for now: the push is planned and saved to the Generation audit as Push prepared, not sent, and nothing is written to Apollo."]],
+    ["v39", "Dec 8, 2026", ["Generator: Dynamics is only named when a Dynamics angle is picked. With Microsoft partner, M365 ongoing support or any other non-Dynamics angle, the prompt tells the AI not to mention Dynamics or Business Central by name, even if the starting prompt does, and to speak to systems and platforms in general terms. The Microsoft partner angle no longer lists Dynamics.", "Generator: Touchpoint under Tune. Pick First, Second, Third or Final (or As is) and the prompt tells Apollo's AI where the email sits in the sequence, since it can't see the earlier emails: no \"following up\" on a first email, a light nod and a new angle on a follow up, and a brief, gracious last email that is never called a last email. It shows in the rules panel and the Generation audit."]],
+    ["v38", "Dec 8, 2026", ["Generator: a small i on every part of the build (Start from, Aim it at, Tune, Subject, Anything else, the user prompt builder, Generated version, the rules panel and the audit) with a short explanation and a high level example. Next to From, Length and How it closes, it shows what each option means, with an example close for each, including the word range for Short (50 to 70), Standard (70 to 90) and As is (the starting prompt's own limit). Hovering an option also shows the exact rule it adds."]],
+    ["v37", "Dec 8, 2026", ["Generator: How it closes is a choice under Tune: Open statement, Statement + question, Question (the default), Soft offer, or Propose a call. The rules panel shows the exact wording each one adds.", "Generator: Length is defined in words. Short is 50 to 70 words in two short paragraphs, Standard is 70 to 90 words in three, and both replace any word count the starting prompt sets. As is keeps the starting prompt's own limit and shows it, read from the prompt itself."]],
+    ["v36", "Dec 8, 2026", ["Generator: Copy system prompt and Copy full user prompt buttons on the generated version, alongside Copy all.", "Generator: the generated version now shows read only. Edit opens edit mode: the subject and system prompt as text, and the user prompt by paragraph (edit, swap, remove, add) or as one block. Hand edits are what Copy and Save as draft use, and what the Generation audit records. Changing the angle or Tune doesn't overwrite them; Rebuild from settings drops them."]],
+    ["v35", "Dec 8, 2026", ["Generator: a Generation audit under the Generator. Every time a version is saved as a draft or copied, an entry is kept with the date and time, who made it, what it was aimed at (each angle and its wording at the time), the starting prompt, the Tune settings, the subject, and the exact system and user prompts. Filter by what it was aimed at. Entries can't be edited or deleted."]],
+    ["v42", "Dec 8, 2026", ["Checks: anyone with the Apollo Follow Up stage or a logged call disposition (anything except No answer) is highlighted, with a tag for the stage and each disposition (×count when logged more than once). Each bucket shows how many, and a Follow up or disposition button and filter show only them. Highlight only: it changes no bucket or rule."]],
+    ["v41", "Dec 8, 2026", ["Generator: From now changes the whole prompt. Picking Jack, Carly or Both swaps the starting prompt's own name (\"I, Carly\", \"introduce yourself as Carly\") and its him/her in the system and user prompt, so a Carly prompt built for Jack reads as Jack. Both uses {{sender_first_name}} and they/them."]],
+    ["v34", "Dec 8, 2026", ["Generator: never states Jack's or Carly's title or position (it is in the signature), and never ends with a signature, sign off name or the sender's name. Both are now always-on writing rules, and the sender lines no longer carry a title."]],
+    ["v33", "Dec 8, 2026", ["Generator: the rules panel is now How it's built and the rules. It opens with the structure of the prompt, block by block in the order Apollo's AI reads it: the system prompt (starting prompt, then the focus block: sender, angle, focus rule, length, close, writing rules, your note) and the user prompt (angle line, then paragraphs), plus where the subject comes from. Each block says whether it is in this version and where it came from; skipped blocks are greyed with the reason."]],
+    ["v32", "Dec 8, 2026", ["Generator: a Rules this is built on panel under Aim it at. It lists, in plain words, everything the picked angles put into the system prompt (who it is for, what they deal with, where Wired CIO gets them, the credibility line), plus the focus, sender voice, length, close and writing rules, and the words the copy check flags. It follows your picks and Tune settings live."]],
+    ["v31", "Dec 8, 2026", ["Wired Solutions Outbound (Carly Only) added to the Prompt library and the Generator's Start from list: all 4 email prompts (Step 1 variants A and B, Step 2, Step 3), read from Apollo on Dec 8. Sync from Apollo now keeps it current too."]],
+    ["v30", "Dec 7, 2026", ["Generator: no more scripted closing questions baked into the angles. By default the AI writes its own open question from what the email said, with no assumption about how they work today.", "Every generated prompt now tells the AI to write like a person: plain words, no dashes of any kind, no bullets, no exclamation marks, nothing that reads as AI.", "Generator: edit, swap or remove each paragraph of the user prompt right in the generated version, before saving. Swap pulls a paragraph word for word from any live prompt or draft.", "Each rep now has their own voice, built from how they actually write (their hand-written Outlook emails plus Apollo emails that got replies): Jack plain, direct and respectful, Carly warm, kind and curious. Both writes in the voice of whichever mailbox sends.", "Prompts now forbid last-attempt language (\"final attempt\", \"one more shot\") and worn phrases like juggling and running smoothly.", "Generator: pick who the email is from: Jack, Carly, or Both. Both tells Apollo's AI to use the sending mailbox's name ({{sender_first_name}}), for sequences that send from both mailboxes."]],
+    ["v29", "Dec 7, 2026", ["Generator: pick several angles at once. The prompt tells Apollo's AI to lead with the one that fits each person best.", "Three broad angles for when the need isn't known yet: Dynamics 365 (any module), Microsoft partner (whole ecosystem), M365 ongoing support.", "Build the user prompt part by part: take any paragraph from another live prompt or draft word for word, then edit, reorder or remove it."]],
+    ["v28", "Dec 4, 2026", ["Anyone finished or taken out, by you or already in Apollo (after Check live status), leaves REMOVE / REVIEW / KEEP / CONFLICTS and stays in one Finished or out list, marked Since check. It survives reloads and reopening the check.", "Click a name in that list to open their panel (sequences, what was written, re-add)."]],
+    ["v27", "Dec 4, 2026", ["Check live status in Apollo (Review): re-reads everyone in the check from Apollo, read only and no credits, so you see who is still active or paused in this sequence and who is already finished. Filter Still in / Already out.", "Select everyone in this check: one click selects everyone across all four buckets who is still in the sequence, then Finish or Remove them together.", "Anyone Apollo already shows as finished or out is left as is on Apply: nothing is written for them.", "History and the written log say Finished in sequence or Removed from sequence instead of Apollo's raw mode."]],
+    ["v26", "Dec 4, 2026", ["Taking someone out is now your choice: Finish (stops their steps, keeps history; the default) or Remove (deletes the enrollment). Set it per person, for a selection, or on Skip steps.", "Each person's panel lists every sequence they're in with where they stand: Active or Paused with the step they're on, or Finished. For each live one choose Keep active, Finish or Remove, or Keep only here.", "Apply groups writes by sequence and mode, a Remove needs a confirm tick, and it warns when someone would end up in no sequence."]],
+    ["v25", "Dec 4, 2026", ["Prompt library is cards: one folder card per product line (Dynamics 365, M365 / Azure), a card per sequence with in use, drafts and archived counts.", "Each sequence has In use, Drafts and Archived tabs. Archived holds wordings Apollo used before (with dates) and drafts you put away; drafts can be archived and restored.", "Add your own folders and move a sequence between them."]],
+    ["v24", "Dec 4, 2026", ["Documentation tab (this page).", "Download the build as a zip (whole, Cleaner only or Prompts only) to open in a new Claude Code session."]],
+    ["v23", "Dec 4, 2026", ["Past checks collapse, and checks can be archived (hidden, never deleted) and restored.", "Review lists people Apollo had already finished, removed or failed, with Apollo's reason.", "Skip steps removals now record a reason in History."]],
+    ["v22", "Dec 4, 2026", ["Run a check can be limited to chosen steps of the sequence.", "Picked steps travel with the queue and show on the check."]],
+    ["v21", "Dec 2026", ["Navigation grouped into Clean sequences, Prompts and Setup.", "Prompt library rebuilt: steps in order, A/B variants, side-by-side draft editor, copy check, Used before history.", "Generator: aim any prompt at one Dynamics 365, M365 / Azure or Wired CIO service angle.", "0 Apollo credits shown on every prompt screen."]],
+    ["v1 to v20", "Nov to Dec 2026", ["Sequence cleaner: snapshot, per-person and per-company checks across Apollo, HubSpot, Echo, Switchboard and Outlook.", "Remove / Review / Keep / Conflicts buckets with reasons, one-click decisions, Apply with a full list before any write.", "Skip steps, History, the check queue, Mine / Both views, Apollo hourly-limit handling with automatic rechecks."]],
+  ];
+  const EFFECT_LABEL = { remove: "Removes", review: "Flags for review", conflict: "Conflict", touch: "Counts as a touch" };
+  // ---- Download the build (zip of the embedded source) ----
+  let SOURCE = null;
+  function sourceBundle() {
+    if (SOURCE) return SOURCE;
+    try { const el = document.getElementById("sh-source"); SOURCE = el ? JSON.parse(el.textContent) : []; } catch { SOURCE = []; }
+    return SOURCE;
+  }
+  const SHARED = /^(package\.json|README\.md|build\.js|src\/(config|app|shell|styles|zip)\.|test\/e2e\/run\.js)/;
+  const ZIP_SETS = [
+    { id: "whole", label: "Whole build", what: "Every screen, the rules, the tests and the build script" },
+    { id: "cleaner", label: "Cleaner only", what: "Run a check, Review, Skip steps, History: rules, collector, demo data and their tests", re: /^(src\/(rules|collect|demo)\.js|test\/(rules|collect)\.test\.js|test\/e2e\/(?!prompts\.js|run\.js|docs\.js).*)$/ },
+    { id: "prompts", label: "Prompts only", what: "Prompt library, drafts and the Generator, with their tests", re: /^(src\/(prompts|promptSeeds|generator)\.js|test\/(prompts|generator)\.test\.js|test\/e2e\/prompts\.js)$/ },
+  ];
+  function zipFiles(id) {
+    const set = ZIP_SETS.find((z) => z.id === id);
+    return sourceBundle().filter((f) => !set.re || set.re.test(f.name) || SHARED.test(f.name));
+  }
+  function startHere(id) {
+    const set = ZIP_SETS.find((z) => z.id === id);
+    return `# Sequence Hygiene: start here
+
+This zip is the source of Sequence Hygiene (${set.label.toLowerCase()}), downloaded from its Documentation tab on ${new Date().toISOString().slice(0, 10)}.
+It is Jack's private tool for checking live Apollo sequences against Apollo, HubSpot, Echo, Switchboard and Outlook before outreach.
+${id === "whole" ? "" : `\nThis is a partial zip, for reading and editing one area. It will not build on its own: build.js needs every file in src/. Download "Whole build" to rebuild.\n`}
+## For the new Claude Code session
+
+1. Read README.md first. It describes every screen and rule.
+2. Install nothing beyond Node and Playwright. Tests: \`npm test\` (rules) and \`npm run e2e\` (browser, fake connectors, made-up data). Run both before any publish.
+3. Build: \`npm run build\` writes dist/sequence-hygiene.html, one self-contained page.
+4. Publish it as a private claude.ai Artifact, updating the existing one, and pass the FULL capabilities set every time (mcp servers and tools, db, user, downloads). The list is in README.md. Leaving one out silently revokes it.
+
+## Rules that never change without Jack's OK
+
+- Never write to Apollo (stop, remove, add, skip, complete, edit prompts) without Jack's explicit OK for that exact list.
+- Never call an Apollo tool that spends credits. collect.js blocks them on purpose; keep it that way.
+- No prospect or client data in the code or its tests. Tests use made-up data only.
+- Keep it private. src/promptSeeds.js holds the live prompt wording.
+- Don't run checks from a Claude session while Jack is running one in the tool: they share Apollo's hourly limit.
+- Push to Apollo is proposed and NOT built.
+
+## Files in this zip
+
+${["START-HERE.md", ...zipFiles(id).map((f) => f.name)].map((n) => `- ${n}`).join("\n")}
+`;
+  }
+
+  function viewDocs() {
+    const sec = (id, title, body) => `<section class="card doc-sec" id="doc-${id}"><h2>${esc(title)}</h2>${body}</section>`;
+    const toc = [["what", "What it is"], ["screens", "Screens"], ["check", "How a check runs"], ["buckets", "Buckets"], ["rules", "Rules"], ["sources", "Sources"], ["prompts", "Prompts"], ["safety", "Safety and Apollo"], ["data", "Data and privacy"], ["notbuilt", "Not built yet"], ["build", "Download the build"], ["changes", "What's changed"]];
+    const disabled = new Set(S.cfg.disabledRules || []);
+    const groups = R.RULES.reduce((m, r) => m.set(r.group, (m.get(r.group) || []).concat(r)), new Map());
+    const writeTools = /remove_or_stop|add_contact_ids|tasks_skip|tasks_complete/;
+    const screens = [
+      ["Run a check", "Pick a sequence (or queue several), choose the product line and, if you want, which steps to check. Only people still active or paused are checked. Past checks are saved below; collapse the list or archive old ones."],
+      ["Review", "Everyone sorted into Remove, Review, Keep and Conflicts with the reason. Open anyone for every touchpoint. Filter by status, rule, source, step, other sequences and dates. People Apollo had already taken out are listed with Apollo's reason."],
+      ["Apply", "Writes your decisions to Apollo: take people out of this sequence (Finish keeps their history, Remove deletes the enrollment), Keep / Finish / Remove them in each of their other sequences, move or re-add them. Every write lists everyone first and asks; any Remove needs a confirm tick."],
+      ["Skip steps", "A sequence's open tasks grouped by step. Complete a step that was really done, skip it, or take people out."],
+      ["History", "Every check, and everyone removed, finished, skipped, completed or re-added, with the reason and who did it."],
+      ["Prompt library", "The live system and user prompt on every email step of five sequences, A/B variants, older wordings with dates, and drafts edited side by side with live."],
+      ["Generator", "Start from a live prompt, a draft or blank, aim it at one product or service angle, and save it as a draft. Nothing is sent anywhere."],
+      ["Rules and Settings", "Turn rules on or off and tune them; pick sources and live call sequences."],
+    ];
+    return `<div class="docs">
+      <nav class="card doc-toc" aria-label="On this page"><div class="eyebrow">On this page</div>${toc.map(([id, l]) => `<a href="#doc-${id}" data-act="doc-jump" data-id="doc-${id}">${esc(l)}</a>`).join("")}</nav>
+      <div class="doc-body">
+      ${sec("what", "What it is", `<p>Sequence Hygiene cleans live Apollo sequences. Pick a sequence and every live contact in it, and their company, is checked against Apollo, HubSpot, Echo, Switchboard and Outlook. Each person lands in a bucket with the reason, you decide Remove or Keep, and nothing is written to Apollo until you confirm a list naming every person affected.</p>
+        <p>It also holds the prompt library for your sequences' AI emails and a generator to aim those prompts at a product line or Wired CIO service.</p>
+        <ul class="doc-facts"><li><strong>0</strong><span>Apollo credits used</span></li><li><strong>${R.RULES.length}</strong><span>rules (${R.RULES.length - disabled.size} on)</span></li><li><strong>${C.MANIFEST.length}</strong><span>connected sources</span></li><li><strong>Private</strong><span>to your claude.ai account</span></li></ul>`)}
+      ${sec("screens", "Screens", `<dl class="doc-dl">${screens.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>`)}
+      ${sec("check", "How a check runs", `<p>Apollo allows about 400 calls an hour per tool, shared across the whole account, so a check is built around that.</p><ol class="doc-ol">${PHASES.slice(0, -1).map(([, l]) => `<li>${esc(l)}</li>`).join("")}</ol>
+        <p class="muted">If Apollo's hourly limit is hit, the check still finishes into Review. People still waiting are marked, and are rechecked on their own when the limit resets. A stopped check resumes where it left off. Picking steps on Run a check skips everyone else before any per-person lookup.</p>`)}
+      ${sec("buckets", "Buckets", `<dl class="doc-dl">${BUCKETS.map((b) => `<dt><span class="doc-b b-${b}"></span>${esc(BUCKET_INFO[b].title)}</dt><dd>${esc(BUCKET_INFO[b].help)}</dd>`).join("")}</dl>`)}
+      ${sec("rules", "Rules", `<p class="muted">Read live from the rules engine. Turn them on or off in <button class="link" data-act="view" data-v="rules">Rules</button>.</p>${[...groups].map(([g, rs]) => `<h3>${esc(g)}</h3><div class="table-wrap"><table class="mini doc-rules"><thead><tr><th>#</th><th>Rule</th><th>What it catches</th><th>Effect</th></tr></thead><tbody>${rs.map((r) => `<tr class="${disabled.has(r.id) ? "off" : ""}"><td class="nowrap">${esc(r.id)}</td><td><strong>${esc(r.name)}</strong>${disabled.has(r.id) ? `<div class="sub">Off</div>` : ""}</td><td>${esc(r.what)}${r.why ? `<div class="sub">${esc(r.why)}</div>` : ""}</td><td class="nowrap">${esc(EFFECT_LABEL[r.effect] || r.effect)}</td></tr>`).join("")}</tbody></table></div>`).join("")}`)}
+      ${sec("sources", "Sources", `<div class="table-wrap"><table class="mini"><thead><tr><th>Source</th><th>What it's used for</th><th>Status now</th><th>Tools</th></tr></thead><tbody>${C.MANIFEST.map((m) => { const st = connState(m.server); const w = m.tools.filter((t) => writeTools.test(t)); return `<tr><td><strong>${esc(CONNECTOR_INFO[m.server].short)}</strong></td><td>${esc(CONNECTOR_INFO[m.server].what)}</td><td class="nowrap"><span class="dot d-${st.key}"></span> ${esc(st.label)}</td><td>${m.tools.length - w.length} read${w.length ? `<div class="sub">${w.length} write, only after you confirm: ${esc(w.join(", "))}</div>` : ""}</td></tr>`; }).join("")}</tbody></table></div>
+        <p class="muted">Trellus call summaries are read from Apollo call notes, so they need no separate connection.</p>`)}
+      ${sec("prompts", "Prompts", `<p>The Prompt library shows ${(D.promptSequences || []).length} sequences (${esc((D.promptSequences || []).map((x) => x.name || x).join(", ") || "set in config")}) step by step with the live subject, system prompt and user prompt on each email step. Sync from Apollo reads them again; a changed wording never overwrites the old one, it moves to Used before with its dates.</p>
+        <p><strong>Folders.</strong> Sequences sit in folder cards, Dynamics 365 and M365 / Azure by default; add a folder and move a sequence from its Folder picker. Each sequence opens to three tabs: <strong>In use</strong> (the live subject, system and user prompt per step), <strong>Drafts</strong>, and <strong>Archived</strong> (older Apollo wordings with the dates they ran, plus drafts you archived, which can be restored).</p>
+        <p><strong>Drafts</strong> start from an exact copy of live. The editor shows live on the left and your draft on the right, marks what changed, checks copy against your banned and pressure words, and saves as you type.</p>
+        <p><strong>Generator</strong> adds one "Focus for this version" block for the angle you pick and keeps the starting prompt's own rules. No AI runs here: Apollo's AI writes the email from the prompt.</p>
+        <p class="muted">Getting a Ready draft into Apollo is copy and paste. Nothing in Prompts writes to Apollo.</p>`)}
+      ${sec("safety", "Safety and Apollo", `<ul class="doc-ul"><li><strong>Read only by default.</strong> The only writes are stop/remove, add, skip and complete, and each one lists every person and waits for your OK.</li><li><strong>No credits.</strong> Any Apollo tool that spends credits (enrich, match, reveal, people or company search, creates, validations, agents) is blocked in code and fails if anything tries to call it.</li><li><strong>Shared hourly limit.</strong> Apollo's limit counts across your whole account. Avoid running checks from two places at once; a second tab of the same check is refused.</li><li><strong>Who did it.</strong> The name picked at the bottom left is stamped on every check and History entry. It's a label for the audit trail, not a login.</li></ul>`)}
+      ${sec("data", "Data and privacy", `<ul class="doc-ul"><li>Private to your claude.ai account. Anyone else needs it shared from the page's Share menu.</li><li>Every call goes through your own claude.ai connectors. The tool holds no passwords or API keys.</li><li>Checks, decisions, drafts, angles and saved lookups are stored in this page's database under your account only.</li><li>The code repository holds no prospect data, and its tests use made-up data.</li></ul>`)}
+      ${sec("notbuilt", "Not built yet", `<ul class="doc-ul"><li><strong>Push a draft to Apollo.</strong> Proposed, not built. It would need your OK for each push.</li><li><strong>Tags on prompts, and attaching a saved prompt to any step.</strong> Proposed. Folders, drafts and archive are built.</li><li><strong>Replies by prompt version.</strong> Proposed: reply counts per A/B version and per dated wording.</li><li><strong>PSA client checks.</strong> The PSA connection can only list your own projects and tickets, so client accounts aren't checked there yet.</li></ul>`)}
+      ${sec("build", "Download the build", `<p>Download the source as a zip to open in a new Claude Code session. Unzip it into an empty folder, open that folder, and say <em>“read START-HERE.md”</em>.</p>
+        <div class="doc-zips">${ZIP_SETS.map((z) => `<div class="doc-zip"><div><strong>${esc(z.label)}</strong><div class="muted">${esc(z.what)} · ${zipFiles(z.id).length} files</div></div><button class="btn${z.id === "whole" ? " primary" : ""}" data-act="zip-dl" data-v="${z.id}">${icon("download")}Download .zip</button></div>`).join("")}</div>
+        <p class="muted">${sourceBundle().length ? "" : "This copy of the page has no source embedded, so the downloads are unavailable. "}Only the whole build rebuilds on its own; the Cleaner and Prompts zips are for reading and pasting one area, since the screens for both live in app.js. The zip includes the live prompt wording, so keep it private. It holds no prospect data.</p>`)}
+      ${sec("changes", "What's changed", CHANGELOG.map(([v, d, items]) => `<div class="doc-ver"><div class="doc-ver-h"><strong>${esc(v)}</strong><span class="muted">${esc(d)}</span></div><ul class="doc-ul">${items.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>`).join(""))}
+      </div></div>`;
+  }
+
   function viewSettings() {
     const c = S.cfg;
     const seqs = S.sequences ? Object.values(S.sequences).filter((s) => !s.archived).sort((a, b) => a.name.localeCompare(b.name)) : [];
@@ -1508,6 +2585,8 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
     switch (act) {
       case "view": S.view = t.dataset.v; S.detail = null;
         if (S.view === "history" && !S.history) { render(); await loadHistory(); render(); return; }
+        if (S.view === "prompts") S.prm.editId = "";
+        if ((S.view === "prompts" || S.view === "generator") && (!S.prompts || !S.angles)) { render(); await loadPrompts(); await loadAngles(); render(); if (S.mcp && !S.demo && !S.sequences) await loadSequences(); return; }
         if ((S.view === "settings" || S.view === "check" || S.view === "skip") && S.mcp && !S.demo && (!S.sequences || Date.now() - S.seqLoadedAt > 600000)) { render(); await loadSequences(); return; } break;
       case "set-actor": await setActor(t.dataset.id, t.dataset.name); return;
       case "set-actor-typed": if (S.actorOther.trim()) await setActor(null, S.actorOther.trim()); return;
@@ -1516,19 +2595,142 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
       case "toggle-sources": S.sourcesOpen = !S.sourcesOpen; try { localStorage.setItem("sourcesOpen", S.sourcesOpen ? "1" : "0"); } catch { /* preference only */ } break;
       case "hist-open": { const id = t.dataset.id; S.view = "review"; render(); await openRun(id); return; }
       case "toast-x": S.toast = ""; break;
+      case "prm-sync": await syncPrompts(); return;
+      case "prm-sel": S.prm.sel = t.dataset.v; S.prm.tab = "steps"; S.prm.pendingDel = ""; S.prm.editId = ""; window.scrollTo(0, 0); break;
+      case "prm-home": S.prm.sel = ""; S.prm.editId = ""; S.prm.pendingDel = ""; break;
+      case "prm-newfolder": {
+        const el = $("#prm-folder-name"), n = (el && el.value || "").replace(/\s+/g, " ").trim().slice(0, 40);
+        if (!n) { S.toast = "Type a folder name first."; break; }
+        if (!S.prm.folders.some((x) => x.toLowerCase() === n.toLowerCase())) S.prm.folders = S.prm.folders.concat(n);
+        await savePrompts(); S.toast = `Folder “${n}” added. Open a sequence and pick it under Folder.`; break;
+      }
+      case "prm-darch": await patchPrompts([t.dataset.id], { archivedAt: t.dataset.v === "1" ? new Date().toISOString() : null }); S.toast = t.dataset.v === "1" ? "Draft archived. It's under Archived." : "Draft restored to Drafts."; break;
+      case "prm-tab": S.prm.tab = t.dataset.v; S.prm.pendingDel = ""; break;
+      case "prm-var": S.prm.variant[t.dataset.k] = t.dataset.v; break;
+      case "prm-open": { const k = t.dataset.k; if (S.prm.open.has(k)) S.prm.open.delete(k); else S.prm.open.add(k); break; }
+      case "prm-copy": { const p = promptById(t.dataset.id); S.toast = p && (await copyText(p[t.dataset.f] || "")) ? "Copied." : "Couldn't copy here. Open the prompt and select the text."; break; }
+      case "prm-archive": await patchPrompts((t.dataset.ids || "").split(",").filter(Boolean), { archivedAt: t.dataset.v === "1" ? new Date().toISOString() : null }); S.toast = t.dataset.v === "1" ? "Archived. Tick Archived to see it." : "Unarchived."; break;
+      case "prm-new": await openNewDraft({ sequence: t.dataset.seq, title: "New draft" }); break;
+      case "prm-from": { const p = promptById(t.dataset.id); if (p) await openNewDraft(draftFrom(p, t.dataset.var || "")); break; }
+      case "prm-edit": { const p = promptById(t.dataset.id); if (p) { S.prm.editId = p.id; S.prm.sel = p.sequence || S.prm.sel; S.prm.savedNote = "Saved"; S.view = "prompts"; } break; }
+      case "prm-dup": { const p = promptById(t.dataset.id); if (p) { const { id, createdAt, updatedAt, ...rest } = p; await openNewDraft({ ...rest, title: `${p.title || "Draft"} (copy)`, status: "working" }); } break; }
+      case "prm-status": { const d = promptById(S.prm.editId); if (d) { d.status = t.dataset.v; d.updatedAt = new Date().toISOString(); await savePrompts(); } break; }
+      case "prm-close": {
+        const d = promptById(S.prm.editId);
+        clearTimeout(draftTimer);
+        if (d && !d.basedOn && !d.subject.trim() && !d.systemPrompt.trim() && !d.userPrompt.trim() && (!d.title.trim() || d.title === "New draft")) S.prompts = S.prompts.filter((p) => p.id !== d.id);
+        S.prm.editId = ""; S.prm.tab = "drafts"; await savePrompts(); break;
+      }
+      case "prm-copyall": { const d = promptById(S.prm.editId); S.toast = d && (await copyText(`Subject: ${d.subject || ""}\n\nSystem prompt:\n${d.systemPrompt || ""}\n\nUser prompt:\n${d.userPrompt || ""}`)) ? "Copied subject, system and user prompt." : "Couldn't copy here."; break; }
+      case "prm-del": {
+        if (S.prm.pendingDel !== t.dataset.id) { S.prm.pendingDel = t.dataset.id; break; }
+        S.prm.pendingDel = "";
+        S.prompts = S.prompts.filter((p) => !(p.id === t.dataset.id && P.isDraft(p)));
+        if (S.prm.editId === t.dataset.id) S.prm.editId = "";
+        await savePrompts(); S.toast = "Draft deleted."; break;
+      }
+      case "gen-from": { const p = promptById(t.dataset.id); S.gen.baseId = p ? p.id : ""; S.view = "generator"; await loadAngles(); break; }
+      case "gen-angle": { const ids = S.gen.angleIds; S.gen.angleIds = ids.includes(t.dataset.id) ? ids.filter((x) => x !== t.dataset.id) : ids.concat(t.dataset.id); break; }
+      case "gen-angles-clear": S.gen.angleIds = []; break;
+      case "gen-build-on": { const b = S.gen.baseId ? promptById(S.gen.baseId) : null; const from = b ? `${b.sequence || "Draft"} · ${stepLabelNice(b.step)}` : ""; S.gen.parts = b ? G.splitParts(b.userPrompt).map((x) => ({ text: x, orig: x, from })) : []; break; }
+      case "gen-build-off": S.gen.parts = null; S.gen.editPart = -1; S.gen.swapPart = -1; break;
+      case "gen-opart-edit": { ensureParts(); const i = Number(t.dataset.i); S.gen.editPart = S.gen.editPart === i ? -1 : i; S.gen.swapPart = -1; break; }
+      case "gen-opart-swap": { ensureParts(); const i = Number(t.dataset.i); S.gen.swapPart = S.gen.swapPart === i ? -1 : i; S.gen.editPart = -1; break; }
+      case "gen-opart-add": ensureParts(); S.gen.parts.push({ text: "", orig: "", from: "" }); S.gen.editPart = S.gen.parts.length - 1; S.gen.swapPart = -1; break;
+      case "gen-part-swapin": {
+        const src = promptById(S.gen.partSrc); const i = Number(t.dataset.i); if (!src || !S.gen.parts || !S.gen.parts[i]) break;
+        const txt = G.splitParts(t.dataset.from === "u" ? src.userPrompt : src.systemPrompt)[Number(t.dataset.j)]; if (!txt) break;
+        S.gen.parts[i] = { text: txt, orig: txt, from: `${src.sequence || "Draft"} · ${stepLabelNice(src.step)}` };
+        S.gen.swapPart = -1; S.toast = `Paragraph ${i + 1} swapped.`; break;
+      }
+      case "gen-part-blank": S.gen.parts.push({ text: "", orig: "", from: "" }); break;
+      case "gen-part-del": ensureParts(); S.gen.parts.splice(Number(t.dataset.i), 1); S.gen.editPart = -1; S.gen.swapPart = -1; break;
+      case "gen-part-move": { const i = Number(t.dataset.i), j = i + Number(t.dataset.v), ps = S.gen.parts; if (j >= 0 && j < ps.length) [ps[i], ps[j]] = [ps[j], ps[i]]; break; }
+      case "gen-part-add": {
+        const src = promptById(S.gen.partSrc); if (!src) break;
+        const txt = G.splitParts(t.dataset.from === "u" ? src.userPrompt : src.systemPrompt)[Number(t.dataset.i)]; if (!txt) break;
+        S.gen.parts.push({ text: txt, orig: txt, from: `${src.sequence || "Draft"} · ${stepLabelNice(src.step)}` });
+        S.toast = "Part added."; break;
+      }
+      case "gen-opt": S.gen[t.dataset.k] = t.dataset.v; break;
+      case "gen-copy": case "gen-save": {
+        const picked = pickedAngles(); if (!picked.length) break;
+        const angle = { id: picked[0].id, name: G.nameOf(picked) };
+        const base = S.gen.baseId ? promptById(S.gen.baseId) : null;
+        const out = { ...G.generate(base || {}, picked, { ...S.gen, userBody: userBodyOf(S.gen) }), ...(S.gen.override || {}) };
+        await logGeneration(act === "gen-copy" ? "copied" : "saved", picked, base, out);
+        if (act === "gen-copy") { S.toast = (await copyText(`Subject: ${out.subject}\n\nSystem prompt:\n${out.systemPrompt}\n\nUser prompt:\n${out.userPrompt}`)) ? "Copied." : "Couldn't copy here."; break; }
+        const fromLive = base && !P.isDraft(base);
+        const seqName = base ? base.sequence : (S.prm.sel || ((S.cfg.promptSequences || [])[0] || ""));
+        await openNewDraft({ sequence: seqName, step: base ? base.step : "", ...out, angleId: angle.id, angleIds: picked.map((a) => a.id), sender: S.gen.sender || "", title: `${angle.name}${base ? ` · ${stepTitle(P.splitStepLabel(base.step || "").base)}` : ""}`,
+          basedOn: fromLive ? P.baseSnapshot(base, P.splitStepLabel(base.step || "").variant) : (base && base.basedOn) || null });
+        S.toast = "Saved as a draft. Nothing was sent to Apollo.";
+        break;
+      }
+      case "gaud-open": S.gen.auditOpen = S.gen.auditOpen === t.dataset.id ? "" : t.dataset.id; break;
+      case "gaud-copy": { const e = (S.gaudit || []).find((x) => x.id === t.dataset.id); if (e) S.toast = (await copyText(e[t.dataset.k] || "")) ? "Copied." : "Couldn't copy here."; break; }
+      case "gen-edit": if (pickedAngles().length) { S.gen.editing = true; S.gen.editPart = -1; S.gen.swapPart = -1; } break;
+      case "gen-edit-done": S.gen.editing = false; S.gen.editPart = -1; S.gen.swapPart = -1; break;
+      case "gen-ov-block": { const picked = pickedAngles(); const base = S.gen.baseId ? promptById(S.gen.baseId) : null; S.gen.override = { ...S.gen.override, userPrompt: G.generate(base || {}, picked, { ...S.gen, userBody: userBodyOf(S.gen) }).userPrompt }; break; }
+      case "gen-ov-paras": { const o = { ...S.gen.override }; delete o.userPrompt; S.gen.override = o; break; }
+      case "gen-rebuild": S.gen.override = {}; S.gen.editing = false; S.toast = "Rebuilt from the current settings. Hand edits dropped."; break;
+      case "gen-copy-part": {
+        const picked = pickedAngles(); if (!picked.length) break;
+        const base = S.gen.baseId ? promptById(S.gen.baseId) : null;
+        const out = { ...G.generate(base || {}, picked, { ...S.gen, userBody: userBodyOf(S.gen) }), ...(S.gen.override || {}) };
+        S.toast = (await copyText(out[t.dataset.k] || "")) ? (t.dataset.k === "userPrompt" ? "Full user prompt copied." : "System prompt copied.") : "Couldn't copy here.";
+        break;
+      }
+      case "push-open": openPush(); break;
+      case "push-close": S.push = null; break;
+      case "push-mode": if (S.push) { S.push.mode = t.dataset.v; fixPushVariant(); } break;
+      case "push-go": {
+        const cur = currentGenOut(); const st = S.push; if (!cur || !st || !st.confirm) break;
+        const g = pushSteps(st.seq).find((x) => x.base === st.step);
+        const live = g && st.mode === "replace" ? (g.variants.find((v) => v.variant === st.variant) || {}).p : null;
+        await logGeneration("push", cur.picked, cur.base, cur.out, { sequence: st.seq, sequenceId: (live && live.sequenceId) || "", step: st.step, mode: st.mode, variant: st.variant, hold: st.mode === "add" && st.hold, replaces: live ? { subject: live.subject || "", touchId: live.apolloTouchId || "" } : null, sent: false });
+        S.push = null;
+        S.toast = "Push prepared and saved to the Generation audit. Nothing was sent to Apollo: pushing is switched off.";
+        break;
+      }
+      case "gen-rules": S.gen.rulesOpen = !S.gen.rulesOpen; break;
+      case "gen-angles-edit": S.gen.editAngles = !S.gen.editAngles; S.gen.angleEdit = null; break;
+      case "angle-new": S.gen.angleEdit = G.newAngle(); break;
+      case "angle-edit": { const a = angleById(t.dataset.id); if (a) S.gen.angleEdit = { ...a }; break; }
+      case "angle-cancel": S.gen.angleEdit = null; break;
+      case "angle-save": {
+        const a = S.gen.angleEdit; if (!a || !a.name.trim()) { S.toast = "Give the angle a name."; break; }
+        S.angles = S.angles.some((x) => x.id === a.id) ? S.angles.map((x) => (x.id === a.id ? a : x)) : S.angles.concat(a);
+        S.gen.angleEdit = null; await saveAngles(); break;
+      }
+      case "angle-del": {
+        if (S.gen.pendingDel !== t.dataset.id) { S.gen.pendingDel = t.dataset.id; break; }
+        S.gen.pendingDel = "";
+        if (G.DEFAULT_ANGLES.some((a) => a.id === t.dataset.id)) S.anglesRemoved = S.anglesRemoved.concat(t.dataset.id);
+        S.angles = S.angles.filter((a) => a.id !== t.dataset.id);
+        S.gen.angleIds = S.gen.angleIds.filter((x) => x !== t.dataset.id);
+        await saveAngles(); break;
+      }
+      case "angle-restore": S.anglesRemoved = []; S.angles = G.mergeAngles(S.angles.filter((a) => a.custom), []); await saveAngles(); break;
       case "allow-all": await allowAll(); return;
       case "manage-perms": await managePerms(); return;
       case "load-seqs": await loadSequences(); return;
       case "pick-product": S.newRun.product = t.dataset.v; break;
+      case "pick-step": {
+        if (t.dataset.v === "all") { S.newRun.steps = []; break; }
+        const n = Number(t.dataset.v), cur = S.newRun.steps || [];
+        S.newRun.steps = cur.includes(n) ? cur.filter((x) => x !== n) : cur.concat(n);
+        break;
+      }
       case "start-run": await startRun(); return;
       case "queue-add": {
         const pick = S.sequences && S.sequences[S.newRun.seqId];
-        if (pick && !S.queue.some((q) => q.seqId === pick.id)) S.queue.push({ seqId: pick.id, product: S.newRun.product || guessProduct(pick.name) });
-        if (!S.collector && !S.starting && S.queue.length && !S.newRun.seqId) { const n = S.queue.shift(); S.newRun = { seqId: n.seqId, product: n.product }; }
+        if (pick && !S.queue.some((q) => q.seqId === pick.id)) S.queue.push({ seqId: pick.id, product: S.newRun.product || guessProduct(pick.name), steps: [...(S.newRun.steps || [])] });
+        if (!S.collector && !S.starting && S.queue.length && !S.newRun.seqId) { const n = S.queue.shift(); S.newRun = { seqId: n.seqId, product: n.product, steps: n.steps || [] }; }
         break;
       }
       case "queue-del": S.queue.splice(Number(t.dataset.i), 1); break;
-      case "queue-next": { const n = S.queue.shift(); if (!n) break; S.newRun = { seqId: n.seqId, product: n.product }; S.view = "check"; render(); await startRun(); return; }
+      case "queue-next": { const n = S.queue.shift(); if (!n) break; S.newRun = { seqId: n.seqId, product: n.product, steps: n.steps || [] }; S.view = "check"; render(); await startRun(); return; }
       case "open-run": await openRun(t.dataset.id); return;
       case "resume-run": {
         await refreshRuns();
@@ -1547,16 +2749,51 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
         await refreshRuns(); break;
       }
       case "stop-run": if (S.collector) S.collector.stop(); break;
+      case "zip-dl": {
+        const id = t.dataset.v, files = zipFiles(id);
+        if (!files.length) { S.toast = "This copy of the page has no source to download."; break; }
+        const dl = window.claude && window.claude.use ? await window.claude.use("downloads") : null;
+        if (!dl) { S.toast = "Downloads aren't available in this view."; break; }
+        const data = window.SH_ZIP.makeZip([{ name: "START-HERE.md", text: startHere(id) }, ...files]);
+        try { await dl.save({ filename: `sequence-hygiene-${id}-${new Date().toISOString().slice(0, 10)}.zip`, data }); }
+        catch (e) { if (e && !["cancelled", "declined"].includes(e.code)) S.toast = `Download failed: ${e.message || e.code}`; }
+        break;
+      }
+      case "doc-jump": {
+        ev.preventDefault();
+        // Scroll only the content pane: scrollIntoView would also nudge the page's fixed shell.
+        const el = document.getElementById(t.dataset.id);
+        let box = el && el.parentElement;
+        while (box && box !== document.body && !(box.scrollHeight > box.clientHeight && /auto|scroll/.test(getComputedStyle(box).overflowY))) box = box.parentElement;
+        if (el && box && box !== document.body) box.scrollTo({ top: box.scrollTop + el.getBoundingClientRect().top - box.getBoundingClientRect().top - 12, behavior: "smooth" });
+        else if (el) { const bar = document.querySelector(".pagebar"); const pad = (bar && getComputedStyle(bar).position === "sticky" ? bar.getBoundingClientRect().height : 0) + 12; window.scrollTo({ top: window.scrollY + el.getBoundingClientRect().top - pad, behavior: "smooth" }); }
+        return;
+      }
+      case "toggle-past-runs": S.pastOpen = !S.pastOpen; try { localStorage.setItem("pastOpen", S.pastOpen ? "1" : "0"); } catch { /* preference only */ } break;
+      case "toggle-archived-runs": S.archivedOpen = !S.archivedOpen; break;
+      case "archive-run": case "unarchive-run": {
+        // Archive only hides a check from the list. Nothing it found is deleted.
+        const meta = await S.store.get(`run__${t.dataset.id}`);
+        if (!meta || (S.data && S.data.meta.id === meta.id && S.collector)) break;
+        meta.archived = act === "archive-run"; meta.archivedAt = meta.archived ? new Date().toISOString() : null;
+        await S.store.set(`run__${meta.id}`, meta);
+        if (S.data && S.data.meta.id === meta.id) Object.assign(S.data.meta, { archived: meta.archived, archivedAt: meta.archivedAt });
+        if (meta.archived) S.archivedOpen = S.archivedOpen || false;
+        await refreshRuns(); break;
+      }
       case "recheck-failed": await recheckFailed(); return;
-      case "bucket": S.filters.bucket = t.dataset.b; S.filters.keep = ""; S.limit = 300; S.selected.clear(); break;
+      case "bucket": S.filters.bucket = t.dataset.b; S.filters.keep = ""; S.limit = 300; if (!S.selAcross) S.selected.clear(); break;
       case "keep-group": S.filters.keep = t.dataset.v; break;
+      case "fu-toggle": S.filters.followup = S.filters.followup ? "" : "any"; S.limit = 300; break;
       case "toggle-filters": S.showFilters = !S.showFilters; break;
       case "sort": { const k = t.dataset.k; S.filters.dir = S.filters.sort === k && S.filters.dir === "desc" ? "asc" : "desc"; S.filters.sort = k; break; }
-      case "clear-filters": Object.assign(S.filters, { q: "", status: "", rule: "", source: "", step: "", other: "", from: "", to: "", minDays: "", maxDays: "" }); break;
+      case "clear-filters": Object.assign(S.filters, { q: "", status: "", rule: "", source: "", step: "", other: "", live: "", from: "", to: "", minDays: "", maxDays: "" }); break;
       case "sel": if (S.selected.has(t.dataset.uid)) S.selected.delete(t.dataset.uid); else S.selected.add(t.dataset.uid); break;
       case "sel-page": { const shown = rows().slice(0, S.limit); const all = shown.every((p) => S.selected.has(p.uid)); shown.forEach((p) => (all ? S.selected.delete(p.uid) : S.selected.add(p.uid))); break; }
       case "select-filter": rows().forEach((p) => S.selected.add(p.uid)); break;
-      case "select-none": S.selected.clear(); break;
+      case "select-none": S.selected.clear(); S.selAcross = false; break;
+      case "select-everyone": S.selected.clear(); everyone().forEach((p) => S.selected.add(p.uid)); S.selAcross = true; break;
+      case "check-live": await checkLive(); return;
       case "more": S.limit += 300; break;
       case "open": S.detail = t.dataset.uid; break;
       case "close": S.detail = null; break;
@@ -1564,13 +2801,31 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
       case "choose": { const d = S.decisions[t.dataset.uid] = { ...(S.decisions[t.dataset.uid] || {}), action: t.dataset.v, auto: false }; if (d.action !== "move") d.moveTo = ""; await saveDecisions(); break; }
       case "bulk-apply": {
         const b = S.bulk;
-        for (const uid of S.selected) S.decisions[uid] = { ...(S.decisions[uid] || {}), action: b.action, moveTo: b.action === "move" ? b.moveTo : "", note: b.note || (S.decisions[uid] || {}).note || "", finishElsewhere: b.finishElsewhere, auto: false };
+        for (const uid of S.selected) {
+          const prev = S.decisions[uid] || {};
+          const d = S.decisions[uid] = { ...prev, action: b.action, moveTo: b.action === "move" ? b.moveTo : "", note: b.note || prev.note || "", auto: false };
+          if (b.action === "remove" || b.action === "move") d.mode = b.mode === "remove" ? "remove" : "finish";
+          const p = S.result.people.find((x) => x.uid === uid);
+          if (p && b.others !== "leave") setOthers(d, p, (sid) => (b.others.startsWith("only:") ? (sid === b.others.slice(5) ? "keep" : "finish") : b.others));
+        }
         S.toast = `Set “${ACTIONS[b.action]}” for ${plural(S.selected.size, "contact")}.`;
-        S.selected.clear(); await saveDecisions(); break;
+        S.selected.clear(); S.selAcross = false; await saveDecisions(); break;
       }
+      case "dmode": { const d = S.decisions[t.dataset.uid] = { ...(S.decisions[t.dataset.uid] || {}), auto: false }; d.mode = t.dataset.v; await saveDecisions(); break; }
+      case "dother": { const p = S.result.people.find((x) => x.uid === t.dataset.uid); const d = S.decisions[t.dataset.uid] = { ...(S.decisions[t.dataset.uid] || {}), auto: false }; if (p) setOthers(d, p, (sid) => (sid === t.dataset.sid ? t.dataset.v : R.otherChoice(d, sid))); await saveDecisions(); break; }
+      case "keep-only": {
+        const p = S.result.people.find((x) => x.uid === t.dataset.uid); if (!p) break;
+        const d = S.decisions[p.uid] = { ...(S.decisions[p.uid] || {}), auto: false }, sid = t.dataset.sid;
+        if (sid) { if (d.action !== "move") { d.action = "remove"; d.moveTo = ""; } if (d.mode !== "remove") d.mode = "finish"; }
+        else if (d.action === "remove" || d.action === "move") { d.action = "keep"; d.moveTo = ""; }
+        setOthers(d, p, (x) => (x === sid ? "keep" : "finish"));
+        S.toast = sid ? `Keeping ${p.name || "them"} only in ${seqName(sid)}.` : `Keeping ${p.name || "them"} only in ${S.data.meta.targetName}.`;
+        await saveDecisions(); break;
+      }
+      case "confirm-ack": S.confirmAck = t.checked; break;
       case "export-contacts": exportContacts(); return;
       case "export-touches": exportTouches(); return;
-      case "ask-confirm": S.confirm = t.dataset.kind; break;
+      case "ask-confirm": S.confirm = t.dataset.kind; S.confirmAck = false; break;
       case "skip-load": await loadSkipTasks(); return;
       case "skip-group": {
         const g = R.groupTasksByStep(S.skip.loaded.tasks, { overdueOnly: S.skip.overdueOnly }).find((x) => x.key === t.dataset.g);
@@ -1581,7 +2836,7 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
       case "skip-expand": { const g = t.dataset.g; if (S.skip.open.has(g)) S.skip.open.delete(g); else S.skip.open.add(g); break; }
       case "skip-clear": S.skip.sel = new Set(); break;
       case "skip-pick-rules": { const r = skipRules(); if (r) for (const x of S.skip.loaded.tasks) if ((r.by.get(x.contactId) || {}).bucket === "REMOVE") S.skip.sel.add(x.id); break; }
-      case "skip-run-check": { S.newRun.seqId = S.skip.seqId; S.newRun.product = ""; S.view = "check"; break; }
+      case "skip-run-check": { S.newRun.seqId = S.skip.seqId; S.newRun.product = ""; S.newRun.steps = []; S.view = "check"; break; }
       case "skip-all": for (const g of R.groupTasksByStep(S.skip.loaded.tasks, { overdueOnly: S.skip.overdueOnly })) for (const x of g.tasks) S.skip.sel.add(x.id); break;
       case "skip-all-overdue": for (const x of S.skip.loaded.tasks) if (x.overdue) S.skip.sel.add(x.id); break;
       case "skip-stop": if (S.skip.running) S.skip.running.stop = true; return;
@@ -1613,10 +2868,24 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
     if (act === "set-actor-select" && t.value) { await setActor(t.value, ownerName(t.value)); return; }
     if (act === "actor-other") { S.actorOther = t.value; return; }
     if (act === "hist-seq") { S.historySeq = t.value; render(); return; }
+    if (act === "prm-line") { S.prm.line = t.value; render(); return; }
+    if (act === "prm-archived") { S.prm.archived = t.checked; render(); return; }
+    if (act === "prm-folder") { S.prm.seqFolder = { ...S.prm.seqFolder, [t.dataset.seq.toLowerCase()]: t.value }; await savePrompts(); S.toast = `Moved to ${t.value}.`; render(); return; }
+    if (act === "prm-df" && t.tagName === "SELECT") { const d = promptById(S.prm.editId); if (d) { d[t.dataset.k] = t.value; d.slot = d.step ? P.slotKeyOf(d.sequence, d.step) : ""; d.updatedAt = new Date().toISOString(); await savePrompts(); render(); } return; }
+    if (act === "gen-base") { S.gen.baseId = t.value; render(); return; }
+    if (act === "push-seq" && S.push) { S.push.seq = t.value; const s = pushSteps(t.value); S.push.step = s[0] ? s[0].base : ""; S.push.mode = "replace"; fixPushVariant(); render(); return; }
+    if (act === "push-step" && S.push) { S.push.step = t.value; S.push.mode = "replace"; fixPushVariant(); render(); return; }
+    if (act === "push-variant" && S.push) { S.push.variant = t.value; S.push.confirm = false; render(); return; }
+    if (act === "push-hold" && S.push) { S.push.hold = t.checked; S.push.confirm = false; render(); return; }
+    if (act === "push-confirm" && S.push) { S.push.confirm = t.checked; render(); return; }
+    if (act === "gaud-q") { S.gen.auditQ = t.value; S.gen.auditOpen = ""; render(); return; }
+    if (act === "gen-part-src") { S.gen.partSrc = t.value; render(); return; }
+    if (act === "angle-f" && S.gen.angleEdit) { S.gen.angleEdit[t.dataset.k] = t.value; return; }
     if (act === "skip-seq") { Object.assign(S.skip, { seqId: t.value, loaded: null, err: "", sel: new Set(), open: new Set(), takenOut: new Set() }); render(); if (t.value) await loadSkipTasks(); return; }
     if (act === "skip-overdue") { S.skip.overdueOnly = t.checked; S.skip.sel = new Set(); render(); return; }
     if (act === "skip-note") { S.skip.note = t.value; return; }
-    if (act === "pick-seq") { S.newRun.seqId = t.value; S.newRun.product = ""; render(); }
+    if (act === "skip-mode") { S.skip.mode = t.value; return; }
+    if (act === "pick-seq") { S.newRun.seqId = t.value; S.newRun.product = ""; S.newRun.steps = []; render(); }
     if (act === "filter" && (t.tagName === "SELECT" || t.type === "date" || t.type === "number")) { S.filters[t.dataset.k] = t.value; render(); }
     if (act === "bulk-field") { S.bulk[t.dataset.k] = t.type === "checkbox" ? t.checked : t.value; if (t.tagName === "SELECT") render(); }
     if (act === "dfield") { const d = S.decisions[t.dataset.uid] = { ...(S.decisions[t.dataset.uid] || {}), auto: false }; d[t.dataset.k] = t.type === "checkbox" ? t.checked : t.value; await saveDecisions(); if (t.tagName === "SELECT") render(); }
@@ -1624,7 +2893,41 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
     if (act === "set-num") { const n = Number(t.value); if (n >= 1) { setNested(S.cfg, t.dataset.k, n); cfgChanged(); } }
   });
   let histTimer = null;
+  // Remember whether the "already out" list is open across re-renders. toggle doesn't bubble, so capture it.
+  document.addEventListener("toggle", (ev) => { if (ev.target && ev.target.dataset && ev.target.dataset.act === "out-toggle") S.outOpen = ev.target.open; }, true);
   document.addEventListener("input", (ev) => {
+    const pd = ev.target.closest("[data-act='prm-df']");
+    if (pd && pd.tagName !== "SELECT") { const d = promptById(S.prm.editId); if (d) { d[pd.dataset.k] = pd.value; d.updatedAt = new Date().toISOString(); queueDraftSave(); } return; }
+    const gt = ev.target.closest("[data-act='gen-text']");
+    if (gt) {
+      S.gen[gt.dataset.k] = gt.value; clearTimeout(histTimer);
+      const id = gt.id;
+      histTimer = setTimeout(() => { render(); const el = document.getElementById(id); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }, 350);
+      return;
+    }
+    const gp = ev.target.closest("[data-act='gen-part']");
+    if (gp && S.gen.parts) {
+      const i = Number(gp.dataset.i); if (S.gen.parts[i]) S.gen.parts[i].text = gp.value;
+      clearTimeout(histTimer);
+      const id = gp.id, pos = gp.selectionStart;
+      histTimer = setTimeout(() => { render(); const el = document.getElementById(id); if (el) { el.focus(); el.setSelectionRange(pos, pos); } }, 400);
+      return;
+    }
+    const ov = ev.target.closest("[data-act='gen-ov']");
+    if (ov) { S.gen.override = { ...(S.gen.override || {}), [ov.dataset.k]: ov.value }; if (!document.querySelector('.gen-ov-note')) { const id = ov.id, pos = ov.selectionStart; clearTimeout(histTimer); histTimer = setTimeout(() => { render(); const el = document.getElementById(id); if (el) { el.focus(); el.setSelectionRange(pos, pos); } }, 400); } return; }
+    const af = ev.target.closest("[data-act='angle-f']");
+    if (af && S.gen.angleEdit) { S.gen.angleEdit[af.dataset.k] = af.value; return; }
+    const pq = ev.target.closest("[data-act='prm-q']");
+    if (pq) {
+      S.prm.q = pq.value; clearTimeout(histTimer);
+      histTimer = setTimeout(() => { render(); const el = $("#prm-q"); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }, 200);
+      return;
+    }
+    if (ev.target.dataset && ev.target.dataset.act === "out-q") {
+      S.outQ = ev.target.value; clearTimeout(histTimer);
+      histTimer = setTimeout(() => { render(); const el = $("#out-q"); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }, 200);
+      return;
+    }
     const r = ev.target.closest("[data-act='apply-reason'],[data-act='hist-q']");
     if (r && r.dataset.act === "apply-reason") { S.applyReason = r.value; return; }
     if (r && r.dataset.act === "hist-q") {

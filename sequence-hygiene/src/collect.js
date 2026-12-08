@@ -17,7 +17,7 @@
   const MANIFEST = [
     { server: SERVERS.apollo, tools: ["apollo_emailer_campaigns_search", "apollo_contacts_search", "apollo_phone_calls_search",
       "apollo_emailer_messages_search", "apollo_emailer_campaigns_remove_or_stop_contact_ids", "apollo_emailer_campaigns_add_contact_ids",
-      "apollo_tasks_search", "apollo_tasks_skip", "apollo_tasks_complete", "apollo_users_search"] },
+      "apollo_tasks_search", "apollo_tasks_skip", "apollo_tasks_complete", "apollo_users_search", "apollo_emailer_campaigns_show"] },
     { server: SERVERS.hubspot, tools: ["search_crm_objects"] },
     { server: SERVERS.echo, tools: ["search_meetings"] },
     { server: SERVERS.switchboard, tools: ["get_company"] },
@@ -198,6 +198,14 @@
       if (!pg || page >= pg.total_pages) break;
     }
     return out;
+  }
+
+  // One sequence in full: steps, touches (A/B), and each email template's subject and AI prompts.
+  // READ ONLY. The Prompts screen never writes to Apollo.
+  async function sequenceDetail(col, id) {
+    const { payload } = await col.call("apollo", "apollo_emailer_campaigns_show", { id });
+    if (!payload || !payload.emailer_campaign) throw new Error("Apollo returned no sequence");
+    return payload;
   }
 
   // Teammates in the Apollo account, so each sequence can show its owner by name.
@@ -619,6 +627,22 @@
   }
 
   // ---------- writes ----------
+  // Live sequence status for people already in a check: one contacts search per 100 ids (READ ONLY, 0 credits).
+  // Returns {apolloContactId: enrollments[]} in the same shape a check stores.
+  const LIVE_FIELDS = [{ contacts: ["id", { contact_campaign_statuses: ["id", "emailer_campaign_id", "emailer_campaign_name", "status", "added_at", "finished_at",
+    "current_step_position", "inactive_reason", "send_email_from_email_account_id", "added_by_user_id", "emailer_campaign_archived"] }] }];
+  async function liveEnrollments(col, contactIds, onPage) {
+    const ids = [...new Set(contactIds.filter((x) => typeof x === "string" && x))];
+    const out = {};
+    for (let i = 0; i < ids.length; i += 100) {
+      const chunk = ids.slice(i, i + 100);
+      const { payload } = await col.call("apollo", "apollo_contacts_search", { contact_ids: chunk, per_page: 100, page: 1, fields: LIVE_FIELDS });
+      for (const c of (payload && payload.contacts) || []) out[c.id] = R.adaptApolloContact(c).enrollments;
+      if (onPage) onPage(Math.min(i + 100, ids.length), ids.length);
+    }
+    return out;
+  }
+
   async function removeOrStop(col, contactIds, sequenceId, mode, reason) {
     const input = { contact_ids: contactIds, emailer_campaign_ids: [sequenceId], mode };
     if (mode === "stop") input.stop_reason = reason || "Sequence Hygiene";
@@ -657,6 +681,6 @@
 
   root.SH_COLLECT = {
     SERVERS, MANIFEST, ALWAYS_UNAVAILABLE, OWN_DOMAINS, Collector, pool, SourceDown, BudgetHit, Stopped, blocks,
-    listSequences, sequenceContacts, apolloPerson, companySources, bulkEcho, bulkHubspot, bulkCalls, bulkCallsFromItems, bulkMessageFlags, bulkStageContacts, hubspotPerson, calendarIndex, removeOrStop, addToSequence, sequenceTasks, skipTask, completeTask, listUsers, CREDIT_TOOL_RE,
+    listSequences, sequenceContacts, apolloPerson, companySources, bulkEcho, bulkHubspot, bulkCalls, bulkCallsFromItems, bulkMessageFlags, bulkStageContacts, hubspotPerson, calendarIndex, removeOrStop, liveEnrollments, addToSequence, sequenceTasks, skipTask, completeTask, listUsers, sequenceDetail, CREDIT_TOOL_RE,
   };
 })(typeof window !== "undefined" ? window : globalThis);

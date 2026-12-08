@@ -1,0 +1,190 @@
+// Generator tests. All prompt text below is made up.
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const G = require("../src/generator.js");
+const P = require("../src/prompts.js");
+
+const bc = G.DEFAULT_ANGLES.find((a) => a.id === "bc");
+const base = { subject: "Quick one", systemPrompt: "Write like a person.\nNever use: leverage, synergy.", userPrompt: "Write to {{first_name}}." };
+
+test("adds one focus block, keeps the base rules, keeps the subject", () => {
+  const out = G.generate(base, bc, {});
+  assert.ok(out.systemPrompt.startsWith("Write like a person."));
+  assert.ok(out.systemPrompt.includes("Wired CIO: Business Central / ERP"));
+  assert.equal(out.subject, "Quick one");
+  assert.ok(out.userPrompt.startsWith("Angle for this email: Business Central / ERP."));
+  assert.ok(out.userPrompt.endsWith("Write to {{first_name}}."));
+});
+
+test("regenerating replaces the focus instead of stacking it", () => {
+  const once = G.generate(base, bc, {});
+  const twice = G.generate(once, G.DEFAULT_ANGLES.find((a) => a.id === "g2m"), { length: "short" });
+  assert.equal(twice.systemPrompt.split(G.FOCUS_START).length, 2);
+  assert.ok(!twice.systemPrompt.includes("Owners, CFOs and controllers"));
+  assert.ok(twice.systemPrompt.includes("between 50 and 70 words"));
+  assert.equal(twice.userPrompt.split("Angle for this email:").length, 2);
+  assert.ok(twice.userPrompt.endsWith("Write to {{first_name}}."));
+});
+
+test("blank base, subject override, close option, extra note", () => {
+  const out = G.generate({}, bc, { subject: "month end", cta: "question", extra: "They just hired a controller." });
+  assert.equal(out.subject, "month end");
+  assert.ok(out.systemPrompt.startsWith(G.FOCUS_START));
+  assert.ok(out.systemPrompt.includes("End with one short, open question"));
+  assert.ok(!out.systemPrompt.includes("Close: Ask"));
+  assert.ok(out.systemPrompt.includes("Also: They just hired a controller."));
+});
+
+test("starter angles pass Jack's own copy check", () => {
+  for (const a of G.DEFAULT_ANGLES) assert.deepEqual(G.copyCheck(G.focusBlock(a, {})), [], a.name);
+});
+
+test("copy check flags banned and pressure words but skips 'never use' rule lines", () => {
+  assert.deepEqual(G.copyCheck("Never use: leverage, synergy, robust"), []);
+  const hits = G.copyCheck("We leverage robust tools.\nAct now, this is urgent.");
+  assert.deepEqual(hits.map((h) => h.word).sort(), ["act now", "leverage", "robust", "urgent"]);
+});
+
+test("angles: saved edits win, removed starters stay removed", () => {
+  const merged = G.mergeAngles([{ ...bc, name: "BC (edited)" }, G.newAngle({ name: "Mine" })], ["crm"]);
+  assert.equal(merged.find((a) => a.id === "bc").name, "BC (edited)");
+  assert.ok(!merged.some((a) => a.id === "crm"));
+  assert.ok(merged.some((a) => a.name === "Mine"));
+});
+
+test("changed fields compare against the frozen copy, not today's live text", () => {
+  const live = { id: "x", step: "Step 2 auto email", subject: "S", systemPrompt: "A", userPrompt: "B", firstSeenAt: "2026-11-01T00:00:00Z" };
+  const snap = P.baseSnapshot(live, "A");
+  assert.deepEqual(P.changedFields({ subject: "S", systemPrompt: "A", userPrompt: "B2" }, snap), ["User prompt"]);
+  live.systemPrompt = "changed later in Apollo";
+  assert.equal(snap.systemPrompt, "A");
+  assert.deepEqual(P.changedFields({ subject: "S ", systemPrompt: "A", userPrompt: "B" }, snap), []);
+});
+
+test("several angles: one combined block that names each and tells the AI to lead with the best fit", () => {
+  const picked = ["dyn-any", "m365-support"].map((id) => G.DEFAULT_ANGLES.find((a) => a.id === id));
+  const out = G.generate(base, picked, {});
+  assert.equal(out.systemPrompt.split(G.FOCUS_START).length, 2);
+  assert.ok(out.systemPrompt.includes("Wired CIO: Dynamics 365 (any module) + M365 ongoing support"));
+  assert.ok(out.systemPrompt.includes("1. Dynamics 365 (any module)"));
+  assert.ok(out.systemPrompt.includes("2. M365 ongoing support"));
+  assert.ok(out.systemPrompt.includes("Lead with the one area that best fits"));
+  assert.ok(out.userPrompt.startsWith("Angle for this email: Dynamics 365 (any module) + M365 ongoing support."));
+  // Regenerating with one angle replaces the combined block.
+  const again = G.generate(out, bc, {});
+  assert.equal(again.systemPrompt.split(G.FOCUS_START).length, 2);
+  assert.ok(!again.systemPrompt.includes("M365 ongoing support"));
+  assert.equal(again.userPrompt.split("Angle for this email:").length, 2);
+});
+
+test("a one-item array behaves exactly like a single angle", () => {
+  assert.deepEqual(G.generate(base, [bc], { length: "short" }), G.generate(base, bc, { length: "short" }));
+});
+
+test("broad angles exist and every combination passes the copy check", () => {
+  const broad = G.DEFAULT_ANGLES.filter((a) => a.line === "broad").map((a) => a.id);
+  assert.deepEqual(broad, ["dyn-any", "ms-partner", "m365-support"]);
+  assert.equal(G.LINES.broad, "Broad (generic)");
+  assert.deepEqual(G.copyCheck(G.focusBlock(G.DEFAULT_ANGLES, {})), []);
+});
+
+test("sender picks who the email is from, Both uses the mailbox name", () => {
+  const a = G.DEFAULT_ANGLES[0];
+  assert.match(G.generate({}, a, { sender: "jack" }).systemPrompt, /Introduce the sender as Jack from Wired CIO/);
+  assert.match(G.generate({}, [a, G.DEFAULT_ANGLES[1]], { sender: "carly" }).systemPrompt, /Introduce the sender as Carly from Wired CIO/);
+  assert.match(G.generate({}, a, { sender: "both" }).systemPrompt, /\{\{sender_first_name\}\} from Wired CIO/);
+  assert.doesNotMatch(G.generate({}, a, {}).systemPrompt, /Sender:/);
+});
+
+test("no scripted close and human-writing rules are always in", () => {
+  const out = G.generate({}, G.DEFAULT_ANGLES.find((a) => /close the month/.test(a.cta || "")) || G.DEFAULT_ANGLES[3], {});
+  assert.doesNotMatch(out.systemPrompt + out.userPrompt, /close the month|Close: Ask/);
+  assert.match(out.systemPrompt, /open question that grows out of what this email said/);
+  assert.match(out.systemPrompt, /No dashes of any kind/);
+  assert.doesNotMatch(out.systemPrompt + out.userPrompt, /[\u2013\u2014]/);
+});
+
+test("each sender carries their own voice", () => {
+  const a = G.DEFAULT_ANGLES[0];
+  assert.match(G.generate({}, a, { sender: "jack" }).systemPrompt, /Plain, direct and respectful/);
+  assert.match(G.generate({}, a, { sender: "carly" }).systemPrompt, /Warm, kind and easy to read/);
+  const both = G.generate({}, a, { sender: "both" }).systemPrompt;
+  assert.match(both, /If it is Jack: Plain, direct/); assert.match(both, /If it is Carly: Warm, kind/);
+});
+
+test("no desperate last-attempt language and no worn phrases", () => {
+  const sp = G.generate({}, G.DEFAULT_ANGLES[0], {}).systemPrompt;
+  assert.match(sp, /Never say this is a final attempt/);
+  assert.match(sp, /juggling, running smoothly/);
+});
+
+test("never states a rep's title and never ends with a signature", () => {
+  for (const sender of ["jack", "carly", "both"]) {
+    const sys = G.generate({}, [G.DEFAULT_ANGLES[0]], { sender }).systemPrompt;
+    assert.doesNotMatch(sys, /Account Executive|Partner and/);
+    assert.match(sys, /Never state the sender's job title, position or role/);
+    assert.match(sys, /Never end with a signature, a sign off name or the sender's name/);
+  }
+});
+
+test("closing options and word ranges", () => {
+  const a = [G.DEFAULT_ANGLES[0]];
+  assert.match(G.generate({}, a, { cta: "statement" }).systemPrompt, /open-ended statement, not a question/);
+  assert.match(G.generate({}, a, { cta: "statementQuestion" }).systemPrompt, /statement, then one short open question/);
+  assert.match(G.generate({}, a, { cta: "call" }).systemPrompt, /proposing a short call/);
+  assert.match(G.generate({}, a, {}).systemPrompt, /End with one short, open question/);
+  assert.match(G.generate({}, a, { length: "short" }).systemPrompt, /between 50 and 70 words/);
+  assert.match(G.generate({}, a, { length: "standard" }).systemPrompt, /between 70 and 90 words/);
+  assert.deepEqual(G.wordLimitOf("(2) 60 to 75 words total"), { min: 60, max: 75 });
+  assert.deepEqual(G.wordLimitOf("Every email is 60 words max"), { min: null, max: 60 });
+  assert.equal(G.wordLimitOf("no count here"), null);
+});
+
+test("touchpoint tells the AI where the email sits", () => {
+  const a = [G.DEFAULT_ANGLES[0]];
+  assert.match(G.generate({}, a, { touch: "first" }).systemPrompt, /first email in the sequence/);
+  assert.match(G.generate({}, a, { touch: "second" }).systemPrompt, /second email, a follow up/);
+  assert.match(G.generate({}, a, { touch: "final" }).systemPrompt, /last email in the sequence.*Do not call it a last or final email/);
+  assert.match(G.generate({}, G.DEFAULT_ANGLES.slice(0, 2), { touch: "third" }).systemPrompt, /third email/);
+  assert.doesNotMatch(G.generate({}, a, {}).systemPrompt, /Touchpoint:/);
+});
+
+test("Dynamics only named when a Dynamics angle is picked", () => {
+  const by = (id) => G.DEFAULT_ANGLES.find((a) => a.id === id);
+  const non = G.generate({}, [by("ms-partner"), by("m365-support")], {}).systemPrompt;
+  assert.match(non, /Do not mention Microsoft Dynamics/);
+  const focus = non.slice(non.indexOf(G.FOCUS_START));
+  assert.doesNotMatch(focus.replace(G.NO_DYNAMICS, ""), /Dynamics/);
+  assert.doesNotMatch(G.generate({}, [by("bc")], {}).systemPrompt, /Do not mention Microsoft Dynamics/);
+  assert.doesNotMatch(G.generate({}, [by("ms-partner"), by("dyn-any")], {}).systemPrompt, /Do not mention Microsoft Dynamics/);
+});
+
+test("Dynamics wording is taken out of the copied prompt when no Dynamics angle is picked", () => {
+  const by = (id) => G.DEFAULT_ANGLES.find((a) => a.id === id);
+  const base = { systemPrompt: "Be brief.", userPrompt: "We work around Microsoft Platforms such as Microsoft Dynamics.\n\nAsk if they have heard of Microsoft Dynamics 365, or anything from Business Central to Azure." };
+  const out = G.generate(base, [by("ms-partner"), by("m365-support")], {});
+  assert.doesNotMatch(out.userPrompt, /Dynamics|Business Central/);
+  assert.match(out.userPrompt, /around Microsoft Platforms\./);
+  assert.match(out.userPrompt, /heard of Microsoft systems and platforms, or anything from Microsoft systems and platforms to Azure/);
+  assert.equal(out.dynamicsRemoved, 3);
+  const dyn = G.generate(base, [by("ms-partner"), by("dyn-any")], {});
+  assert.match(dyn.userPrompt, /Microsoft Dynamics 365/);
+  assert.equal(dyn.dynamicsRemoved, 0);
+});
+
+test("From swaps the starting prompt's own sender name and pronouns", () => {
+  const base = { systemPrompt: "Write as Carly.", userPrompt: "In which I, Carly, was unable to reach them.\nCarly is reaching out, so it reads as her sending it." };
+  const a = [G.DEFAULT_ANGLES[0]];
+  const j = G.generate(base, a, { sender: "jack" });
+  assert.ok(!/Carly/.test(j.userPrompt) && !/Carly/.test(j.systemPrompt.split(G.FOCUS_START)[0]));
+  assert.match(j.userPrompt, /I, Jack, was/);
+  assert.match(j.userPrompt, /reads as him sending/);
+  assert.ok(j.senderSwapped >= 3);
+  const b = G.generate(base, a, { sender: "both" });
+  assert.match(b.userPrompt, /I, \{\{sender_first_name\}\}, was/);
+  assert.match(b.userPrompt, /reads as them sending/);
+  const none = G.generate(base, a, {});
+  assert.match(none.userPrompt, /I, Carly, was/);
+  assert.equal(none.senderSwapped, 0);
+  assert.equal(G.generate(base, a, { sender: "carly" }).senderSwapped, 0);
+});

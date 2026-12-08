@@ -66,8 +66,22 @@ sequence-hygiene/ — a separate standalone tool (not part of the Lead Scanner
 Jack's tool for cleaning live Apollo sequences: pick a sequence (or queue
 several), every live contact and their company is checked against Apollo,
 HubSpot, Echo, Switchboard and Outlook, sorted into REMOVE / REVIEW / KEEP /
-CONFLICTS, and Jack approves Remove or Keep before anything is written. Also has
+CONFLICTS, and Jack approves Remove or Keep before anything is written. Run a check can be limited to chosen
+steps of the sequence (only people on those steps are looked up). Anyone with the Apollo Follow Up stage or a logged call
+disposition (anything but No answer) is highlighted in a check, with tags, a per-bucket count and a filter;
+highlight only, no bucket or rule changes. A Documentation tab explains the whole build and offers the source as zips (whole / Cleaner / Prompts, each with START-HERE.md) for a new code session. Past checks
+collapse and can be archived (hidden, never deleted), and Review lists people already out of
+the sequence with Apollo's reason. "Check live status in Apollo" re-reads everyone in a check (read only, 0 credits) and anyone finished (in Apollo or by this tool) leaves the buckets and stays in a "Finished or out" list, left as is on Apply; "Select everyone in this check" selects across all buckets. Taking someone out is Finish (Apollo stop, keeps history, the default) or
+Remove (deletes the enrollment, confirm tick required), chosen per person,
+per selection or on Skip steps; each person's panel lists every sequence
+they're in (Active/Paused + step, or Finished) with Keep active / Finish /
+Remove per sequence. Also has
 a Skip steps screen for bulk-skipping or taking people out of a sequence by step.
+A Prompt library, organised as folder cards (Dynamics 365, M365 / Azure, custom) with In use / Drafts / Archived tabs per sequence, shows each rep's sequences step by step with the live system and user prompt on
+every email step (A/B variants, dated older wordings), side-by-side draft editing from a copy of live,
+and a Generator that aims any prompt at one or several angles (incl. broad Dynamics / Microsoft partner / M365 support) and can build the user prompt from paragraphs of other prompts, word for word or edited (also per paragraph in the generated version: Edit / Swap / Remove), with a From picker (Jack / Carly / Both, where Both uses `{{sender_first_name}}`). Zero
+Apollo credits. Push to Apollo (replace a variant, or add a new A/B variant to a step) is built in the Generator but SWITCHED OFF (`PUSH_ENABLED = false` in `src/app.js`): it plans the change, shows live vs new, needs a confirm tick, and logs "Push prepared, not sent" to the Generation audit. Nothing is written. Turning it on needs `apollo_sequences_update` in the manifest and Jack's explicit OK. It is READ ONLY toward Apollo, per
+Jack: "do not edit anything in apollo at all ever / unless i say so." Never add a write there.
 Published as a private claude.ai Artifact, "Sequence Hygiene"
 (https://claude.ai/artifact/BJKUzohgPfJYEeA5XJRdJa). `sequence-hygiene/README.md`
 is the full description; read it before changing anything.

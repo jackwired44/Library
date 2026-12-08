@@ -318,21 +318,31 @@ test("Echo, calendar, Switchboard and HubSpot adapters", () => {
 });
 
 // ---------- actions + CSV ----------
-test("planActions: remove vs stop, move, finish elsewhere, follow-up tags nothing", () => {
-  const a = person({ enrollments: [{ sequenceId: "seqTarget", status: "paused" }, { sequenceId: "seqOld", status: "active", apolloContactId: "a-old" }] });
+test("planActions: finish by default, remove when chosen, per-sequence choices, older saves", () => {
+  const a = person({ enrollments: [{ sequenceId: "seqTarget", status: "paused" }, { sequenceId: "seqOld", status: "active", apolloContactId: "a-old" }, { sequenceId: "seqTwo", status: "paused", apolloContactId: "a-two" }] });
   const b = person();
   const c = person();
   const res = run([a, b, c]);
-  const decisions = { [res[0].uid]: { action: "remove", finishElsewhere: true }, [res[1].uid]: { action: "move", moveTo: "seqOther" }, [res[2].uid]: { action: "followup", note: "call next week" } };
-  const neverSent = R.planActions(res, decisions, TARGET, { targetEverSent: false });
-  assert.equal(neverSent.removeHere.length, 2);
-  assert.equal(neverSent.removeHere[0].mode, "remove");
-  assert.equal(neverSent.moveTo.length, 1);
-  assert.equal(neverSent.finishElsewhere.length, 1);
-  assert.equal(neverSent.finishElsewhere[0].sequenceId, "seqOld");
-  assert.equal(neverSent.tagged.length, 1);
-  const sent = R.planActions(res, decisions, TARGET, { targetEverSent: true });
-  assert.equal(sent.removeHere[0].mode, "stop");
+  const decisions = { [res[0].uid]: { action: "remove", finishElsewhere: true }, [res[1].uid]: { action: "move", moveTo: "seqOther", mode: "remove" }, [res[2].uid]: { action: "followup", note: "call next week" } };
+  const pl = R.planActions(res, decisions, TARGET, { targetEverSent: false });
+  assert.equal(pl.removeHere.length, 2);
+  assert.equal(pl.removeHere[0].mode, "stop", "taking out finishes by default, even if the sequence never sent");
+  assert.equal(pl.removeHere[1].mode, "remove", "remove only when chosen");
+  assert.equal(pl.moveTo.length, 1);
+  assert.deepEqual(pl.finishElsewhere.map((x) => [x.sequenceId, x.mode, x.contactId]).sort(), [["seqOld", "stop", "a-old"], ["seqTwo", "stop", "a-two"]], "older finishElsewhere:true finishes every other sequence");
+  assert.equal(pl.noSequenceLeft.length, 1, "warns when someone comes out of every sequence");
+  assert.equal(pl.tagged.length, 1);
+  // per-sequence choices win over the older flag; keep in one = not 'no sequence left'
+  const d2 = { [res[0].uid]: { action: "remove", mode: "finish", finishElsewhere: true, others: { seqOld: "keep", seqTwo: "remove" } } };
+  const p2 = R.planActions(res, d2, TARGET);
+  assert.deepEqual(p2.finishElsewhere.map((x) => [x.sequenceId, x.mode]), [["seqTwo", "remove"]]);
+  assert.equal(p2.noSequenceLeft.length, 0);
+  // keep here, finish elsewhere ("keep only here")
+  const p3 = R.planActions(res, { [res[0].uid]: { action: "keep", others: { seqOld: "finish", seqTwo: "finish" } } }, TARGET);
+  assert.equal(p3.removeHere.length, 0);
+  assert.equal(p3.finishElsewhere.length, 2);
+  assert.ok(p3.finishElsewhere.every((x) => x.mode === "stop"));
+  assert.equal(R.otherEnrollments(res[0]).length, 2);
 });
 test("CSV escapes quotes, commas and spreadsheet formulas", () => {
   const csv = R.toCsv([{ a: 'He said "hi", ok', b: "=SUM(A1)" }], [{ label: "A", get: "a" }, { label: "B", get: "b" }]);
@@ -413,4 +423,29 @@ test("totals: active elsewhere and past sequences are listed separately", () => 
   assert.deepEqual(p.totals.activeElsewhere.map((e) => [e.name, e.status, e.step]), [["Misc Sequence", "active", 2]]);
   assert.deepEqual(p.totals.pastSequences.map((e) => [e.name, e.reason]), [["Old Sequence", "Completed last step"]]);
   assert.equal(p.bucket, "CONFLICTS");
+});
+
+test("planActions: someone already finished in the checked sequence is left as is", () => {
+  const people = [
+    { uid: "a", name: "A", apolloId: "a", targetStatus: "finished", targetReason: "manually finished", findings: [], totals: {} },
+    { uid: "b", name: "B", apolloId: "b", targetStatus: "active", findings: [], totals: {} },
+    { uid: "c", name: "C", apolloId: "c", targetStatus: "paused", findings: [], totals: {} },
+  ];
+  const dec = { a: { action: "remove" }, b: { action: "remove" }, c: { action: "remove", mode: "remove" } };
+  const pl = R.planActions(people, dec, { id: "t", name: "T" });
+  assert.deepEqual(pl.removeHere.map((x) => [x.uid, x.mode]), [["b", "stop"], ["c", "remove"]]);
+  assert.deepEqual(pl.alreadyOut.map((x) => [x.uid, x.status]), [["a", "finished"]]);
+});
+
+test("follow-up marks: Follow Up stage and logged dispositions, not No answer", () => {
+  const cfg = require("../src/config.js").DEFAULTS || require("../src/config.js");
+  const c = cfg.DEFAULTS || cfg;
+  const none = R.followUpMarks({ stageId: null, calls: [{ outcomeId: c.outcomes.noAnswer }, { outcomeId: null }] }, c);
+  assert.equal(none.any, false);
+  const m = R.followUpMarks({ stageId: "6a73bd924f135d0014ac11a0", calls: [
+    { outcomeId: c.outcomes.callBack, at: "2026-11-01T10:00:00Z" }, { outcomeId: c.outcomes.callBack, at: "2026-11-05T10:00:00Z" },
+    { outcomeId: c.outcomes.leftVoicemail, at: "2026-10-01T10:00:00Z" }, { outcomeId: c.outcomes.noAnswer } ] }, c);
+  assert.equal(m.followStage, "Follow Up");
+  assert.deepEqual(m.dispositions.map((d) => [d.label, d.count]), [["Call back scheduled", 2], ["Left voicemail", 1]]);
+  assert.equal(R.followUpMarks({ stageId: "6a65319835213500203822ef", calls: [] }, c).any, false);
 });

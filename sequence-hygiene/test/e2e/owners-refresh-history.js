@@ -111,7 +111,7 @@ const mock = () => {
   await pg.click(".confirm button[data-act='do-confirm']");
   await pg.waitForSelector("text=already done in Apollo", { timeout: 10000 });
   const rm = (await pg.evaluate(() => window.__writes)).filter((x) => x[0] === "remove");
-  ok(rm.length === 1 && rm[0][1].mode === "remove", "never-sent sequence: removed outright (Apollo takes no reason for that)");
+  ok(rm.length === 1 && rm[0][1].mode === "stop" && rm[0][1].stop_reason === "Already talking to them", "Finish is the default and the typed reason goes to Apollo: " + JSON.stringify(rm[0] && rm[0][1]));
   await nav("History");
   await pg.waitForSelector("text=Removed and other changes");
   ok(await pg.isVisible("td:has-text('Target Emails (Dynamics)')"), "the check is listed");

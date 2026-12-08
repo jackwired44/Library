@@ -91,12 +91,15 @@
       apollo_tasks_skip: { hour: 400, day: 3000 },
       apollo_tasks_complete: { hour: 400, day: 3000 },
       apollo_users_search: { hour: 100, day: 500 },
+      apollo_emailer_campaigns_show: { hour: 200, day: 1000 },
     },
     // Older duplicate contact records are looked up (one Apollo contacts search per person) only when
     // the sequence has at most this many live people. Apollo allows 400 contacts searches an hour.
     dupLookupMax: 150,
     // The people who use this tool. Picked when it opens; their name is saved on every History entry.
     team: ["Jack Snellgrove", "Carly Parks"],
+    // The only sequences the Prompts tab shows and syncs, per Jack (2026-12-04). Matched by name, ignoring case.
+    promptSequences: ["Jacks Dynamics Sequence", "Carly Dynamics Sequence", "11/23/26 Dynamics Emails", "Jack M365 Sequence", "Carly M365 Sequence", "Wired Solutions Outbound (Carly Only)"],
     // Wrong Number: "review" (default) or "remove".
     wrongNumber: "review",
   };

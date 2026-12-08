@@ -11,13 +11,16 @@ const mock = () => {
     contact("c1", "Alpha", "Alpha Works", "alpha.example"),
     contact("c2", "Beta", "Beta Foods", "beta.example"),
     contact("c3", "Gamma", "Gamma Co", "gamma.example"),
-    contact("c4", "Delta", "Delta LLC", "delta.example", { statuses: [{ emailer_campaign_id: OTHER, emailer_campaign_name: "Other Seq", status: "active", current_step_position: 2, added_at: "2026-11-01T00:00:00Z" }] }),
+    contact("c4", "Delta", "Delta LLC", "delta.example", { statuses: [{ emailer_campaign_id: OTHER, emailer_campaign_name: "Other Seq", status: "active", current_step_position: 2, added_at: "2026-11-01T00:00:00Z" },
+      { emailer_campaign_id: "eeeeeeeeeeeeeeeeeeeeeeee", emailer_campaign_name: "Nurture Seq", status: "paused", current_step_position: 1, added_at: "2026-11-02T00:00:00Z" },
+      { emailer_campaign_id: "dddddddddddddddddddddddd", emailer_campaign_name: "Old Seq", status: "finished", inactive_reason: "Finished all steps", finished_at: "2026-10-01T00:00:00Z", added_at: "2026-09-01T00:00:00Z" }] }),
   ];
   const tools = {
     apollo_emailer_campaigns_search: () => ({ pagination: { total_pages: 1 }, emailer_campaigns: [
       { id: T, name: "Target Emails (Dynamics)", active: false, num_steps: 2, emailer_steps: [{ position: 1, type: "auto_email" }, { position: 2, type: "auto_email" }], unique_delivered: 0 },
       { id: OTHER, name: "Other Seq", active: true, num_steps: 3, emailer_steps: [{ position: 1, type: "call" }, { position: 2, type: "auto_email" }, { position: 3, type: "call" }] },
-      { id: CALLSEQ, name: "Dynamics Call Seq", active: true, num_steps: 2, emailer_steps: [{ position: 1, type: "call" }, { position: 2, type: "call" }] }] }),
+      { id: CALLSEQ, name: "Dynamics Call Seq", active: true, num_steps: 2, emailer_steps: [{ position: 1, type: "call" }, { position: 2, type: "call" }] },
+      { id: "eeeeeeeeeeeeeeeeeeeeeeee", name: "Nurture Seq", active: true, num_steps: 2, emailer_steps: [{ position: 1, type: "auto_email" }, { position: 2, type: "auto_email" }] }] }),
     apollo_contacts_search: (i) => {
       if (i.emailer_campaign_ids && i.emailer_campaign_ids[0] === T) return { contacts: people, pagination: { total_entries: 4, total_pages: 1 } };
       if (i.emailer_campaign_ids) return { contacts: [], pagination: { total_entries: 0, total_pages: 1 } };
@@ -75,6 +78,49 @@ const mock = () => {
   ok(opts.some((t) => /Active in another now \(1\)/.test(t)), "filter counts: " + opts.join(" | "));
   await pg.selectOption("#f-other", "none");
   ok((await pg.$$("tbody button.person")).length === 0, "filtering to never-in-another hides Delta");
+  await pg.selectOption("#f-other", "");
+  // The person's panel: every sequence with where they stand, and a choice per sequence.
+  await pg.click("tbody button.person:has-text('Delta Test')");
+  const panel = ".drawer .seq-choice";
+  ok(await pg.isVisible(`${panel} tr:has-text('Other Seq') >> text=Active · step 2`), "other sequence shows Active and its step");
+  ok(await pg.isVisible(`${panel} tr:has-text('Nurture Seq') >> text=Paused · step 1`), "paused sequence shows its step");
+  ok(await pg.isVisible(`${panel} tr:has-text('Old Seq') >> text=Finished`), "a past sequence shows Finished");
+  ok(await pg.isVisible(`${panel} tr.here >> text=Paused`), "the checked sequence shows its own status");
+  // Keep only in Other Seq: out of this one (Finish), finished in Nurture Seq.
+  await pg.click(`${panel} tr:has-text('Other Seq') button[data-act='keep-only']`);
+  ok(await pg.isVisible(`${panel} tr.here >> text=Will finish`), "keep only elsewhere takes them out here as Finish");
+  ok(await pg.isVisible(`${panel} tr:has-text('Other Seq') button.seg-btn.on:has-text('Keep active')`), "kept active where chosen");
+  ok(await pg.isVisible(`${panel} tr:has-text('Nurture Seq') button.seg-btn.on:has-text('Finish')`), "the rest set to Finish");
+  // Switch: Remove from Nurture Seq, Remove here.
+  await pg.click(`${panel} tr:has-text('Nurture Seq') button.seg-btn:has-text('Remove')`);
+  await pg.click(".drawer button[data-act='dmode'][data-v='remove']");
+  ok(await pg.isVisible(".drawer >> text=Can't be undone"), "remove warns it can't be undone");
+  await pg.click(".drawer button[aria-label='Close']");
+  ok(await pg.isVisible("tbody tr:has-text('Delta Test') .out-sum >> text=Remove from 1 other"), "row summarises the choice");
+  await pg.click('button.nav-item:has-text("Apply")');
+  await pg.click("button[data-kind='finishElsewhere']");
+  ok(await pg.isVisible(".confirm >> text=Remove from Nurture Seq"), "confirm names the sequence and mode");
+  ok(await pg.isDisabled(".confirm button[data-act='do-confirm']"), "a Remove needs the tick first");
+  await pg.click(".confirm input[data-act='confirm-ack']");
+  ok(!(await pg.isDisabled(".confirm button[data-act='do-confirm']")), "tick unlocks it");
+  await pg.click(".confirm button[data-act='do-confirm']");
+  await pg.waitForSelector("text=What was written");
+  let w = await pg.evaluate(() => window.__writes);
+  ok(w.length === 1 && w[0][1].mode === "remove" && w[0][1].emailer_campaign_ids[0] === "eeeeeeeeeeeeeeeeeeeeeeee" && w[0][1].contact_ids.join() === "c4", "one call: remove Delta from Nurture Seq only, Other Seq untouched: " + JSON.stringify(w));
+  await pg.click("button[data-kind='removeHere']");
+  await pg.click(".confirm input[data-act='confirm-ack']");
+  await pg.click(".confirm button[data-act='do-confirm']");
+  await pg.waitForTimeout(400);
+  w = await pg.evaluate(() => window.__writes);
+  const here = w.filter((x) => x[1].emailer_campaign_ids[0] === "aaaaaaaaaaaaaaaaaaaaaaaa");
+  ok(here.some((x) => x[1].mode === "remove" && x[1].contact_ids.includes("c4")), "Delta removed here as chosen");
+  ok(here.some((x) => x[1].mode === "stop"), "everyone else defaults to Finish");
+  ok(!w.some((x) => x[1].emailer_campaign_ids[0] === "bbbbbbbbbbbbbbbbbbbbbbbb"), "nothing written to the sequence kept active");
+  await pg.click('button.nav-item:has-text("Review")');
+  ok(!(await pg.isVisible("tbody button.person:has-text('Delta Test')")), "Delta, taken out, leaves the buckets");
+  await pg.click("summary:has-text('Finished or out of the sequence')");
+  await pg.click(".out-list button.person:has-text('Delta Test')");
+  ok(await pg.isVisible(`${panel} tr:has-text('Nurture Seq') >> text=Removed by Sequence Hygiene`), "panel shows what was written");
   ok(errors.length === 0, "no page errors " + errors.join(" | "));
   await b.close(); server.close();
 })();

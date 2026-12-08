@@ -11,7 +11,7 @@ const mock = () => {
     contact("c1", "Alpha", "Alpha Works", "alpha.example"),
     contact("c2", "Beta", "Beta Foods", "beta.example"),
     contact("c3", "Gamma", "Gamma Co", "gamma.example"),
-    contact("c4", "Delta", "Delta LLC", "delta.example", { statuses: [{ emailer_campaign_id: OTHER, emailer_campaign_name: "Other Seq", status: "active", current_step_position: 2, added_at: "2026-11-01T00:00:00Z" }] }),
+    contact("c4", "Delta", "Delta LLC", "delta.example", { statuses: [{ emailer_campaign_id: OTHER, emailer_campaign_name: "Other Seq", status: "active", current_step_position: 2, added_at: "2026-11-01T00:00:00Z" }], over: { contact_stage_id: "6a73bd924f135d0014ac11a0" } }),
   ];
   const tools = {
     apollo_emailer_campaigns_search: () => ({ pagination: { total_pages: 1 }, emailer_campaigns: [
@@ -83,6 +83,14 @@ const mock = () => {
   ok(await count("REMOVE") === 3, `REMOVE = 3 (got ${await count("REMOVE")})`);
   ok(await count("CONFLICTS") === 1, "CONFLICTS = 1");
   ok(await count("KEEP") === 0, "KEEP = 0");
+  ok(/1 follow up or disposition/.test(await pg.textContent(".bucket.b-CONFLICTS")), "CONFLICTS tab counts the Follow Up stage lead");
+  await pg.click(".bucket.b-CONFLICTS");
+  ok(await pg.isVisible("tr.fu-row:has-text('Delta Test') >> .tag.fu:has-text('Follow Up stage')"), "Follow Up stage lead is highlighted with a tag");
+  await pg.click(".bucket.b-REMOVE");
+  ok(!(await pg.isVisible("button[data-act='fu-toggle']:has-text('(1)')")), "REMOVE has no follow up leads");
+  await pg.click("button[data-act='fu-toggle']");
+  ok(await pg.isVisible("text=Nobody here with these filters."), "Follow up filter narrows REMOVE to none");
+  await pg.click("button[data-act='fu-toggle']");
   ok(await pg.isVisible("tbody tr:has-text('Alpha Test') >> text=Ann Other"), "colleague's real conversation (Trellus summary) removes Alpha Works (rule 18)");
   ok(!(await pg.isVisible("text=Microsoft 365 outlook_email_search")), "Outlook throttling was waited out, not reported as not checked");
   ok(await pg.isVisible("tbody >> text=Company already engaged"), "Gamma removed by company-level Echo meeting (rule 18)");
@@ -112,18 +120,18 @@ const mock = () => {
   ok(await pg.isVisible("[title*='not a HubSpot or Apollo field']"), "Status says where it comes from");
   await nav("Apply");
   ok(await pg.isVisible("text=Nothing has been written to Apollo yet"), "summary before anything is written");
-  await pg.click("text=Remove 4…");
+  await pg.click("text=Take out 4…");
   ok(await pg.isVisible(".confirm >> text=Beta Test"), "confirm lists every contact");
   ok((await pg.evaluate(() => window.__writes.length)) === 0, "nothing written before confirm");
-  await pg.click(".confirm >> text=Remove them");
+  await pg.click(".confirm >> text=Take them out");
   await pg.waitForSelector("text=What was written");
   const w = await pg.evaluate(() => window.__writes);
-  ok(w.length === 1 && w[0][1].mode === "remove" && w[0][1].contact_ids.length === 4, `one remove call, mode remove, 4 contacts (${JSON.stringify(w)})`);
+  ok(w.length === 1 && w[0][1].mode === "stop" && w[0][1].contact_ids.length === 4, `one call, Finish (stop) by default, 4 contacts (${JSON.stringify(w)})`);
   ok(await pg.isVisible("text=Re-add anyone removed by mistake"), "re-add offered");
   ok(await pg.isVisible("text=4 people already done in Apollo"), "removed people come off the to-do list");
-  ok(!(await pg.isVisible("text=Remove 4…")), "no second Remove button for the same people");
+  ok(!(await pg.isVisible("text=Take out 4…")), "no second Take out button for the same people");
   await nav("Review");
-  ok((await pg.$$("text=Removed in Apollo")).length >= 1, "Review marks people removed in Apollo");
+  ok(await pg.isVisible("summary:has-text('Finished or out of the sequence: 4')"), "Review moves people taken out into Finished or out");
   await nav("Apply");
   await pg.reload();
   await pg.waitForSelector("text=Past checks");

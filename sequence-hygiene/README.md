@@ -15,11 +15,39 @@ Artifact's database under the viewer's private path.
 
 - **Run a check**: pick a sequence, or add several to the queue. Only people still active or paused in
   the sequence are checked; anyone already finished is skipped.
+- **Follow up highlight (v42)**: in a check, anyone with the Apollo Follow Up stage or a logged call
+  disposition (any outcome except No answer) gets a tinted row and a tag per stage/disposition (×count).
+  Each bucket tab shows how many; the "Follow up or disposition" button and filter show only them.
+  Highlight only: buckets and rules are unchanged. `R.followUpMarks`. Test: `test/e2e/check-and-apply.js`.
+- **Past checks (Run a check)**: the card collapses (remembered per browser), and each check can be
+  archived. Archive only hides it: everything the check found stays, it still opens from "Archived (N)",
+  and Restore puts it back. Delete is still the only thing that removes a check. A running check can't
+  be archived. Test: `test/e2e/past-checks-archive.js`.
+- **Prompt library folders (v25)**: folder cards (Dynamics 365, M365 / Azure, plus any you add) holding a
+  card per sequence with in use / drafts / archived counts. A sequence opens to In use, Drafts and Archived
+  tabs. Archived = older Apollo wordings (automatic, never deleted) + archived drafts (restorable).
+  Folder choice per sequence and custom folders live in `prmmeta` (`seqFolder`, `folders`). Local only.
+- **Documentation tab**: the whole build explained in-app (screens, how a check runs, buckets, rules and
+  sources read live, prompts, safety, data, not built yet, changelog). Test: `test/e2e/docs.js`.
+- **Download the build (Documentation)**: three zips (whole build, Cleaner only, Prompts only) of the
+  source embedded in the page by `build.js` (`<script id="sh-source">`), each with a START-HERE.md for a
+  new Claude Code session. Only the whole build rebuilds alone. Zips include the prompt wording (keep
+  private), never prospect data, CLAUDE.md or dist/. Zip writer: `src/zip.js`, test `test/zip.test.js`.
+- **Already out of the sequence (Review)**: people Apollo had already finished, removed or failed before
+  the check aren't checked, but Review lists them with their Apollo status, step, date and Apollo's own
+  reason (or "Apollo gave no reason"). Checks run before this was added only show the count.
+  Removals made from Skip steps now record a reason in History too.
+- **Step filter (Run a check)**: "Steps to check" lists each step of the picked sequence. Leave it on
+  All steps, or pick one or more steps and only people sitting on those steps are checked. Everyone else
+  is dropped right after the snapshot, before any per-person or per-company lookup, so the check is faster
+  and spends fewer of Apollo's hourly calls. A check costs 0 Apollo credits either way. The picked steps
+  travel with the queue and show on the check ("Step 2 only"). Test: `test/e2e/step-filter.js`.
 - **Review**: buckets, reasons, per-person detail with every touchpoint. Filters: status, rule, source,
   step in this sequence, other sequences (active in another now / been in another before / never),
   last-touch dates. One-click Remove/Keep, bulk actions. Status is the tool's own reading: the furthest
   contact found across every source, not a HubSpot or Apollo field.
-- **Apply**: shows progress while it writes, and anyone already done drops off the list. Stop or remove people in the checked sequence, finish them in other sequences, move them,
+- **Check live status in Apollo** (Review toolbar): re-reads everyone in the check from Apollo (one contacts search per 100 people, read only, 0 credits) and overlays the result. Anyone already finished, and anyone you finish or remove here, leaves the four buckets and stays in the **Finished or out** list (marked Since check, click a name for their panel). Saved with the check. **Select everyone in this check** selects everyone across all four buckets who is still in the sequence, for one Finish or Remove.
+- **Apply**: shows progress while it writes, and anyone already done drops off the list, and anyone Apollo already shows finished or out of this sequence is left as is (nothing written). Take people out of the checked sequence as **Finish** (Apollo stop: steps stop, history stays; the default) or **Remove** (enrollment deleted, needs a confirm tick), choose Keep active / Finish / Remove for each of their other sequences (the person's panel shows every sequence with Active/Paused and step, or Finished), move them,
   re-add anyone removed by mistake. Every write asks first and lists everyone.
 - **Skip steps**: a sequence's open tasks grouped by step. Pick a whole step, all overdue, or people one
   by one, then complete that step (only for steps really done; Apollo moves them to the next step and
@@ -27,6 +55,48 @@ Artifact's database under the viewer's private path.
   removes are tagged and can be picked in one click.
 - **History**: every check run, and everyone removed, finished, skipped, completed or re-added, with the
   reason recorded at the time (a typed reason, or the person's own note or rule reason). Searchable.
+- **Navigation** is grouped: Clean sequences (Run a check, Review, Apply, Skip steps, History),
+  Prompts (Prompt library, Generator), Setup (Rules, Settings).
+- **Prompt library**: pick one of the rep's sequences on the left; the right shows it as its steps in
+  order. Calls and LinkedIn are thin rows; each email step is one collapsed row ("Step 2 · Automatic
+  email · after 1 hour · 2 variants (A/B) · live since Nov 1 · 1 draft"). Open a step for variant tabs
+  A | B, each with its subject, system and user prompt (expand, Copy) and the step's totals on one line
+  (Apollo counts per step, not per wording, and the screen says so). **Edit a copy** opens a draft made
+  from that exact live wording in a full-panel editor: live on the left (read only), the draft on the
+  right, each changed field marked, Working/Ready status, a copy check for Jack's banned and pressure
+  words (lines that tell the AI what to avoid are skipped), and it saves as you type. The draft keeps a
+  frozen copy of what it started from, so "changed" stays honest after Apollo moves on. A **Drafts (n)**
+  tab lists every draft by step with where it came from, what changed, Open / Duplicate / Delete (two
+  clicks). "↻ Sync from Apollo" reads every sequence in the Show view (`apollo_emailer_campaigns_show`,
+  free, read only). A changed wording never overwrites the old one: it moves to "Used before" with the
+  dates it ran, and Compare shows which lines changed.
+- **Generator**: 1) start from any live prompt, a draft, or blank; 2) aim it at one or more angles (Broad:
+  Dynamics 365 any module, Microsoft partner whole ecosystem, M365 ongoing support; Dynamics 365:
+  Business Central/ERP, Sales/CRM, F&O; M365/Azure: licensing/CSP, Azure migration, Google to Microsoft,
+  Azure apps/Document Intelligence; Wired CIO services: Managed, Co-Managed, Security & compliance,
+  Backup & DR, Custom builds & automation); 3) tune length, close, subject, an extra note. It adds one
+  delimited "Focus for this version" block to the system prompt and an angle line to the user prompt,
+  keeping the starting prompt's own rules; regenerating replaces the block instead of stacking it.
+  Several angles make one combined block that tells the AI to lead with the area that best fits each
+  person and mention one other at most. 4) Optionally build the user prompt part by part: pick any live
+  prompt or draft, click Add on any paragraph (user or system prompt) to take it word for word, then edit,
+  reorder or remove parts; the angle line stays on top. The generated version itself also lists the user
+  prompt paragraph by paragraph with Edit, Swap (replace it word for word with a paragraph from any live
+  prompt or draft) and Remove, plus "+ Paragraph", so it can be tuned before saving. "From" picks the
+  sender (Jack, Carly, or Both); Both tells the AI to introduce the sender as `{{sender_first_name}}`,
+  which Apollo fills from whichever mailbox sends. No
+  AI runs here and nothing is sent anywhere: Apollo's AI writes the email from the prompt. Angles are
+  editable (add, edit, remove, restore starters) and saved per user (`prmangles`). Save as draft opens
+  it in the editor. Model: `src/generator.js`.
+- **Strictly one way, per Jack (2026-12-02): "do not edit anything in apollo at all ever / unless i say
+  so / we are only to update the prompts tab here with what is currently in apollo."** Nothing in Prompt
+  library or Generator writes to Apollo, both say "0 Apollo credits used", and the browser test fails if
+  any write or credit tool is called. Push to Apollo is built in the Generator but switched off (`PUSH_ENABLED = false`):
+  it plans a replace or a new A/B variant, logs it to the Generation audit, and writes nothing. Turning it on
+  needs `apollo_sequences_update` in the manifest and Jack's OK. Shows and
+  syncs only six sequences (`promptSequences` in config): Jacks Dynamics, Carly Dynamics, 11/23/26
+  Dynamics Emails, Jack M365, Carly M365, Wired Solutions Outbound (Carly Only). Starts from their 20 prompts copied word for word on
+  2026-11-23 (`src/promptSeeds.js`); a stored or deleted seed is never re-added.
 - **Who's using it**: asked when the tool opens (Jack or Carly, set in `team` in config), shown bottom
   left with Change. Every History entry and every check records that name. A label for the audit trail,
   not a login: anyone who can open the page can pick either name.
@@ -66,7 +136,11 @@ rules 13 and 14 (shown on the Run a check screen).
 - `src/collect.js`: connector calls, Apollo rate handling, the per-person and per-company checks, bulk reads.
 - `src/app.js`: run orchestration (checkpointed, resumable, rechecks), saved lookups, the screens.
 - `src/config.js`: default settings (outcome and stage ids, keyword lists, free domains, budgets). Editable in Settings.
+- `src/prompts.js`: the Prompts model. Pure functions: read one sequence's email prompts, fold a sync into
+  the history (retire, never overwrite), group into files, steps and A/B variants. `src/promptSeeds.js`: the 2026-11-23 copies.
 - `src/demo.js`: made-up example data, shown only when no connector is reachable.
+- `test/prompts.test.js`: Prompts model tests (retire not overwrite, renames, failed reads, A/B, seeds).
+- `src/generator.js` / `test/generator.test.js`: the Generator model and its tests (one focus block, no stacking, copy check, angle merge).
 - `test/rules.test.js`: unit tests, one per rule and per source, including the traps. Made-up data only.
 - `test/e2e/*.js`: browser tests. Each serves the built page with a fake `window.claude` (made-up data
   only) and drives it in headless Chromium: checks, apply, skip steps, clean by rules, queue, step and
@@ -97,7 +171,8 @@ Republish `dist/sequence-hygiene.html` to the same Artifact URL, always with the
 - `mcp` with these servers and tools:
   - Apollo.io: apollo_emailer_campaigns_search, apollo_contacts_search, apollo_phone_calls_search,
     apollo_emailer_messages_search, apollo_emailer_campaigns_remove_or_stop_contact_ids,
-    apollo_emailer_campaigns_add_contact_ids, apollo_tasks_search, apollo_tasks_skip, apollo_tasks_complete, apollo_users_search
+    apollo_emailer_campaigns_add_contact_ids, apollo_tasks_search, apollo_tasks_skip, apollo_tasks_complete, apollo_users_search,
+    apollo_emailer_campaigns_show
   - HubSpot: search_crm_objects
   - Echo MCP: search_meetings
   - WiredCIO Switchboard: get_company

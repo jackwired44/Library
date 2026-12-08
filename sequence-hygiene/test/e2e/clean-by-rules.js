@@ -101,7 +101,7 @@ const mock = () => {
   await pg.click(".confirm button[data-act='do-confirm']");
   await pg.waitForTimeout(500);
   const rem = (await pg.evaluate(() => window.__writes)).filter((x) => x[0] === "remove");
-  ok(rem.length === 1 && rem[0][1].contact_ids.slice().sort().join() === "c1,c2,c3" && rem[0][1].mode === "remove", "one call removing c1, c2, c3: " + JSON.stringify(rem[0] && rem[0][1]));
+  ok(rem.length === 1 && rem[0][1].contact_ids.slice().sort().join() === "c1,c2,c3" && rem[0][1].mode === "stop", "one call finishing c1, c2, c3 (Finish is the default): " + JSON.stringify(rem[0] && rem[0][1]));
   ok(await metric("Open tasks") === 1, "only the keeper's task is left");
   ok(await pg.isVisible(".rules-card >> text=3 already taken out"), "rules card counts them as taken out");
   ok(!(await pg.isVisible("text=were read")), "no stale 'reported vs read' note");
