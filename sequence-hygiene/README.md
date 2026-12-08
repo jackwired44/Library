@@ -15,6 +15,11 @@ Artifact's database under the viewer's private path.
 
 - **Run a check**: pick a sequence, or add several to the queue. Only people still active or paused in
   the sequence are checked; anyone already finished is skipped.
+- **Live Prompt library (v43)**: "↻ Refresh all from Apollo" re-reads the sequence list first, then the steps and live
+  prompts of every library sequence (any Show view). Each sequence has "↻ Refresh this sequence" and a "Live from
+  Apollo N min ago" line; opening one re-reads it when its last read is over 5 minutes old. Apollo sequences with
+  email steps not in the library are listed with Add to library (`promptSequencesAdded`) or Not this one
+  (`promptSequencesHidden`). Read tools only, 0 credits. Test: `test/e2e/prompts.js`.
 - **Follow up highlight (v42)**: in a check, anyone with the Apollo Follow Up stage or a logged call
   disposition (any outcome except No answer) gets a tinted row and a tag per stage/disposition (×count).
   Each bucket tab shows how many; the "Follow up or disposition" button and filter show only them.

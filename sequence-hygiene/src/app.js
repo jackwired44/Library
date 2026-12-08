@@ -51,7 +51,7 @@
     bulk: { action: "remove", moveTo: "", note: "", mode: "finish", others: "leave", keepOnly: "" },
     // Skip steps screen: open tasks of one sequence, grouped by step.
     // Prompts screen: Apollo's email prompts per sequence, every wording they replaced, and drafts. Read only.
-    prompts: null, prm: { sel: "", q: "", line: "", archived: false, syncing: null, open: new Set(), variant: {}, tab: "steps", editId: "", savedNote: "", meta: null, dismissed: new Set(), steps: {}, last: null, pendingDel: "", seqFolder: {}, folders: [], newFolder: "" },
+    prompts: null, prm: { sel: "", q: "", line: "", archived: false, syncing: null, open: new Set(), variant: {}, tab: "steps", editId: "", savedNote: "", meta: null, dismissed: new Set(), steps: {}, readAt: {}, last: null, pendingDel: "", seqFolder: {}, folders: [], newFolder: "" },
     angles: null, anglesRemoved: [], gen: { baseId: "", angleIds: [], parts: null, partSrc: "", editPart: -1, swapPart: -1, sender: "", touch: "", length: "", cta: "question", extra: "", subject: "", editAngles: false, angleEdit: null, pendingDel: "", rulesOpen: true, auditQ: "", auditOpen: "", override: {}, editing: false }, gaudit: null, push: null,
     skip: { seqId: "", loading: false, loaded: null, err: "", progress: "", overdueOnly: false, open: new Set(), sel: new Set(), note: "", mode: "finish", running: null, log: [], takenOut: new Set() },
   };
@@ -1234,7 +1234,7 @@
       right = `<button class="btn primary" data-act="view" data-v="apply">${icon("send")}Review and apply${pl.removeHere.length ? ` (${pl.removeHere.length})` : ""}</button>`;
     }
     if (S.view === "generator") right = `<button class="btn" data-act="view" data-v="prompts">${icon("prompt")}Prompt library</button>`;
-    if (S.view === "prompts") right = `<button class="btn primary" data-act="prm-sync" ${S.prm.syncing || S.demo || !S.mcp ? "disabled" : ""} title="${S.demo ? "Example data: nothing to sync." : "Read the live prompts from Apollo for every sequence in the current Show view. Read only."}">${S.prm.syncing ? "Syncing…" : "↻ Sync from Apollo"}</button>`;
+    if (S.view === "prompts") right = `<button class="btn primary" data-act="prm-sync" ${S.prm.syncing || S.demo || !S.mcp ? "disabled" : ""} title="${S.demo ? "Example data: nothing to sync." : "Re-reads your sequence list from Apollo (so a sequence you just made shows up), then the live prompts of every sequence in the library. Read only, 0 credits."}">${S.prm.syncing || S.seqLoading ? "Refreshing…" : "↻ Refresh all from Apollo"}</button>`;
     if (S.view === "rules" || S.view === "settings") right = `<span class="saved" id="saved" aria-live="polite">${esc(S.saved)}</span>`;
     return `<header class="pagebar"><div class="pb-text"><h1>${esc(t)}</h1>${sub ? `<p>${esc(sub)}</p>` : ""}</div><div class="pb-actions">${right}</div></header>`;
   }
@@ -1721,19 +1721,32 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
       for (let i = chunks.length; i < old; i++) await S.store.del(`prm__${i}`).catch(() => {});
     } catch (e) { S.toast = `Couldn't save prompts: ${e.message}`; }
   }
-  const promptSeqSet = () => new Set((S.cfg.promptSequences || []).map((n) => n.trim().toLowerCase()));
+  const promptSeqSet = () => new Set((S.cfg.promptSequences || []).concat(S.cfg.promptSequencesAdded || []).map((n) => String(n).trim().toLowerCase()));
+  // Apollo sequences with an email step that aren't in the Prompt library yet (and weren't waved off).
+  const hasEmailStep = (x) => (x.steps || []).some((st) => /email/.test(st.type || ""));
+  function newInApollo() {
+    const hidden = new Set((S.cfg.promptSequencesHidden || []).map((n) => String(n).toLowerCase()));
+    return Object.values(S.sequences || {}).filter((x) => !x.archived && hasEmailStep(x) && !isPromptSeq(x.name) && !hidden.has((x.name || "").toLowerCase()))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }
   const isPromptSeq = (name) => promptSeqSet().has(String(name || "").trim().toLowerCase());
   const seqByName = (name) => Object.values(S.sequences || {}).find((x) => (x.name || "").trim().toLowerCase() === (name || "").trim().toLowerCase());
   const seqOfFile = (f) => (S.sequences && f.sequenceId && S.sequences[f.sequenceId]) || seqByName(f.sequence);
-  async function syncPrompts() {
+  async function syncPrompts(only, { auto = false } = {}) {
     if (S.prm.syncing || S.demo || !S.mcp) return;
-    if (!S.sequences) await loadSequences();
+    // Re-read the sequence list first, so a sequence just made in Apollo is picked up
+    // (an automatic refresh on open reuses a list read in the last 5 minutes).
+    const quiet = S.toast;
+    if (!auto || !S.sequences || Date.now() - S.seqLoadedAt > 300000) await loadSequences();
     if (!S.sequences) return;
+    S.toast = quiet;
     await loadPrompts();
     const live = S.prompts.filter(P.isActive);
     const ids = new Set(live.map((p) => p.sequenceId).filter(Boolean)), names = new Set(live.map((p) => (p.sequence || "").toLowerCase()));
     // Every sequence in the current Show view that has an email step, or already has prompts on file.
-    const targets = viewSeqs().filter((x) => isPromptSeq(x.name) && ((x.steps || []).some((st) => /email/.test(st.type || "")) || ids.has(x.id) || names.has((x.name || "").toLowerCase())));
+    // Every library sequence, whatever the Show view, including ones only known from saved copies.
+    const targets = Object.values(S.sequences).filter((x) => !x.archived && (!only || (x.name || "").toLowerCase() === String(only).toLowerCase()))
+      .filter((x) => isPromptSeq(x.name) && (hasEmailStep(x) || ids.has(x.id) || names.has((x.name || "").toLowerCase())));
     S.prm.syncing = { done: 0, total: targets.length, failed: [] }; render();
     const col = new C.Collector({ mcp: S.mcp, store: S.store, cfg: S.cfg });
     const incoming = [], read = [];
@@ -1745,6 +1758,7 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
           incoming.push(...P.promptsFromCampaign(d));
           read.push(d.emailer_campaign.name || x.name);
           S.prm.steps[d.emailer_campaign.name || x.name] = P.stepsFromCampaign(d);
+          S.prm.readAt[(d.emailer_campaign.name || x.name).toLowerCase()] = Date.now();
         } catch (e) {
           S.prm.syncing.failed.push(`${x.name}: ${e.message}`);
           if (e instanceof C.BudgetHit || e instanceof C.Stopped || e instanceof C.SourceDown) break;
@@ -1759,11 +1773,14 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
     S.prm.last = { at: new Date().toISOString(), by: S.actor ? S.actor.name : "", read: read.length, failed: failed.length, added: r.added.length, replaced: r.replaced.length, retired: r.retired.length };
     S.prm.syncing = null;
     await savePrompts();
-    const bits = [`Read ${plural(read.length, "sequence")} from Apollo`];
+    const fresh = newInApollo();
+    const bits = [only ? `Refreshed ${only} from Apollo` : `Read ${plural(read.length, "sequence")} from Apollo`];
     if (r.added.length) bits.push(`${r.added.length} new`);
     if (r.replaced.length) bits.push(`${r.replaced.length} changed (old wording kept)`);
     if (r.retired.length) bits.push(`${r.retired.length} no longer running`);
     if (!r.added.length && !r.replaced.length && !r.retired.length) bits.push("no changes");
+    if (!only && fresh.length) bits.push(`${plural(fresh.length, "sequence")} in Apollo not in the library yet (see above)`);
+    if (auto && !failed.length && !r.added.length && !r.replaced.length && !r.retired.length) { S.toast = quiet; render(); return; }
     S.toast = `${bits.join(" · ")}.${failed.length ? ` ${plural(failed.length, "sequence")} couldn't be read: ${failed.slice(0, 2).join("; ")}` : ""}`;
     render();
   }
@@ -1787,7 +1804,7 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
     return P.sequenceFiles(S.prompts || []).filter((f) => {
       if (!isPromptSeq(f.sequence)) return false;
       const seq = seqOfFile(f);
-      if (seq && !seqInView(seq.id)) return false;
+      if (seq && !seqInView(seq.id) && f.sequence !== S.prm.sel) return false;
       if (S.prm.line && P.lineFromSequenceName(f.sequence) !== S.prm.line) return false;
       if (f.archived && !S.prm.archived) return false;
       if (q && !(S.prompts || []).some((p) => (p.sequence || "").toLowerCase() === f.sequence.toLowerCase() && hay(p).includes(q))) return false;
@@ -1848,6 +1865,7 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
         <label class="check-inline"><input type="checkbox" data-act="prm-archived" ${S.prm.archived ? "checked" : ""}> Archived</label>
       </div>
       <div class="prm-status"><span class="muted">${esc(lastText)} · reads Apollo, never writes to it</span>${creditsNote()}</div>
+      ${newSeqNotice()}
       ${sy ? `<div class="apply-run"><div class="apply-bar"><span style="width:${sy.total ? Math.round((sy.done / sy.total) * 100) : 0}%"></span></div><span class="muted">Reading sequence ${Math.min(sy.done + 1, sy.total)} of ${sy.total} from Apollo…</span></div>` : ""}`;
     if (!files.length) return `${toolbar}<section class="card"><p class="muted">${(S.prompts || []).length ? "No sequence matches these filters." : "No prompts saved yet. Sync from Apollo to pull in every email step's prompts."}</p></section>`;
     const editing = S.prm.editId && promptById(S.prm.editId);
@@ -1856,6 +1874,14 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
     return `${toolbar}${folderCards(files)}`;
   }
 
+  function newSeqNotice() {
+    if (!S.sequences || S.demo) return "";
+    const fresh = newInApollo();
+    if (!fresh.length) return "";
+    return `<div class="notice prm-new"><div><strong>${plural(fresh.length, "sequence")} in Apollo with email steps, not in the Prompt library</strong>
+      <span class="muted small">Add one to read its live prompts here. Read only.</span>
+      <ul class="prm-new-list">${fresh.map((x) => `<li><span>${esc(x.name)}${x.owner ? ` <span class="muted small">· ${esc(firstName(x.owner))}</span>` : ""}</span><span class="row-gap"><button class="btn sm primary" data-act="prm-addseq" data-v="${esc(x.name)}">Add to library</button><button class="link small" data-act="prm-hideseq" data-v="${esc(x.name)}">Not this one</button></span></li>`).join("")}</ul></div></div>`;
+  }
   // Folder home: one card per folder, a card per sequence inside it.
   function folderCards(files) {
     const names = [];
@@ -1883,7 +1909,7 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
     const seq = seqOfFile(f);
     const drafts = liveDrafts(f.sequence), arch = pastOf(f) + archivedDrafts(f.sequence).length;
     const tab = ["drafts", "archived"].includes(S.prm.tab) ? S.prm.tab : "steps";
-    const link = seq && safeUrl(seq.link) ? `<a class="btn sm ghost" href="${esc(seq.link)}" target="_blank" rel="noopener">Open in Apollo ↗</a>` : "";
+    const link = `${S.demo || !S.mcp ? "" : `<button class="btn sm" data-act="prm-sync-one" data-v="${esc(f.sequence)}" ${S.prm.syncing || S.seqLoading ? "disabled" : ""} title="Re-read this sequence's steps and live prompts from Apollo. Read only, 0 credits.">${S.prm.syncing ? "Refreshing…" : "↻ Refresh this sequence"}</button>${(() => { const at = S.prm.readAt[f.sequence.toLowerCase()]; if (S.prm.syncing) return ""; if (!at) return `<span class="muted small">Not read from Apollo this visit</span>`; const m = Math.round((Date.now() - at) / 60000); return `<span class="muted small">Live from Apollo ${m < 1 ? "just now" : `${m} min ago`}</span>`; })()}`}${seq && safeUrl(seq.link) ? `<a class="btn sm ghost" href="${esc(seq.link)}" target="_blank" rel="noopener">Open in Apollo ↗</a>` : ""}`;
     const allIds = (S.prompts || []).filter((p) => (p.sequence || "").toLowerCase() === f.sequence.toLowerCase() && !P.isDraft(p)).map((p) => p.id);
     const folder = folderOf(f);
     const folderNames = [...new Set([...P.sequenceFiles(S.prompts || []).filter((x) => isPromptSeq(x.sequence)).map(folderOf), ...S.prm.folders, ...Object.values(P.LINES)])];
@@ -2449,6 +2475,7 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
     ["v37", "Dec 8, 2026", ["Generator: How it closes is a choice under Tune: Open statement, Statement + question, Question (the default), Soft offer, or Propose a call. The rules panel shows the exact wording each one adds.", "Generator: Length is defined in words. Short is 50 to 70 words in two short paragraphs, Standard is 70 to 90 words in three, and both replace any word count the starting prompt sets. As is keeps the starting prompt's own limit and shows it, read from the prompt itself."]],
     ["v36", "Dec 8, 2026", ["Generator: Copy system prompt and Copy full user prompt buttons on the generated version, alongside Copy all.", "Generator: the generated version now shows read only. Edit opens edit mode: the subject and system prompt as text, and the user prompt by paragraph (edit, swap, remove, add) or as one block. Hand edits are what Copy and Save as draft use, and what the Generation audit records. Changing the angle or Tune doesn't overwrite them; Rebuild from settings drops them."]],
     ["v35", "Dec 8, 2026", ["Generator: a Generation audit under the Generator. Every time a version is saved as a draft or copied, an entry is kept with the date and time, who made it, what it was aimed at (each angle and its wording at the time), the starting prompt, the Tune settings, the subject, and the exact system and user prompts. Filter by what it was aimed at. Entries can't be edited or deleted."]],
+    ["v43", "Dec 8, 2026", ["Prompt library: ↻ Refresh all from Apollo now re-reads your sequence list first, so a sequence you just made in Apollo shows up, then every library sequence's live prompts. Each sequence has ↻ Refresh this sequence, and opening a sequence re-reads it from Apollo automatically when it wasn't read in the last 5 minutes, so its steps and prompts are what's live now. Refresh all covers every library sequence, including ones outside the current Show view. Any Apollo sequence with email steps that isn't in the library is listed with Add to library (reads its prompts right away) or Not this one. Read only, 0 credits."]],
     ["v42", "Dec 8, 2026", ["Checks: anyone with the Apollo Follow Up stage or a logged call disposition (anything except No answer) is highlighted, with a tag for the stage and each disposition (×count when logged more than once). Each bucket shows how many, and a Follow up or disposition button and filter show only them. Highlight only: it changes no bucket or rule."]],
     ["v41", "Dec 8, 2026", ["Generator: From now changes the whole prompt. Picking Jack, Carly or Both swaps the starting prompt's own name (\"I, Carly\", \"introduce yourself as Carly\") and its him/her in the system and user prompt, so a Carly prompt built for Jack reads as Jack. Both uses {{sender_first_name}} and they/them."]],
     ["v34", "Dec 8, 2026", ["Generator: never states Jack's or Carly's title or position (it is in the signature), and never ends with a signature, sign off name or the sender's name. Both are now always-on writing rules, and the sender lines no longer carry a title."]],
@@ -2596,7 +2623,22 @@ ${["START-HERE.md", ...zipFiles(id).map((f) => f.name)].map((n) => `- ${n}`).joi
       case "hist-open": { const id = t.dataset.id; S.view = "review"; render(); await openRun(id); return; }
       case "toast-x": S.toast = ""; break;
       case "prm-sync": await syncPrompts(); return;
-      case "prm-sel": S.prm.sel = t.dataset.v; S.prm.tab = "steps"; S.prm.pendingDel = ""; S.prm.editId = ""; window.scrollTo(0, 0); break;
+      case "prm-sync-one": await syncPrompts(t.dataset.v); return;
+      case "prm-addseq": {
+        const name = t.dataset.v;
+        S.cfg.promptSequencesAdded = [...new Set((S.cfg.promptSequencesAdded || []).concat(name))];
+        cfgChanged({ reeval: false });
+        await syncPrompts(name);
+        S.prm.sel = name; S.prm.tab = "steps"; render(); return;
+      }
+      case "prm-hideseq": S.cfg.promptSequencesHidden = [...new Set((S.cfg.promptSequencesHidden || []).concat(t.dataset.v))]; cfgChanged({ reeval: false }); break;
+      case "prm-sel": {
+        S.prm.sel = t.dataset.v; S.prm.tab = "steps"; S.prm.pendingDel = ""; S.prm.editId = ""; window.scrollTo(0, 0);
+        // Opening a sequence shows it as it is in Apollo now: re-read it if it wasn't read in the last 5 minutes.
+        const at = S.prm.readAt[String(t.dataset.v).toLowerCase()];
+        if (!S.demo && S.mcp && !S.prm.syncing && (!at || Date.now() - at > 300000)) { render(); await syncPrompts(t.dataset.v, { auto: true }); return; }
+        break;
+      }
       case "prm-home": S.prm.sel = ""; S.prm.editId = ""; S.prm.pendingDel = ""; break;
       case "prm-newfolder": {
         const el = $("#prm-folder-name"), n = (el && el.value || "").replace(/\s+/g, " ").trim().slice(0, 40);

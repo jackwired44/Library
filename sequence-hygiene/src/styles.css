@@ -684,3 +684,6 @@ h2 .info, h3 .info { font-size: 10px; }
 .fu-marks { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
 .tag.fu { background: var(--review-soft); color: var(--review); border: 1px solid var(--review); }
 .b-fu { display: block; margin-top: 4px; font-size: 12px; font-weight: 600; color: var(--review); }
+.prm-new { display: block; }
+.prm-new-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
+.prm-new-list li { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }

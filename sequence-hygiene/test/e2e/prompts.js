@@ -15,6 +15,9 @@ const mock = () => {
   ];
   const tools = {
     apollo_emailer_campaigns_show: (i) => {
+      if (i.id === "eeeeeeeeeeeeeeeeeeeeeeee") return { emailer_campaign: { id: i.id, name: "Fresh Email Seq" }, emailer_steps: [{ id: "f1", position: 1, type: "auto_email", wait_time: 0, wait_mode: "day" }],
+        emailer_touches: [{ id: "tf", emailer_step_id: "f1", emailer_template_id: "ef", status: "approved" }],
+        emailer_templates: [{ id: "ef", subject: "Fresh hello", prompt_template: { system_instructions: "Fresh system", instructions: "Fresh user" } }] };
       if (i.id !== T) throw { code: "tool_error", message: "not found" };
       const sysA = window.__v2 ? "System A line one\nSystem A NEW line" : "System A line one\nSystem A line two";
       return {
@@ -32,6 +35,7 @@ const mock = () => {
     },
     apollo_users_search: () => ({ pagination: { total_pages: 1 }, users: [{ id: "uJack", name: "Jack Tester" }, { id: "uCarly", name: "Carly Tester" }] }),
     apollo_emailer_campaigns_search: () => ({ pagination: { total_pages: 1 }, emailer_campaigns: [
+      ...(window.__freshEmail ? [{ id: "eeeeeeeeeeeeeeeeeeeeeeee", name: "Fresh Email Seq", user_id: "uCarly", active: true, num_steps: 1, emailer_steps: [{ position: 1, type: "auto_email" }] }] : []),
       ...(window.__newSeq ? [{ id: "dddddddddddddddddddddddd", name: "Brand New Sequence", user_id: "uCarly", active: true, num_steps: 1, emailer_steps: [{ position: 1, type: "call" }] }] : []),
       { id: T, user_id: "uJack", name: "Target Emails (Dynamics)", active: false, num_steps: 2, emailer_steps: [{ position: 1, type: "auto_email" }, { position: 2, type: "auto_email" }], unique_delivered: 0 },
       { id: OTHER, user_id: "uCarly", name: "Other Seq", active: true, num_steps: 3, emailer_steps: [{ position: 1, type: "call" }, { position: 2, type: "auto_email" }, { position: 3, type: "call" }] },
@@ -97,6 +101,22 @@ const mock = () => {
   await pg.waitForSelector("button[data-act='prm-sync']:not([disabled])");
   await pg.click("button[data-act='prm-sync']");
   await pg.waitForSelector(".toast:has-text('Read 1 sequence from Apollo')", { timeout: 10000 });
+  ok(await pg.isVisible(".prm-new li:has-text('Other Seq')"), "Apollo sequence with email steps, not in the library, is offered");
+  await pg.click(".prm-new li:has-text('Other Seq') button[data-act='prm-hideseq']");
+  ok(!(await pg.isVisible(".prm-new")), "Not this one hides it");
+  // A sequence made in Apollo after the page loaded: Refresh all picks it up, Add to library reads its prompts.
+  await pg.evaluate(() => { window.__freshEmail = true; });
+  await pg.click("button[data-act='prm-sync']");
+  await pg.waitForSelector(".prm-new li:has-text('Fresh Email Seq')", { timeout: 10000 });
+  ok(true, "Refresh all re-reads the sequence list and finds the new Apollo sequence");
+  await pg.click(".prm-new li:has-text('Fresh Email Seq') button[data-act='prm-addseq']");
+  await pg.waitForSelector(".toast:has-text('Refreshed Fresh Email Seq from Apollo')", { timeout: 10000 });
+  ok(await pg.isVisible("button[data-act='prm-sync-one'][data-v='Fresh Email Seq']"), "added sequence opens with Refresh this sequence");
+  await pg.click("button[data-act='prm-sync-one']");
+  await pg.waitForSelector(".toast:has-text('Refreshed Fresh Email Seq from Apollo · no changes')", { timeout: 10000 });
+  ok(true, "Refresh this sequence re-reads just that sequence");
+  await pg.evaluate(() => { window.__freshEmail = false; });
+  await pg.click("button[data-act='prm-home']");
   await file(T).click();
   ok(await pg.isVisible(".prm-row.thin:has-text('Call')"), "non-email steps show as thin rows");
   ok(await pg.isVisible(".prm-row:has-text('Step 2') >> text=2 variants (A/B)"), "a step row shows how many variants are live");
@@ -230,8 +250,10 @@ const mock = () => {
   await pg.click(".gaud-row:has-text('Saved as draft') button[data-act='gaud-open']");
   ok(await pg.isVisible(".gaud-b pre:has-text('Focus for this version (Wired CIO: Business Central / ERP)')") && await pg.isVisible(".gaud-b pre:has-text('Angle for this email: Business Central / ERP')"), "the audit entry keeps the exact system and user prompts");
   // Persistence.
-  await pg.reload(); await pg.waitForSelector(".nav-item"); await nav("Prompt library"); await pg.waitForSelector(".prm-folders");
+  await pg.reload(); await pg.waitForSelector(".nav-item"); await pg.evaluate(() => { window.__v2 = true; }); await nav("Prompt library"); await pg.waitForSelector(".prm-folders");
   await file(T).click();
+  await pg.waitForSelector("text=Live from Apollo just now", { timeout: 10000 });
+  ok(true, "opening a sequence after a reload re-reads it from Apollo (real time)");
   await pg.click("button[data-act='prm-tab'][data-v='drafts']");
   ok(await pg.locator(".prm-dcard").count() === 2, "both drafts survive a reload");
   ok(await pg.isVisible(".prm-dcard:has-text('Business Central') .tag:has-text('Business Central / ERP')"), "generated draft remembers its angle");

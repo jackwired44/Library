@@ -69,7 +69,9 @@ HubSpot, Echo, Switchboard and Outlook, sorted into REMOVE / REVIEW / KEEP /
 CONFLICTS, and Jack approves Remove or Keep before anything is written. Run a check can be limited to chosen
 steps of the sequence (only people on those steps are looked up). Anyone with the Apollo Follow Up stage or a logged call
 disposition (anything but No answer) is highlighted in a check, with tags, a per-bucket count and a filter;
-highlight only, no bucket or rule changes. A Documentation tab explains the whole build and offers the source as zips (whole / Cleaner / Prompts, each with START-HERE.md) for a new code session. Past checks
+highlight only, no bucket or rule changes. The Prompt library is live: "Refresh all from Apollo" re-reads the sequence list (new sequences show up) and every
+library sequence's steps and prompts, each sequence has "Refresh this sequence", opening one re-reads it when its last read is
+over 5 minutes old, and Apollo sequences with email steps not in the library are offered with "Add to library" (read only). A Documentation tab explains the whole build and offers the source as zips (whole / Cleaner / Prompts, each with START-HERE.md) for a new code session. Past checks
 collapse and can be archived (hidden, never deleted), and Review lists people already out of
 the sequence with Apollo's reason. "Check live status in Apollo" re-reads everyone in a check (read only, 0 credits) and anyone finished (in Apollo or by this tool) leaves the buckets and stays in a "Finished or out" list, left as is on Apply; "Select everyone in this check" selects across all buckets. Taking someone out is Finish (Apollo stop, keeps history, the default) or
 Remove (deletes the enrollment, confirm tick required), chosen per person,
