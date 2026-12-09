@@ -65,7 +65,7 @@ sequence-hygiene/ — a separate standalone tool (not part of the Lead Scanner
 
 Jack's tool for cleaning live Apollo sequences: pick a sequence (or queue
 several), every live contact and their company is checked against Apollo,
-HubSpot, Echo, Switchboard and Outlook, sorted into REMOVE / REVIEW / KEEP /
+HubSpot, Echo, Switchboard, PSA client accounts, Outlook and Teams chats, sorted into REMOVE / REVIEW / KEEP /
 CONFLICTS, and Jack approves Remove or Keep before anything is written. Run a check can be limited to chosen
 steps of the sequence (only people on those steps are looked up). Anyone with the Apollo Follow Up stage or a logged call
 disposition (anything but No answer) is highlighted in a check, with tags, a per-bucket count and a filter;

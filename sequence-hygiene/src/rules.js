@@ -121,6 +121,14 @@
       mailbox: mailbox || "me", autoReply: AUTO_REPLY_RE.test(raw.subject || ""),
     };
   }
+  function adaptTeamsMessage(raw) {
+    const f = raw.from || {};
+    return { id: raw.id, from: lc(f.email), fromName: f.displayName || "", text: String(raw.summary || "").replace(/\s+/g, " ").trim(),
+      at: raw.createdDateTime || null, link: raw.webUrl || null };
+  }
+  function adaptPsaAccount(raw) {
+    return { id: raw.id, name: raw.name || "", domain: String(raw.domain || "").replace(/^@/, ""), status: String(raw.status || "").toLowerCase() };
+  }
   function adaptCalendarEvent(raw) {
     const att = (raw.attendees || []).map(lc);
     if (raw.organizer) att.push(lc(raw.organizer));
@@ -786,7 +794,7 @@
   const api = {
     followUpMarks,
     lc, normEmail, emailDomain, normDomain, companyKey, nameKey, isFree, toMs, fmtDur,
-    adaptApolloContact, adaptApolloCall, adaptApolloMessage, adaptOutlookMail, adaptCalendarEvent, adaptEchoMeeting,
+    adaptApolloContact, adaptApolloCall, adaptApolloMessage, adaptOutlookMail, adaptTeamsMessage, adaptPsaAccount, adaptCalendarEvent, adaptEchoMeeting,
     adaptSwitchboardCompany, adaptHubspotCompany, adaptHubspotDeal, adaptHubspotContact, splitCallNote,
     analyzeCallSummary, classifyCall, productFit, hasKeyword, evaluateRun, touchpoints, planActions, otherEnrollments, otherChoice, toCsv,
     adaptApolloTask, groupTasksByStep, callsFromSummary, TASK_TYPE_LABEL,

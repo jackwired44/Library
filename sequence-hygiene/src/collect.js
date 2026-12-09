@@ -21,15 +21,12 @@
     { server: SERVERS.hubspot, tools: ["search_crm_objects"] },
     { server: SERVERS.echo, tools: ["search_meetings"] },
     { server: SERVERS.switchboard, tools: ["get_company"] },
-    { server: SERVERS.psa, tools: ["whoami"] },
-    { server: SERVERS.m365, tools: ["outlook_email_search", "outlook_calendar_search"] },
+    { server: SERVERS.psa, tools: ["whoami", "find_account"] },
+    { server: SERVERS.m365, tools: ["outlook_email_search", "outlook_calendar_search", "chat_message_search"] },
   ];
-  // Sources this tool cannot reach today. Shown as "not checked" on every row of every run.
+  // Data this tool cannot read, listed on every run. Trellus is not here: it is read from Apollo call notes.
   const ALWAYS_UNAVAILABLE = [
-    { source: "Trellus (direct)", reason: "No Trellus connector. Trellus summaries and transcript links are read from Apollo call notes instead." },
-    { source: "PSA client accounts", reason: "The PSA connector only lists your own projects and tickets, not all client accounts." },
-    { source: "HubSpot logged activity", reason: "Your HubSpot connection lacks permission to read logged emails, calls, meetings and notes." },
-    { source: "Teams chats", reason: "Not searched in this version." },
+    { source: "HubSpot logged activity", reason: "Your HubSpot connection can read contacts, companies and deals, but not logged emails, calls, meetings and notes. Reconnect HubSpot in claude.ai Settings, Connectors, and approve the activity permissions to add them." },
   ];
   const HARD_DENIALS = new Set(["needs_reauth", "server_not_connected", "selection_required", "not_in_manifest", "blocked_by_policy", "approval_required", "not_granted", "capability_disabled", "capability_removed", "server_not_found"]);
   const FIXES = {
@@ -432,6 +429,38 @@
       }
       found.checks.Outlook = { state: "checked" };
     } catch (e) { found.checks.Outlook = failState(e); }
+
+    // PSA: a company with a PSA account that is not a prospect has done business with us.
+    if (light) found.checks.PSA = { state: "checked", skipped: true };
+    else try {
+      const queries = [...new Set([!freeDomain && company.domain, company.name].filter((q) => q && q.length >= 2))];
+      const seen = new Set();
+      for (const q of queries) {
+        const { payload } = await col.call("psa", "find_account", { query: q.slice(0, 100) });
+        for (const raw of (payload && payload.accounts) || []) {
+          const a = R.adaptPsaAccount(raw);
+          if (seen.has(a.id) || !sameCo(a.name, a.domain)) continue;
+          seen.add(a.id);
+          if (a.status === "prospect") continue;
+          found.sources.push({ companyKey: company.key, domain: freeDomain ? null : company.domain, kind: "client", reason: `PSA account "${a.name}" (${a.status || "no status"})`, source: "PSA" });
+        }
+      }
+      found.checks.PSA = { state: "checked" };
+    } catch (e) { found.checks.PSA = failState(e); }
+
+    // Teams: any chat message sent by someone at this company.
+    if (light) found.checks.Teams = { state: "checked", skipped: true };
+    else try {
+      for (const sender of [...company.emails].filter(Boolean)) {
+        const { blocks: bl } = await col.call("m365", "chat_message_search", { query: "*", sender, limit: 10, offset: 0 });
+        for (const raw of bl.filter((b) => b && b.id && b.from)) {
+          const m = R.adaptTeamsMessage(raw);
+          if (m.from !== sender) continue;
+          found.sources.push({ companyKey: company.key, domain: freeDomain ? null : company.domain, kind: "contact", reason: `${m.fromName || m.from} messaged us on Teams: "${m.text.slice(0, 120)}"`, source: "Teams", at: m.at, link: m.link });
+        }
+      }
+      found.checks.Teams = { state: "checked" };
+    } catch (e) { found.checks.Teams = failState(e); }
     return found;
   }
 

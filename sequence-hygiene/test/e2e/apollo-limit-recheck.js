@@ -12,7 +12,7 @@ const mock = () => {
     apollo_contacts_search: (i) => i.emailer_campaign_ids ? { contacts: people, pagination: { total_entries: 60, total_pages: 1 } } : { contacts: people.filter((p) => p.email === i.q_keywords), pagination: { total_pages: 1 } },
     apollo_phone_calls_search: (i) => ({ pagination: { total_pages: 1 }, phone_calls: i.contact_id === "c7" ? [{ id: "k", contact_id: "c7", phone_call_outcome_id: "6a024dabd777bd000d626376", start_time: "2026-10-01T00:00:00Z" }] : [] }),
     apollo_emailer_messages_search: () => ({ pagination: { total_pages: 1 }, emailer_messages: [] }),
-    search_crm_objects: () => ({ results: [] }), search_meetings: () => ({ meetings: [] }), get_company: () => ({ companies: [] }), whoami: () => ({}),
+    search_crm_objects: () => ({ results: [] }), search_meetings: () => ({ meetings: [] }), get_company: () => ({ companies: [] }), whoami: () => ({}), find_account: () => ({ accounts: [] }), chat_message_search: () => null,
     outlook_email_search: () => null, outlook_calendar_search: () => null,
   };
   const mcp = {

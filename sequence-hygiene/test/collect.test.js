@@ -73,3 +73,39 @@ test("credits: no tool this page calls can spend Apollo credits, and a credit to
   }
   assert.equal(n, 0);
 });
+
+test("company check: a non-prospect PSA account counts as a client, a prospect does not, and a Teams message from someone there is contact", async () => {
+  const calls = [];
+  const col = { cfg, call: async (key, tool, input) => {
+    calls.push(tool);
+    if (tool === "find_account") return { payload: { accounts: [
+      { id: "a1", name: "Acme Works", domain: "@acme.example", status: "active" },
+      { id: "a2", name: "Acme Works", domain: "acme.example", status: "prospect" },
+      { id: "a3", name: "Someone Else", domain: "other.example", status: "active" }] } };
+    if (tool === "chat_message_search") return { blocks: [
+      { id: "t1", summary: "Can we talk Business Central?", createdDateTime: "2026-12-01T15:00:00Z", from: { displayName: "Pat Test", email: "Pat@acme.example" }, webUrl: "https://teams.example/t1" },
+      { id: "t2", summary: "unrelated", from: { displayName: "Jack", email: "jack@ourco.example" } }, { moreResults: false }] };
+    return { payload: {}, blocks: [] };
+  } };
+  const company = { key: "acme works", name: "Acme Works", domain: "acme.example", emails: new Set(["pat@acme.example"]), people: [] };
+  const f = await C.companySources(col, company, cfg, null, {});
+  const psa = f.sources.filter((s) => s.source === "PSA");
+  assert.equal(psa.length, 1); assert.equal(psa[0].kind, "client"); assert.match(psa[0].reason, /active/);
+  const teams = f.sources.filter((s) => s.source === "Teams");
+  assert.equal(teams.length, 1); assert.equal(teams[0].kind, "contact"); assert.match(teams[0].reason, /Business Central/);
+  assert.equal(f.checks.PSA.state, "checked"); assert.equal(f.checks.Teams.state, "checked");
+});
+
+test("company check: a light check skips PSA and Teams", async () => {
+  const calls = [];
+  const col = { cfg, call: async (key, tool) => { calls.push(tool); return { payload: {}, blocks: [] }; } };
+  const company = { key: "acme works", name: "Acme Works", domain: "acme.example", emails: new Set(["pat@acme.example"]), people: [] };
+  const f = await C.companySources(col, company, cfg, null, { light: true });
+  assert.ok(!calls.includes("find_account") && !calls.includes("chat_message_search"));
+  assert.ok(f.checks.PSA.skipped && f.checks.Teams.skipped);
+});
+
+test("not-read list: Trellus, PSA and Teams are no longer listed as unread", () => {
+  const names = C.ALWAYS_UNAVAILABLE.map((u) => u.source).join(" ");
+  assert.ok(!/Trellus|PSA|Teams/.test(names));
+});
