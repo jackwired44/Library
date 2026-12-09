@@ -449,3 +449,17 @@ test("follow-up marks: Follow Up stage and logged dispositions, not No answer", 
   assert.deepEqual(m.dispositions.map((d) => [d.label, d.count]), [["Call back scheduled", 2], ["Left voicemail", 1]]);
   assert.equal(R.followUpMarks({ stageId: "6a65319835213500203822ef", calls: [] }, c).any, false);
 });
+
+test("batches: contacts added within 30 minutes of each other form one batch, newest first, with live counts", () => {
+  const e = (at, status = "active", by = "u1") => ({ enrollments: [{ sequenceId: "S", addedAt: at, status, addedBy: by }] });
+  const people = [
+    e("2026-12-08T15:00:00Z"), e("2026-12-08T15:10:00Z"), e("2026-12-08T15:12:00Z", "finished"),
+    e("2026-12-01T09:00:00Z", "paused", "u2"), e("2026-12-01T09:20:00Z", "active", "u2"),
+    { enrollments: [{ sequenceId: "OTHER", addedAt: "2026-12-09T00:00:00Z" }] }, { enrollments: [{ sequenceId: "S" }] },
+  ];
+  const b = R.findBatches(people, "S");
+  assert.equal(b.length, 2);
+  assert.deepEqual([b[0].count, b[0].live, b[0].from, b[0].to], [3, 2, "2026-12-08T15:00:00.000Z", "2026-12-08T15:12:00.000Z"]);
+  assert.deepEqual([b[1].count, b[1].live, b[1].by], [2, 2, ["u2"]]);
+  assert.ok(R.inBatch("2026-12-08T15:10:00Z", b[0]) && !R.inBatch("2026-12-01T09:00:00Z", b[0]) && !R.inBatch(null, b[0]));
+});

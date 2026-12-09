@@ -791,7 +791,34 @@
     return { followStage, dispositions, any: !!followStage || dispositions.length > 0 };
   }
 
+
+  // Groups a sequence's enrollments into batches by when they were added. Apollo stamps a bulk add
+  // within seconds, so any gap under `gapMin` minutes chains into the same batch. Newest batch first.
+  // people: adapted contacts; each batch counts everyone added, and how many are still active or paused.
+  function findBatches(people, seqId, gapMin) {
+    const gap = (gapMin == null ? 30 : gapMin) * 60000;
+    const rows = [];
+    for (const p of people || []) {
+      const e = (p.enrollments || []).find((x) => x.sequenceId === seqId);
+      const ms = e && toMs(e.addedAt);
+      if (!ms) continue;
+      rows.push({ ms, live: !e.status || ["active", "paused"].includes(e.status), by: e.addedBy || null });
+    }
+    rows.sort((a, b) => b.ms - a.ms);
+    const out = [];
+    let cur = null;
+    for (const r of rows) {
+      if (!cur || cur.fromMs - r.ms > gap) { cur = { fromMs: r.ms, toMs: r.ms, count: 0, live: 0, by: {} }; out.push(cur); }
+      cur.fromMs = r.ms; cur.count += 1; if (r.live) cur.live += 1;
+      if (r.by) cur.by[r.by] = (cur.by[r.by] || 0) + 1;
+    }
+    return out.map((b) => ({ from: new Date(b.fromMs).toISOString(), to: new Date(b.toMs).toISOString(), count: b.count, live: b.live,
+      by: Object.entries(b.by).sort((x, y) => y[1] - x[1]).map(([id]) => id) }));
+  }
+  const inBatch = (addedAt, batch) => { const ms = toMs(addedAt); return !!ms && ms >= toMs(batch.from) && ms <= toMs(batch.to); };
+
   const api = {
+    findBatches, inBatch,
     followUpMarks,
     lc, normEmail, emailDomain, normDomain, companyKey, nameKey, isFree, toMs, fmtDur,
     adaptApolloContact, adaptApolloCall, adaptApolloMessage, adaptOutlookMail, adaptTeamsMessage, adaptPsaAccount, adaptCalendarEvent, adaptEchoMeeting,

@@ -42,6 +42,11 @@ Artifact's database under the viewer's private path.
   the check aren't checked, but Review lists them with their Apollo status, step, date and Apollo's own
   reason (or "Apollo gave no reason"). Checks run before this was added only show the count.
   Removals made from Skip steps now record a reason in History too.
+- **Last batch added (Run a check)**: "Who to check" is Everyone (default) or Last batch added. Last batch
+  added reads the sequence once (free, 0 credits), groups people by their added date (gaps under 30 minutes
+  chain into one batch), and shows the newest batch's size, time, who added it and how many are still active
+  or paused. "Yes, check this batch" limits the check to them; "No, show the one before" steps back a batch.
+  Combines with the step filter and carries into the queue. `findBatches`/`inBatch` in `src/rules.js`.
 - **Step filter (Run a check)**: "Steps to check" lists each step of the picked sequence. Leave it on
   All steps, or pick one or more steps and only people sitting on those steps are checked. Everyone else
   is dropped right after the snapshot, before any per-person or per-company lookup, so the check is faster

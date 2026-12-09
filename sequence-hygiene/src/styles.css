@@ -687,3 +687,12 @@ h2 .info, h3 .info { font-size: 10px; }
 .prm-new { display: block; }
 .prm-new-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
 .prm-new-list li { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+
+/* Who to check: last batch added */
+.batch-box { display: flex; gap: 10px; align-items: flex-start; margin-top: 8px; padding: 12px 14px; border-radius: 10px; background: var(--sunken); border: 1px solid var(--line); }
+.batch-box > .ic { color: var(--brand); margin-top: 3px; flex: none; }
+.batch-box div { display: flex; flex-direction: column; gap: 2px; }
+.batch-box .row-gap { flex-direction: row; align-items: center; }
+.batch-box span { color: var(--ink-2); }
+.batch-box.ok { background: var(--brand-soft); border-color: color-mix(in srgb, var(--brand) 30%, transparent); }
+.batch-box.warn > .ic { color: #b5443b; }

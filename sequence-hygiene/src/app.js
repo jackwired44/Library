@@ -47,7 +47,7 @@
     history: null, historyQ: "", historySeq: "", applyReason: "", actor: null, actorAsk: false, actorOther: "",
     sourcesOpen: (() => { try { return localStorage.getItem("sourcesOpen") !== "0"; } catch { return true; } })(),
     pastOpen: (() => { try { return localStorage.getItem("pastOpen") !== "0"; } catch { return true; } })(), archivedOpen: false,
-    newRun: { seqId: "", product: "", steps: [] }, queue: [], applying: false, live: null, selAcross: false, saved: "", pendingDelete: null, ruleOpen: new Set(), readd: new Set(),
+    newRun: { seqId: "", product: "", steps: [], batch: null }, batchPeek: null, queue: [], applying: false, live: null, selAcross: false, saved: "", pendingDelete: null, ruleOpen: new Set(), readd: new Set(),
     bulk: { action: "remove", moveTo: "", note: "", mode: "finish", others: "leave", keepOnly: "" },
     // Skip steps screen: open tasks of one sequence, grouped by step.
     // Prompts screen: Apollo's email prompts per sequence, every wording they replaced, and drafts. Read only.
@@ -418,6 +418,8 @@
       callSequences: callSequencesFor(product, seq.id).ids, by: S.actor ? S.actor.name : "",
       // Only people sitting on these step numbers are checked. null = every step.
       steps: (S.newRun.steps || []).length ? [...S.newRun.steps].sort((a, b) => a - b) : null,
+      // Only people added to the sequence in this batch are checked. null = everyone.
+      batch: S.newRun.batch && S.newRun.batch.seqId === seq.id ? S.newRun.batch : null,
     };
     await S.store.set(`run__${id}`, meta);
     S.data = { meta, sequences: S.sequences, people: [], colleagues: [], companyFound: {} };
@@ -525,6 +527,13 @@
         meta.chunks.o = out.length ? await saveChunks("o", meta.id, out) : 0;
         if (meta.counts.alreadyOut) logLine(`${plural(meta.counts.alreadyOut, "contact")} already finished or out of the sequence, not checked again`);
         people.length = 0; people.push(...live);
+        if (meta.batch) {
+          // Batch filter: only people added in the confirmed batch, before any per-person lookup.
+          const inB = people.filter((p) => R.inBatch(p.addedAt, meta.batch));
+          meta.counts.otherBatches = people.length - inB.length;
+          logLine(`Checking the batch added ${batchWhen(meta.batch)}: ${plural(inB.length, "contact")} still active or paused${meta.counts.otherBatches ? `, ${meta.counts.otherBatches} added at other times skipped` : ""}`);
+          people.length = 0; people.push(...inB);
+        }
         if (meta.steps && meta.steps.length) {
           // Step filter: skip everyone on other steps before any per-person or per-company lookup runs.
           const want = new Set(meta.steps.map(Number));
@@ -1202,7 +1211,8 @@
   }
   function runStatusText(r) {
     const t = runStatusCore(r);
-    return r.steps && r.steps.length ? `${stepsText(r.steps)[0].toUpperCase()}${stepsText(r.steps).slice(1)} only · ${t}` : t;
+    const b = r.batch ? `Batch added ${batchWhen(r.batch)} · ` : "";
+    return r.steps && r.steps.length ? `${b}${stepsText(r.steps)[0].toUpperCase()}${stepsText(r.steps).slice(1)} only · ${t}` : `${b}${t}`;
   }
   function runStatusCore(r) {
     if (liveElsewhere(r)) return "Running in another tab or window.";
@@ -1263,16 +1273,63 @@
         ${S.sequences ? `<select id="seq-pick" class="input xl" data-act="pick-seq"><option value="">Choose an Apollo sequence…</option>${seqs.map((s) => `<option value="${esc(s.id)}" ${s.id === S.newRun.seqId ? "selected" : ""}>${esc(s.name)}${s.active ? "" : " (inactive)"}</option>`).join("")}</select>`
           : `<div class="input xl ghosted">${S.seqLoading ? "Loading your sequences…" : `<button class="link" data-act="load-seqs">Load my sequences</button>`}</div>`}
         ${pick ? `<div class="row-gap mt"><span class="lbl inline-lbl">Product</span><div class="seg" role="radiogroup" aria-label="Product">${[["dynamics", "Dynamics 365"], ["m365", "M365 / Azure"]].map(([v, l]) => `<button class="seg-btn ${product === v ? "on" : ""}" data-act="pick-product" data-v="${v}" role="radio" aria-checked="${product === v}">${l}</button>`).join("")}</div></div>
+          ${batchPicker(pick)}
           ${stepPicker(pick)}
           <ul class="checklist">${checklist.map(([ok, k, v, act]) => `<li class="${ok ? "ok" : "warn"}">${icon(ok ? "check" : "alert")}<div><strong>${k}</strong><span>${esc(v)}</span>${act}</div></li>`).join("")}</ul>
           <p class="note">Only people still active or paused in the sequence are checked. A check uses 0 Apollo credits: every lookup is a free read. Each person takes about one Apollo call, plus a few shared bulk reads per check. Apollo allows about 400 calls an hour, so a big sequence may pause at that limit and pick up on its own where it stopped.</p>` : ""}
         ${pick || S.queue.length ? `<div class="queue"><div class="queue-head"><span class="lbl inline-lbl">Queue</span>${pick && !S.queue.some((q) => q.seqId === pick.id) && !(running && S.data && S.data.meta.targetId === pick.id) ? `<button class="btn sm" data-act="queue-add">${running ? "Check this one next" : "＋ Add to queue"}</button>` : ""}</div>
-          ${S.queue.length ? `<ol class="queue-list">${S.queue.map((q, i) => `<li><span>${esc(seqName(q.seqId))}</span><span class="muted small">${q.product === "m365" ? "M365 / Azure" : "Dynamics 365"}${q.steps && q.steps.length ? ` · ${esc(stepsText([...q.steps].sort((a, b) => a - b)))}` : ""}</span><button class="icon-btn" data-act="queue-del" data-i="${i}" aria-label="Remove ${esc(seqName(q.seqId))} from the queue">${icon("x")}</button></li>`).join("")}</ol><p class="muted small">Each one opens in Review when it's done, so you can approve Remove or Keep. Then "Check next" starts the next.</p>` : `<p class="muted small">Add sequences here to check them one after another.</p>`}</div>` : ""}
+          ${S.queue.length ? `<ol class="queue-list">${S.queue.map((q, i) => `<li><span>${esc(seqName(q.seqId))}</span><span class="muted small">${q.product === "m365" ? "M365 / Azure" : "Dynamics 365"}${q.steps && q.steps.length ? ` · ${esc(stepsText([...q.steps].sort((a, b) => a - b)))}` : ""}${q.batch ? ` · batch added ${esc(batchWhen(q.batch))}` : ""}</span><button class="icon-btn" data-act="queue-del" data-i="${i}" aria-label="Remove ${esc(seqName(q.seqId))} from the queue">${icon("x")}</button></li>`).join("")}</ol><p class="muted small">Each one opens in Review when it's done, so you can approve Remove or Keep. Then "Check next" starts the next.</p>` : `<p class="muted small">Add sequences here to check them one after another.</p>`}</div>` : ""}
         ${unfinished ? `<div class="resume-box">${icon("play")}<div><strong>This sequence has a check in progress.</strong><span>${esc(phaseLabel(unfinished))}. Resuming keeps everything already checked, so it's much faster than starting over.</span></div></div>` : ""}
         <div class="card-foot">${unfinished ? `<button class="btn ghost" data-act="start-run" ${running || !product ? "disabled" : ""}>Start over</button><button class="btn primary lg" data-act="resume-run" data-id="${esc(unfinished.id)}" ${running ? "disabled" : ""}>${icon("play")}Resume check</button>`
           : `<button class="btn primary lg" data-act="start-run" ${!pick || running || !product || S.starting ? "disabled" : ""}>${icon("play")}${S.starting ? "Starting…" : "Start check"}</button>`}</div>`}
       </section>
       <div class="stack">${S.progress || (S.data && S.data.meta.status !== "done" && !S.demo) ? progressCard() : ""}${pastRuns()}</div></div>`;
+  }
+  // "Who to check": everyone, or only the last batch added (read from Apollo, confirmed by you first).
+  const fmtWhen = (iso, withDay = true) => new Date(iso).toLocaleString([], withDay ? { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" } : { hour: "numeric", minute: "2-digit" });
+  function batchWhen(b) {
+    const sameDay = new Date(b.from).toDateString() === new Date(b.to).toDateString();
+    if (b.from === b.to) return fmtWhen(b.from);
+    return sameDay ? `${fmtWhen(b.from)} to ${fmtWhen(b.to, false)}` : `${fmtWhen(b.from)} to ${fmtWhen(b.to)}`;
+  }
+  const batchBy = (b) => (b.by || []).map((id) => (S.cfg.users || {})[id]).filter(Boolean).join(", ");
+  function batchPicker(pick) {
+    const chosen = S.newRun.batch && S.newRun.batch.seqId === pick.id ? S.newRun.batch : null;
+    const pk = S.batchPeek && S.batchPeek.seqId === pick.id ? S.batchPeek : null;
+    const head = `<span class="lbl inline-lbl">Who to check</span><div class="chips" role="group" aria-label="Who to check">
+        <button class="chip-btn ${!chosen && !pk ? "on" : ""}" data-act="batch-all" aria-pressed="${!chosen && !pk}">Everyone</button>
+        <button class="chip-btn ${chosen || pk ? "on" : ""}" data-act="batch-peek" aria-pressed="${!!(chosen || pk)}" ${pk && pk.loading ? "disabled" : ""}>Last batch added</button></div>`;
+    let body = `<p class="muted small">Checks everyone active or paused in the sequence.</p>`;
+    if (chosen) {
+      body = `<div class="batch-box ok">${icon("check")}<div><strong>Checking the batch added ${esc(batchWhen(chosen))}</strong><span>${peopleN(chosen.live)} still active or paused, of ${chosen.count} added${batchBy(chosen) ? ` by ${esc(batchBy(chosen))}` : ""}. Everyone added at other times is skipped.</span>
+        <div class="row-gap mt"><button class="link" data-act="batch-change">Change</button></div></div></div>`;
+    } else if (pk && pk.loading) {
+      body = `<p class="muted small">Reading who's in the sequence and when they were added… (free read, 0 credits)</p>`;
+    } else if (pk && pk.error) {
+      body = `<div class="batch-box warn">${icon("alert")}<div><strong>Couldn't read the sequence</strong><span>${esc(pk.error)}</span><div class="row-gap mt"><button class="btn sm" data-act="batch-peek">Try again</button></div></div></div>`;
+    } else if (pk && !(pk.batches || []).length) {
+      body = `<p class="muted small">Apollo has no added date for anyone in this sequence, so there's no batch to pick. Check everyone instead.</p>`;
+    } else if (pk) {
+      const b = pk.batches[pk.idx];
+      const older = pk.idx + 1 < pk.batches.length;
+      body = `<div class="batch-box">${icon("search")}<div><strong>${pk.idx === 0 ? "Last batch added" : `Batch ${pk.idx + 1} back`}: ${plural(b.count, "contact")}, ${esc(batchWhen(b))}${batchBy(b) ? ` by ${esc(batchBy(b))}` : ""}</strong>
+        <span>${peopleN(b.live)} still active or paused would be checked. Is this the batch you mean?</span>
+        <div class="row-gap mt"><button class="btn sm" data-act="batch-yes">Yes, check this batch</button>${older ? `<button class="btn sm ghost" data-act="batch-older">No, show the one before</button>` : `<span class="muted small">No earlier batch.</span>`}${pk.idx > 0 ? `<button class="link" data-act="batch-newer">Back to newer</button>` : ""}</div></div></div>`;
+    }
+    return `<div class="step-pick mt">${head}${body}</div>`;
+  }
+  async function peekBatches(seq) {
+    S.batchPeek = { seqId: seq.id, loading: true, idx: 0, batches: null, error: null };
+    S.newRun.batch = null; render();
+    try {
+      const col = new C.Collector({ mcp: S.mcp, store: S.store, cfg: S.cfg });
+      const people = await C.sequenceContacts(col, seq.id);
+      if (S.batchPeek && S.batchPeek.seqId === seq.id) S.batchPeek.batches = R.findBatches(people, seq.id);
+    } catch (e) {
+      if (S.batchPeek && S.batchPeek.seqId === seq.id) S.batchPeek.error = (e && e.message) || "Apollo couldn't be reached.";
+    }
+    if (S.batchPeek && S.batchPeek.seqId === seq.id) S.batchPeek.loading = false;
+    render();
   }
   function stepPicker(pick) {
     const steps = seqSteps(pick);
@@ -2475,6 +2532,7 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
     ["v37", "Dec 8, 2026", ["Generator: How it closes is a choice under Tune: Open statement, Statement + question, Question (the default), Soft offer, or Propose a call. The rules panel shows the exact wording each one adds.", "Generator: Length is defined in words. Short is 50 to 70 words in two short paragraphs, Standard is 70 to 90 words in three, and both replace any word count the starting prompt sets. As is keeps the starting prompt's own limit and shows it, read from the prompt itself."]],
     ["v36", "Dec 8, 2026", ["Generator: Copy system prompt and Copy full user prompt buttons on the generated version, alongside Copy all.", "Generator: the generated version now shows read only. Edit opens edit mode: the subject and system prompt as text, and the user prompt by paragraph (edit, swap, remove, add) or as one block. Hand edits are what Copy and Save as draft use, and what the Generation audit records. Changing the angle or Tune doesn't overwrite them; Rebuild from settings drops them."]],
     ["v35", "Dec 8, 2026", ["Generator: a Generation audit under the Generator. Every time a version is saved as a draft or copied, an entry is kept with the date and time, who made it, what it was aimed at (each angle and its wording at the time), the starting prompt, the Tune settings, the subject, and the exact system and user prompts. Filter by what it was aimed at. Entries can't be edited or deleted."]],
+    ["v45", "Dec 9, 2026", ["Run a check: Who to check can be Everyone or Last batch added. Last batch added reads the sequence from Apollo (free, 0 credits), groups people by when they were added (anyone added within 30 minutes of the next counts as one batch) and shows the newest batch: how many were added, when, by whom, and how many are still active or paused. Yes checks only that batch; No shows the batch before it. Works with the step filter and the queue."]],
     ["v44", "Dec 9, 2026", ["Checks now read two more sources for every company. PSA: a company with a PSA account that isn't a prospect counts as a client. Teams: a chat message from anyone at the company counts as contact, the same as an Outlook email. The not-read list is renamed \"Not read on this run\" and lists only real gaps: Trellus is read through Apollo call notes, so it is no longer listed. Read only, 0 credits."]],
     ["v43", "Dec 8, 2026", ["Prompt library: ↻ Refresh all from Apollo now re-reads your sequence list first, so a sequence you just made in Apollo shows up, then every library sequence's live prompts. Each sequence has ↻ Refresh this sequence, and opening a sequence re-reads it from Apollo automatically when it wasn't read in the last 5 minutes, so its steps and prompts are what's live now. Refresh all covers every library sequence, including ones outside the current Show view. Any Apollo sequence with email steps that isn't in the library is listed with Add to library (reads its prompts right away) or Not this one. Read only, 0 credits."]],
     ["v42", "Dec 8, 2026", ["Checks: anyone with the Apollo Follow Up stage or a logged call disposition (anything except No answer) is highlighted, with a tag for the stage and each disposition (×count when logged more than once). Each bucket shows how many, and a Follow up or disposition button and filter show only them. Highlight only: it changes no bucket or rule."]],
@@ -2765,15 +2823,21 @@ ${["START-HERE.md", ...zipFiles(id).map((f) => f.name)].map((n) => `- ${n}`).joi
         S.newRun.steps = cur.includes(n) ? cur.filter((x) => x !== n) : cur.concat(n);
         break;
       }
+      case "batch-all": S.newRun.batch = null; S.batchPeek = null; break;
+      case "batch-peek": { const pick = S.sequences && S.sequences[S.newRun.seqId]; if (pick) await peekBatches(pick); return; }
+      case "batch-older": if (S.batchPeek && S.batchPeek.idx + 1 < (S.batchPeek.batches || []).length) S.batchPeek.idx += 1; break;
+      case "batch-newer": if (S.batchPeek && S.batchPeek.idx > 0) S.batchPeek.idx -= 1; break;
+      case "batch-yes": { const pk = S.batchPeek; if (pk && pk.batches) { S.newRun.batch = { ...pk.batches[pk.idx], seqId: pk.seqId }; S.batchPeek = null; } break; }
+      case "batch-change": { const b = S.newRun.batch; S.newRun.batch = null; const pick = S.sequences && S.sequences[S.newRun.seqId]; if (b && pick) await peekBatches(pick); return; }
       case "start-run": await startRun(); return;
       case "queue-add": {
         const pick = S.sequences && S.sequences[S.newRun.seqId];
-        if (pick && !S.queue.some((q) => q.seqId === pick.id)) S.queue.push({ seqId: pick.id, product: S.newRun.product || guessProduct(pick.name), steps: [...(S.newRun.steps || [])] });
-        if (!S.collector && !S.starting && S.queue.length && !S.newRun.seqId) { const n = S.queue.shift(); S.newRun = { seqId: n.seqId, product: n.product, steps: n.steps || [] }; }
+        if (pick && !S.queue.some((q) => q.seqId === pick.id)) S.queue.push({ seqId: pick.id, product: S.newRun.product || guessProduct(pick.name), steps: [...(S.newRun.steps || [])], batch: S.newRun.batch && S.newRun.batch.seqId === pick.id ? S.newRun.batch : null });
+        if (!S.collector && !S.starting && S.queue.length && !S.newRun.seqId) { const n = S.queue.shift(); S.newRun = { seqId: n.seqId, product: n.product, steps: n.steps || [], batch: n.batch || null }; S.batchPeek = null; }
         break;
       }
       case "queue-del": S.queue.splice(Number(t.dataset.i), 1); break;
-      case "queue-next": { const n = S.queue.shift(); if (!n) break; S.newRun = { seqId: n.seqId, product: n.product, steps: n.steps || [] }; S.view = "check"; render(); await startRun(); return; }
+      case "queue-next": { const n = S.queue.shift(); if (!n) break; S.newRun = { seqId: n.seqId, product: n.product, steps: n.steps || [], batch: n.batch || null }; S.batchPeek = null; S.view = "check"; render(); await startRun(); return; }
       case "open-run": await openRun(t.dataset.id); return;
       case "resume-run": {
         await refreshRuns();
@@ -2928,7 +2992,7 @@ ${["START-HERE.md", ...zipFiles(id).map((f) => f.name)].map((n) => `- ${n}`).joi
     if (act === "skip-overdue") { S.skip.overdueOnly = t.checked; S.skip.sel = new Set(); render(); return; }
     if (act === "skip-note") { S.skip.note = t.value; return; }
     if (act === "skip-mode") { S.skip.mode = t.value; return; }
-    if (act === "pick-seq") { S.newRun.seqId = t.value; S.newRun.product = ""; S.newRun.steps = []; render(); }
+    if (act === "pick-seq") { S.newRun.seqId = t.value; S.newRun.product = ""; S.newRun.steps = []; S.newRun.batch = null; S.batchPeek = null; render(); }
     if (act === "filter" && (t.tagName === "SELECT" || t.type === "date" || t.type === "number")) { S.filters[t.dataset.k] = t.value; render(); }
     if (act === "bulk-field") { S.bulk[t.dataset.k] = t.type === "checkbox" ? t.checked : t.value; if (t.tagName === "SELECT") render(); }
     if (act === "dfield") { const d = S.decisions[t.dataset.uid] = { ...(S.decisions[t.dataset.uid] || {}), auto: false }; d[t.dataset.k] = t.type === "checkbox" ? t.checked : t.value; await saveDecisions(); if (t.tagName === "SELECT") render(); }
