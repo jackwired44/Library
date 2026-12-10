@@ -66,7 +66,7 @@ sequence-hygiene/ — a separate standalone tool (not part of the Lead Scanner
 Jack's tool for cleaning live Apollo sequences: pick a sequence (or queue
 several), every live contact and their company is checked against Apollo,
 HubSpot, Echo, Switchboard, PSA client accounts, Outlook and Teams chats, sorted into REMOVE / REVIEW / KEEP /
-CONFLICTS, and Jack approves Remove or Keep before anything is written. Run a check can be limited to chosen
+CONFLICTS, and Jack approves Remove or Keep before anything is written. Several sequences can be picked at once ("Pick several"): each gets its own check, run back to back automatically, and Review shows a tab per sequence with its own bucket counts (applied per sequence). Run a check can be limited to chosen
 steps of the sequence (only people on those steps are looked up), and to the last batch added (the newest group of people added within 30 minutes of each other, shown with its count for Jack to confirm or step back a batch before the check runs). Anyone with the Apollo Follow Up stage or a logged call
 disposition (anything but No answer) is highlighted in a check, with tags, a per-bucket count and a filter;
 highlight only, no bucket or rule changes. The Prompt library is live: "Refresh all from Apollo" re-reads the sequence list (new sequences show up) and every

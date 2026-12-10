@@ -42,6 +42,7 @@ Artifact's database under the viewer's private path.
   the check aren't checked, but Review lists them with their Apollo status, step, date and Apollo's own
   reason (or "Apollo gave no reason"). Checks run before this was added only show the count.
   Removals made from Skip steps now record a reason in History too.
+- **Several sequences at once (Run a check)**: "Pick several" swaps the sequence dropdown for a checkbox list. "Check N sequences" queues them with a shared group id and runs them back to back; the next one starts automatically when the previous finishes (a pause at Apollo's hourly limit resumes on its own, then chaining continues). Each sequence is its own check, with the product guessed from its name, every step, and everyone. An estimate (sum of Apollo's `unique_scheduled`, about one call per person, about 400 calls an hour) shows how long it will take. There's no hard cap; more sequences only take longer, they're not less accurate. Review shows a tab per sequence in the group, with per-bucket counts saved on each run record (`meta.buckets`) and totals across the group. Apply stays per sequence.
 - **Last batch added (Run a check)**: "Who to check" is Everyone (default) or Last batch added. Last batch
   added reads the sequence once (free, 0 credits), groups people by their added date (gaps under 30 minutes
   chain into one batch), and shows the newest batch's size, time, who added it and how many are still active
