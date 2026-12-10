@@ -224,8 +224,9 @@
         return { effect: "remove", status: "live", rule: 1, connected: true, reason: `Call outcome: ${label}`, source: "Apollo calls" };
       case o.notInterested: case o.doNotContact:
         return { effect: "remove", status: "closed", rule: 1, connected: true, reason: `Call outcome: ${label}`, source: "Apollo calls" };
+      // Wrong number is a bad phone, not a conversation: it never takes anyone out (Jack, Dec 10, 2026).
       case o.wrongNumber:
-        return { effect: cfg.wrongNumber === "remove" ? "remove" : "review", status: "touched", rule: 1, connected: false, reason: "Call outcome: Wrong number (bad phone, not a conversation)", source: "Apollo calls" };
+        return fromSummary() || { effect: "touch", status: "touched", rule: 1, connected: false, reason: "Call outcome: Wrong number (bad phone, not a conversation)", source: "Apollo calls" };
       case o.gatekeeper: case o.noAnswer: case o.leftVoicemail:
         return fromSummary() || { effect: "touch", status: "touched", rule: 3, connected: false, reason: `Call: ${label}`, source: "Apollo calls" };
       case null: case undefined: case "": {
@@ -458,7 +459,7 @@
       if (!isFree(p.domain, cfg)) keys.push(`d:${p.domain}`);
       if (p.companyKey) keys.push(`n:${p.companyKey}`);
       const hit = keys.flatMap((k) => activeCallers.get(k) || []).find(({ c }) => c.apolloId !== p.apolloId && lc(c.email) !== p.email);
-      if (hit) addF(p, { rule: 14, effect: "conflict", status: null, reason: `Colleague ${hit.c.name} is active in call sequence "${hit.e.sequenceName}"`, source: "Apollo sequences", link: hit.c.link, scope: "company", sequenceId: hit.e.sequenceId });
+      if (hit) addF(p, { rule: 14, effect: "conflict", status: null, reason: `Colleague ${hit.c.name} is active in call sequence "${hit.e.sequenceName}"`, source: "Apollo sequences", at: hit.e.addedAt, link: hit.c.link, scope: "company", sequenceId: hit.e.sequenceId });
     }
 
     // Rule 16: same person twice in this sequence -> keep one
@@ -592,7 +593,7 @@
   // ---------- rule catalog (what the Rules page shows) ----------
   // effect: what a hit does. params: which settings the rule reads, edited in place on the Rules page.
   const RULES = [
-    { id: 1, group: "Phone", name: "Call outcome", effect: "remove", params: ["wrongNumber"],
+    { id: 1, group: "Phone", name: "Call outcome", effect: "remove", params: [],
       what: "Any logged outcome other than No Answer or Left Voicemail: Meeting Booked, Qualified / Pending Review, Info Requested, Call Back Scheduled, Not Interested, Do Not Contact.",
       why: "A disposition like that means someone already spoke with them." },
     { id: 2, group: "Phone", name: "Hidden conversation", effect: "remove", params: ["longCallSec", "midCallSec"],

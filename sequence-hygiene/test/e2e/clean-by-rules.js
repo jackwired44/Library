@@ -92,8 +92,8 @@ const mock = () => {
   await nav("Skip steps");
   await pg.click("button[data-act='skip-load']");
   await pg.waitForSelector(".skip-table");
-  ok(await pg.isVisible(".rules-card >> text=Pick the 3 rule removes"), "rules card counts the 3 removes with open tasks");
-  ok(await pg.isVisible(".skip-table >> text=3 rule removes"), "step row shows how many are rule removes");
+  ok(await pg.isVisible(".rules-card >> text=Pick the 3 to finish"), "rules card counts the 3 to finish with open tasks");
+  ok(await pg.isVisible(".skip-table >> text=3 to finish"), "step row shows how many the rules finish");
   await pg.click("button[data-act='skip-pick-rules']");
   ok(await metric("Picked") === 3, "picks exactly the rule removes");
   await pg.click("button[data-act='skip-expand'] >> nth=0");

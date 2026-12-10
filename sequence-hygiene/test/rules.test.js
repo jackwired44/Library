@@ -109,10 +109,10 @@ test("rule 3: opted out of calls removes", () => {
   assert.equal(p.bucket, "REMOVE");
   assert.equal(p.status, "closed");
 });
-test("wrong number goes to REVIEW by default, REMOVE when set", () => {
-  assert.equal(one(person({ calls: [call({ outcomeId: O.wrongNumber })] })).bucket, "REVIEW");
+test("wrong number never finishes anyone, even with the old Remove setting saved", () => {
+  assert.equal(one(person({ calls: [call({ outcomeId: O.wrongNumber })] })).bucket, "KEEP");
   cfg.wrongNumber = "remove";
-  assert.equal(one(person({ calls: [call({ outcomeId: O.wrongNumber })] })).bucket, "REMOVE");
+  assert.equal(one(person({ calls: [call({ outcomeId: O.wrongNumber })] })).bucket, "KEEP");
   cfg.wrongNumber = "review";
 });
 

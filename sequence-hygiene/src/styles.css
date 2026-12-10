@@ -720,3 +720,9 @@ h2 .info, h3 .info { font-size: 10px; }
 .gt-keep { background: var(--keep-soft); color: var(--keep); } .gt-conflicts { background: var(--conflict-soft); color: var(--conflict); }
 .multi-list input[type="checkbox"] { accent-color: var(--brand); width: 16px; height: 16px; }
 .product-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-bottom: 12px; }
+
+/* v49: next check in the background, opening state, Why dates */
+.next-strip.ready { border-color: var(--brand, #2CC295); }
+.empty-state.opening p { font-weight: 600; }
+.why-when { color: var(--muted, #5b6b70); font-variant-numeric: tabular-nums; }
+.findings .why-when { color: inherit; font-weight: 600; }

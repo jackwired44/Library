@@ -19,7 +19,7 @@
   const ACTIONS = { remove: "Take out", keep: "Keep", move: "Move to another sequence", followup: "Follow up manually", skip: "Skip for now" };
   const BUCKETS = ["REMOVE", "REVIEW", "KEEP", "CONFLICTS"];
   const BUCKET_INFO = {
-    REMOVE: { title: "Remove", help: "Contact made, or a hard block" },
+    REMOVE: { title: "Finish", help: "Contact made, or a hard block: finish them in this sequence" },
     REVIEW: { title: "Review", help: "No contact, but you should decide" },
     KEEP: { title: "Keep", help: "Safe to sequence" },
     CONFLICTS: { title: "Conflicts", help: "Being worked somewhere else" },
@@ -83,8 +83,10 @@
   }
   async function saveChunk(prefix, runId, items, i) { await S.store.set(`${prefix}__${runId}__${i}`, { kind: prefix, items: items.slice(i * CHUNK, (i + 1) * CHUNK) }); }
   async function loadChunks(prefix, runId, n) {
+    // All chunks are requested at once: one round trip of wait instead of one per chunk.
+    const docs = await Promise.all(Array.from({ length: n }, (_, i) => S.store.get(`${prefix}__${runId}__${i}`)));
     const out = [];
-    for (let i = 0; i < n; i++) { const d = await S.store.get(`${prefix}__${runId}__${i}`); if (d && d.items) out.push(...d.items); }
+    for (const d of docs) if (d && d.items) out.push(...d.items);
     return out;
   }
 
@@ -431,12 +433,13 @@
     S.starting = true; render();
     try { await startRunInner(seq); } finally { S.starting = false; render(); }
   }
-  async function startRunInner(seq) {
+  // background: start without replacing the check on screen (the next sequence checks while you review).
+  async function startRunInner(seq, nr = S.newRun, background = false) {
     if (!(await S.store.lease(`start__${seq.id}`, TAB_ID, 15000))) { S.toast = "A check of this sequence is starting in another tab or window."; return; }
     await refreshRuns();
     if (S.runs.some((r) => r.targetId === seq.id && liveElsewhere(r))) { S.toast = "A check of this sequence is already running in another tab or window."; render(); return; }
     if (S.perms && C.MANIFEST.some((m) => S.permStates[m.server] === "prompt")) await allowAll();
-    const product = S.newRun.product || productFor(seq);
+    const product = nr.product || productFor(seq);
     const id = `${Date.now().toString(36)}`;
     const meta = {
       kind: "run", id, createdAt: new Date().toISOString(), targetId: seq.id, targetName: seq.name,
@@ -444,41 +447,79 @@
       phase: "sequences", cursor: 0, status: "running", notChecked: [], counts: {}, chunks: {},
       callSequences: callSequencesFor(product, seq.id).ids, by: S.actor ? S.actor.name : "",
       // Only people sitting on these step numbers are checked. null = every step.
-      steps: (S.newRun.steps || []).length ? [...S.newRun.steps].sort((a, b) => a - b) : null,
+      steps: (nr.steps || []).length ? [...nr.steps].sort((a, b) => a - b) : null,
       // Only people added to the sequence in this batch are checked. null = everyone.
-      batch: S.newRun.batch && S.newRun.batch.seqId === seq.id ? S.newRun.batch : null,
+      batch: nr.batch && nr.batch.seqId === seq.id ? nr.batch : null,
       // Checks started together (several sequences picked at once) share a group, so Review can switch between them.
-      groupId: S.newRun.groupId || null,
+      groupId: nr.groupId || null,
     };
     await S.store.set(`run__${id}`, meta);
-    S.data = { meta, sequences: S.sequences, people: [], colleagues: [], companyFound: {} };
-    S.result = null; S.decisions = {}; S.actionLog = []; S.selected.clear(); S.selAcross = false;
+    const nd = { meta, sequences: S.sequences, people: [], colleagues: [], companyFound: {} };
+    RUN_CACHE.set(id, { data: nd, decisions: {}, actionLog: [] });
+    if (!background) { S.data = nd; S.result = null; S.decisions = {}; S.actionLog = []; S.selected.clear(); S.selAcross = false; }
+    S.progress = null;
     await refreshRuns();
-    runPipeline();
+    runPipeline(nd);
   }
-  async function openRun(id) {
+  // Opened checks stay in memory, so switching between sequences (group tabs, Past checks) is instant
+  // after the first open. Entries hold the live objects, so edits made while viewing are kept.
+  const RUN_CACHE = new Map();
+  function cacheCurrent() {
+    if (S.data && S.data.meta && !S.demo) RUN_CACHE.set(S.data.meta.id, { data: S.data, decisions: S.decisions, actionLog: S.actionLog });
+  }
+  async function loadRun(id) {
+    const hit = RUN_CACHE.get(id);
+    if (hit) return hit;
     const meta = await S.store.get(`run__${id}`);
-    if (!meta) return;
-    const seqDoc = await S.store.get(`seq__${id}`);
-    const people = await loadChunks("p", id, (meta.chunks && meta.chunks.p) || 0);
-    const colleagues = await loadChunks("c", id, (meta.chunks && meta.chunks.c) || 0);
-    const coItems = await loadChunks("co", id, (meta.chunks && meta.chunks.co) || 0);
-    const alreadyOut = await loadChunks("o", id, (meta.chunks && meta.chunks.o) || 0);
-    const liveItems = await loadLive(id, (meta.chunks && meta.chunks.lv) || 0);
+    if (!meta) return null;
+    const ch = meta.chunks || {};
+    const [seqDoc, people, colleagues, coItems, alreadyOut, liveItems, dec] = await Promise.all([
+      S.store.get(`seq__${id}`), loadChunks("p", id, ch.p || 0), loadChunks("c", id, ch.c || 0), loadChunks("co", id, ch.co || 0),
+      loadChunks("o", id, ch.o || 0), loadLive(id, ch.lv || 0), S.store.get(`dec__${id}`),
+    ]);
     const companyFound = {};
     for (const it of coItems) companyFound[it.id] = it.found;
-    S.data = { meta, sequences: (seqDoc && seqDoc.sequences) || S.sequences || {}, people, colleagues, companyFound, alreadyOut, live: liveItems.length ? Object.fromEntries(liveItems) : null };
-    const dec = await S.store.get(`dec__${id}`);
-    S.decisions = (dec && dec.decisions) || {};
-    S.actionLog = (dec && dec.log) || [];
-    S.selected.clear(); S.selAcross = false; S.result = null; S.progress = null;
+    const entry = {
+      data: { meta, sequences: (seqDoc && seqDoc.sequences) || S.sequences || {}, people, colleagues, companyFound, alreadyOut, live: liveItems.length ? Object.fromEntries(liveItems) : null },
+      decisions: (dec && dec.decisions) || {}, actionLog: (dec && dec.log) || [],
+    };
+    // Only finished checks are kept: a running one changes underneath.
+    if (meta.status === "done") RUN_CACHE.set(id, entry);
+    return entry;
+  }
+  // Load the other finished checks in a group quietly, so their tabs open at once.
+  function prefetchGroup(meta) {
+    if (!meta || !meta.groupId || S.demo) return;
+    const ids = S.runs.filter((r) => r.groupId === meta.groupId && r.id !== meta.id && r.status === "done" && !RUN_CACHE.has(r.id)).map((r) => r.id);
+    (async () => { for (const id of ids) { try { await loadRun(id); } catch { /* opened normally later */ } } })();
+  }
+  async function openRun(id) {
+    if (S.data && S.data.meta && S.data.meta.id === id && S.view === "review" && S.result) return;
+    cacheCurrent();
+    // The check running right now is opened as the live object the pipeline is filling in.
+    const live = S.runningData && S.runningData.meta.id === id ? RUN_CACHE.get(id) || { data: S.runningData, decisions: {}, actionLog: [] } : null;
+    if (!live && !RUN_CACHE.has(id)) { const r = S.runs.find((x) => x.id === id); S.opening = { id, name: r ? r.targetName : "" }; render(); }
+    let entry;
+    try { entry = live || (await loadRun(id)); } finally { S.opening = null; }
+    if (!entry) { render(); return; }
+    const meta = entry.data.meta;
+    if (S.readyNext === id) S.readyNext = null;
+    S.data = entry.data; S.decisions = entry.decisions; S.actionLog = entry.actionLog;
+    S.selected.clear(); S.selAcross = false; S.result = null;
+    if (!S.collector) S.progress = null;
     if (meta.status === "done") { evaluate(); saveBucketCounts(); S.view = "review"; } else S.view = "check";
     scheduleAutoResume();
     scheduleRecheck();
     render();
+    prefetchGroup(meta);
   }
+
   function setProgress(label, done, total) { S.progress = { ...(S.progress || {}), label, done, total, waiting: null, stepAt: (S.progress && S.progress.label === label) ? S.progress.stepAt : Date.now() }; renderProgress(); }
-  setInterval(() => { if (S.collector) renderProgress(); }, 5000);
+  setInterval(() => {
+    if (!S.collector) return;
+    renderProgress();
+    const el = $("#next-strip"); if (el) el.outerHTML = nextStrip();
+  }, 5000);
   const ago = (t) => { const s = Math.round((Date.now() - t) / 1000); return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`; };
   function startEta(from) { S.eta = { t0: Date.now(), from }; }
   function etaText(p) {
@@ -507,8 +548,8 @@
     return [...map.values()];
   }
 
-  async function runPipeline() {
-    const d = S.data, meta = d.meta;
+  async function runPipeline(d = S.data) {
+    const meta = d.meta;
     // One tab at a time per check: a second tab running the same check doubles every call and
     // gets both throttled.
     const holder = TAB_ID;
@@ -518,7 +559,7 @@
     }
     const col = new C.Collector({ mcp: S.mcp, store: S.store, cfg: S.cfg });
     col.onWait = (t) => { logLine(t); S.progress = { ...(S.progress || {}), waiting: t, waitingAt: Date.now() }; renderProgress(); };
-    S.collector = col;
+    S.collector = col; S.runningData = d;
     const beat = setInterval(() => { S.store.lease(`lock__${meta.id}`, holder, 90000); S.store.lease(`seqlock__${meta.targetId}`, holder, 90000); meta.heartbeat = Date.now(); S.store.set(`run__${meta.id}`, meta).catch(() => {}); }, 30000);
     meta.heartbeat = Date.now();
     S.progress = { label: "Starting", done: 0, total: 1, log: [] };
@@ -726,17 +767,27 @@
           await S.store.set(`run__${meta.id}`, meta);
           logLine(`${plural(failedIdx.length, "person")} couldn't be checked in Apollo. Rechecking them now.`);
           clearInterval(beat);
-          S.collector = null;
-          return runPipeline();
+          S.collector = null; S.runningData = null;
+          return runPipeline(d);
         }
       }
       meta.status = "done"; meta.finishedAt = new Date().toISOString();
       await S.store.set(`run__${meta.id}`, meta); await col.saveBudget();
       logLine("Check finished");
-      // Automatic choices are worked out again from the final results; anything you chose yourself stays.
-      for (const [k, v] of Object.entries(S.decisions)) if (v.auto) delete S.decisions[k];
-      evaluate(); saveBucketCounts();
-      S.view = nextInGroup(meta) ? "check" : "review";
+      const cached = RUN_CACHE.get(meta.id);
+      if (S.data === d) {
+        // Automatic choices are worked out again from the final results; anything you chose yourself stays.
+        for (const [k, v] of Object.entries(S.decisions)) if (v.auto) delete S.decisions[k];
+        evaluate(); saveBucketCounts();
+        S.view = "review";
+      } else {
+        // Finished while you were reviewing another check: count its buckets for its tab, leave the screen alone.
+        if (cached) for (const [k, v] of Object.entries(cached.decisions)) if (v.auto) delete cached.decisions[k];
+        meta.buckets = bucketCountsOf(computeResult(d).people, []);
+        await S.store.set(`run__${meta.id}`, meta);
+        S.readyNext = meta.id;
+        S.toast = `Check of “${meta.targetName}” finished. It's ready to review.`;
+      }
 
     } catch (e) {
       if (e instanceof C.BudgetHit) { meta.status = "paused"; meta.resumeAt = new Date(e.resumeAt).toISOString(); logLine(`Paused at Apollo's limit. Resume after ${new Date(e.resumeAt).toLocaleTimeString()}.`); }
@@ -745,59 +796,78 @@
       try { await S.store.set(`run__${meta.id}`, meta); await col.saveBudget(); if (d.callCacheOut) await saveCallCache(d.callCacheOut); } catch { /* keep going */ }
     }
     clearInterval(beat);
-    S.collector = null;
+    S.collector = null; S.runningData = null;
     await refreshConnectors();
     await refreshRuns();
-    scheduleAutoResume();
-    scheduleRecheck();
+    scheduleAutoResume(d);
+    scheduleRecheck(d);
     render();
-    // Several sequences picked together run back to back without waiting for a click.
-    if (meta.status === "done" && nextInGroup(meta)) {
-      const n = S.queue.shift();
-      S.newRun = { seqId: n.seqId, product: n.product, steps: n.steps || [], batch: n.batch || null, groupId: n.groupId || null }; S.batchPeek = null;
-      await startRun();
-      if (!S.collector) { S.view = "review"; render(); }
-    }
+    // The next sequence (picked together, or queued) checks in the background while you review this one.
+    if (meta.status === "done" && S.queue.length && !S.collector && !S.starting) await startQueued(true);
   }
-  const nextInGroup = (meta) => !!(meta.groupId && S.queue.length && S.queue[0].groupId === meta.groupId);
+  // Starts the first queued sequence. background: keep whatever check is on screen.
+  async function startQueued(background) {
+    const n = S.queue.shift();
+    const seq = n && S.sequences && S.sequences[n.seqId];
+    if (!seq) { render(); return; }
+    const nr = { seqId: n.seqId, product: n.product, steps: n.steps || [], batch: n.batch || null, groupId: n.groupId || null };
+    S.starting = true; render();
+    try { await startRunInner(seq, nr, background); } finally { S.starting = false; render(); }
+  }
   // Per-bucket counts live on the run record, so the group switcher in Review can show them without opening each check.
+  function bucketCountsOf(people, actionLog) {
+    const out = (p) => OUT_HERE(p.targetStatus) || !!actionLog.filter((l) => l.ok && l.uid === p.uid && (l.action.startsWith("removed (") || l.action === "re-added")).pop()?.action.startsWith("removed (");
+    const b = {};
+    for (const k of BUCKETS) b[k] = people.filter((p) => p.bucket === k && !out(p)).length;
+    return b;
+  }
   function saveBucketCounts() {
     if (!S.result || !S.data || S.demo) return;
-    const meta = S.data.meta, b = {};
-    for (const k of BUCKETS) b[k] = S.result.people.filter((p) => p.bucket === k && !isOut(p)).length;
+    const meta = S.data.meta, b = bucketCountsOf(S.result.people, S.actionLog);
     if (JSON.stringify(meta.buckets || {}) === JSON.stringify(b)) return;
     meta.buckets = b;
     S.store.set(`run__${meta.id}`, meta).then(refreshRuns).then(render).catch(() => {});
   }
   // A check paused at Apollo's hourly limit picks itself back up when the limit resets.
-  let resumeTimer = null;
-  function scheduleAutoResume() {
-    clearTimeout(resumeTimer);
-    const meta = S.data && S.data.meta;
-    if (!meta || meta.status !== "paused" || !meta.resumeAt || S.collector || S.demo) return;
+  // Timers are per check, so a check finishing in the background keeps its own timer while you review another.
+  const resumeTimers = new Map(), recheckTimers = new Map();
+  function scheduleAutoResume(d = S.data) {
+    const meta = d && d.meta;
+    if (!meta || S.demo) return;
+    clearTimeout(resumeTimers.get(meta.id)); resumeTimers.delete(meta.id);
+    if (meta.status !== "paused" || !meta.resumeAt || S.runningData === d) return;
     const wait = Math.max(0, R.toMs(meta.resumeAt) - Date.now()) + 5000;
-    resumeTimer = setTimeout(() => { if (!S.collector && S.data && S.data.meta.id === meta.id && S.data.meta.status === "paused") runPipeline(); }, wait);
+    resumeTimers.set(meta.id, setTimeout(() => {
+      resumeTimers.delete(meta.id);
+      if (meta.status !== "paused") return;
+      if (S.collector) { meta.resumeAt = new Date(Date.now() + 60000).toISOString(); scheduleAutoResume(d); return; }
+      runPipeline(d);
+    }, wait));
   }
 
   // A finished check with people waiting on Apollo's limit rechecks just those people when it resets.
-  let recheckTimer = null;
-  function scheduleRecheck() {
-    clearTimeout(recheckTimer);
-    const meta = S.data && S.data.meta;
-    if (!meta || meta.status !== "done" || !meta.recheckAt || S.collector || S.demo) return;
-    if (!S.data.people.some(personFailed)) return;
+  function scheduleRecheck(d = S.data) {
+    const meta = d && d.meta;
+    if (!meta || S.demo) return;
+    clearTimeout(recheckTimers.get(meta.id)); recheckTimers.delete(meta.id);
+    if (meta.status !== "done" || !meta.recheckAt || S.runningData === d) return;
+    if (!d.people.some(personFailed)) return;
     const wait = Math.max(0, R.toMs(meta.recheckAt) - Date.now()) + 5000;
-    recheckTimer = setTimeout(() => { if (!S.collector && S.data && S.data.meta.id === meta.id) { meta.recheckAt = null; recheckFailed(); } }, wait);
+    recheckTimers.set(meta.id, setTimeout(() => {
+      recheckTimers.delete(meta.id);
+      if (S.collector) { meta.recheckAt = new Date(Date.now() + 60000).toISOString(); scheduleRecheck(d); return; }
+      meta.recheckAt = null; recheckFailed(d);
+    }, wait));
   }
   const personFailed = (p) => Object.entries(p.sourceChecks || {}).some(([k, v]) => (k === "Apollo" || k === "HubSpot contact") && v && v.state === "error");
-  async function recheckFailed() {
-    const d = S.data, meta = d.meta;
+  async function recheckFailed(d = S.data) {
+    const meta = d.meta;
     const list = d.people.map((p, k) => (personFailed(p) ? k : -1)).filter((k) => k >= 0);
     if (!list.length || S.collector) return;
     meta.retryList = list; meta.phase = "people"; meta.cursor = 0; meta.status = "running";
     await S.store.set(`run__${meta.id}`, meta);
-    S.view = "check";
-    runPipeline();
+    if (S.data === d) S.view = "check";
+    runPipeline(d);
   }
 
   // The calendar index is saved with the check, so a resume never reads the whole calendar again.
@@ -827,7 +897,11 @@
 
   // ---------- evaluate ----------
   function evaluate() {
-    const d = S.data, meta = d.meta;
+    S.result = computeResult(S.data);
+    for (const p of S.result.people) if (!S.decisions[p.uid]) S.decisions[p.uid] = { action: defaultAction(p), auto: true };
+  }
+  function computeResult(d) {
+    const meta = d.meta;
     const companySources = [];
     const personExtra = {};
     for (const found of Object.values(d.companyFound || {})) {
@@ -853,8 +927,7 @@
     const callSeqs = meta.callSequences && meta.callSequences.length ? meta.callSequences : R.callSeqsOf(S.cfg, meta.product);
     const cfg = { ...S.cfg, callSequences: { ...S.cfg.callSequences, [meta.product]: callSeqs } };
     const res = R.evaluateRun({ cfg, now: Date.now(), target: { id: meta.targetId, name: meta.targetName }, sequences: d.sequences, product: meta.product, targetEmailOnly: meta.targetEmailOnly, people, colleagues: d.colleagues || [], companySources });
-    S.result = { people: res.people, ctx: { cfg, sequences: d.sequences, target: { id: meta.targetId, name: meta.targetName } }, unavailable };
-    for (const p of res.people) if (!S.decisions[p.uid]) S.decisions[p.uid] = { action: defaultAction(p), auto: true };
+    return { people: res.people, ctx: { cfg, sequences: d.sequences, target: { id: meta.targetId, name: meta.targetName } }, unavailable };
   }
   // Overlay the last "Check live status" read on what the check saw: each re-read contact record's
   // enrollments replace the stored ones, and the checked sequence's status/step come from them.
@@ -1054,6 +1127,7 @@
       const fresh = S.actionLog.slice(logStart);
       await recordHistory(fresh.map((l) => ({ at: l.at, name: l.name, company: l.company || "", email: l.email || "", contactId: l.contactId, action: l.action, ok: l.ok, msg: l.msg || "", reason: l.reason || "",
         sequenceId: meta.targetId, sequenceName: meta.targetName, runId: meta.id, via: "Apply" })));
+      if (fresh.some((l) => l.ok)) S.lastApply = { at: new Date().toISOString(), runId: meta.id, name: meta.targetName };
       const okN = new Set(fresh.filter((l) => l.ok).map((l) => l.uid)).size, badN = new Set(fresh.filter((l) => !l.ok).map((l) => l.uid)).size;
       S.toast = `${{ removeHere: "Taken out", finishElsewhere: "Other sequences updated", moveTo: "Moved" }[kind] || "Done"}: ${peopleN(okN)}${badN ? ` · ${badN} failed (see below)` : ""}.`;
       S.applying = false; await saveDecisions(); render();
@@ -1248,7 +1322,7 @@
       <div class="side-conn"><button class="eyebrow src-toggle" data-act="toggle-sources" aria-expanded="${S.sourcesOpen}">Sources <span class="src-sum">${S.sourcesOpen ? "▾" : `▸ ${C.MANIFEST.filter((m) => connState(m.server).key === "ok").length}/${C.MANIFEST.length} on`}</span></button>${S.sourcesOpen ? `<ul>${conns}</ul>` : ""}${needAllow ? `<button class="btn sm block" data-act="allow-all">${icon("plug")}Allow all sources</button>` : ""}</div>
       ${S.demo ? "" : `<div class="side-actor"><span class="avatar sm">${esc(initials(S.actor ? S.actor.name : "?"))}</span><div><div class="eyebrow">Using as</div><div class="actor-name">${esc(S.actor ? S.actor.name : "Not chosen")}</div></div><button class="link" data-act="actor-change">Change</button></div>`}</aside>`;
   }
-  const isLive = (r) => S.collector && S.data && S.data.meta.id === r.id;
+  const isLive = (r) => !!(S.collector && S.runningData && S.runningData.meta.id === r.id);
   const liveElsewhere = (r) => r.status === "running" && !isLive(r) && r.heartbeat && Date.now() - r.heartbeat < 120000;
   const stepsText = (steps) => (steps && steps.length ? `${steps.length === 1 ? "step" : "steps"} ${steps.join(", ")}` : "all steps");
   function seqSteps(seq) {
@@ -1326,8 +1400,8 @@
           ${stepPicker(pick)}
           <ul class="checklist">${checklist.map(([ok, k, v, act]) => `<li class="${ok ? "ok" : "warn"}">${icon(ok ? "check" : "alert")}<div><strong>${k}</strong><span>${esc(v)}</span>${act}</div></li>`).join("")}</ul>
           <p class="note">Only people still active or paused in the sequence are checked. A check uses 0 Apollo credits: every lookup is a free read. Each person takes about one Apollo call, plus a few shared bulk reads per check. Apollo allows about 400 calls an hour, so a big sequence may pause at that limit and pick up on its own where it stopped.</p>` : ""}
-        ${(pick && !S.multi) || S.queue.length ? `<div class="queue"><div class="queue-head"><span class="lbl inline-lbl">Queue</span>${pick && !S.queue.some((q) => q.seqId === pick.id) && !(running && S.data && S.data.meta.targetId === pick.id) ? `<button class="btn sm" data-act="queue-add">${running ? "Check this one next" : "＋ Add to queue"}</button>` : ""}</div>
-          ${S.queue.length ? `<ol class="queue-list">${S.queue.map((q, i) => `<li><span>${esc(seqName(q.seqId))}</span><span class="muted small">${productLabel(q.product)}${q.steps && q.steps.length ? ` · ${esc(stepsText([...q.steps].sort((a, b) => a - b)))}` : ""}${q.batch ? ` · batch added ${esc(batchWhen(q.batch))}` : ""}</span><button class="icon-btn" data-act="queue-del" data-i="${i}" aria-label="Remove ${esc(seqName(q.seqId))} from the queue">${icon("x")}</button></li>`).join("")}</ol><p class="muted small">Each one opens in Review when it's done, so you can approve Remove or Keep. Then "Check next" starts the next.</p>` : `<p class="muted small">Add sequences here to check them one after another.</p>`}</div>` : ""}
+        ${(pick && !S.multi) || S.queue.length ? `<div class="queue"><div class="queue-head"><span class="lbl inline-lbl">Queue</span>${pick && !S.queue.some((q) => q.seqId === pick.id) && !(running && S.runningData && S.runningData.meta.targetId === pick.id) ? `<button class="btn sm" data-act="queue-add">${running ? "Check this one next" : "＋ Add to queue"}</button>` : ""}</div>
+          ${S.queue.length ? `<ol class="queue-list">${S.queue.map((q, i) => `<li><span>${esc(seqName(q.seqId))}</span><span class="muted small">${productLabel(q.product)}${q.steps && q.steps.length ? ` · ${esc(stepsText([...q.steps].sort((a, b) => a - b)))}` : ""}${q.batch ? ` · batch added ${esc(batchWhen(q.batch))}` : ""}</span><button class="icon-btn" data-act="queue-del" data-i="${i}" aria-label="Remove ${esc(seqName(q.seqId))} from the queue">${icon("x")}</button></li>`).join("")}</ol><p class="muted small">The first opens in Review when it's done. The next one checks in the background while you review, and Next sequence opens it.</p>` : `<p class="muted small">Add sequences here to check them one after another.</p>`}</div>` : ""}
         ${S.multi ? "" : `${unfinished ? `<div class="resume-box">${icon("play")}<div><strong>This sequence has a check in progress.</strong><span>${esc(phaseLabel(unfinished))}. Resuming keeps everything already checked, so it's much faster than starting over.</span></div></div>` : ""}
         <div class="card-foot">${unfinished ? `<button class="btn ghost" data-act="start-run" ${running || !product ? "disabled" : ""}>Start over</button><button class="btn primary lg" data-act="resume-run" data-id="${esc(unfinished.id)}" ${running ? "disabled" : ""}>${icon("play")}Resume check</button>`
           : `<button class="btn primary lg" data-act="start-run" ${!pick || running || !product || S.starting ? "disabled" : ""}>${icon("play")}${S.starting ? "Starting…" : "Start check"}</button>`}</div>`}`}
@@ -1348,7 +1422,7 @@
         return `<li class="${on ? "on" : ""}"><label><input type="checkbox" data-act="multi-seq" data-id="${esc(s.id)}" ${on ? "checked" : ""}><span class="ml-name">${esc(s.name)}${s.active ? "" : ` <span class="muted">(inactive)</span>`}</span></label>${on ? productChips(prod, "multi-product", `data-id="${esc(s.id)}"`) : `<span class="muted small">${esc(productLabel(prod))}</span>`}</li>`; }).join("")}</ul>
       ${n > 1 && est ? `<div class="batch-box ${hrs > 1 ? "warn" : "ok"}">${icon(hrs > 1 ? "alert" : "check")}<div><strong>About ${peopleN(est)} across ${n} sequences</strong><span>${hrs > 1 ? `That's more than Apollo's hourly limit (about 400 calls), so this takes about ${hrs} hours. It pauses at the limit and carries on by itself while this page is open. Results are just as accurate; it only takes longer.` : "Fits inside one hour of Apollo calls."} Estimate from Apollo's scheduled count, so the real number may differ.</span></div></div>` : ""}
       ${noProd.length ? `<p class="warn small">Pick a product for ${noProd.map((id) => `“${esc(S.sequences[id].name)}”`).join(", ")} before starting.</p>` : ""}
-      <p class="note">Each sequence gets its own check, run one after another without waiting. Everyone still active or paused is checked, on every step. Set the product for each ticked sequence: Dynamics 365, M365 / Azure, or both. It's remembered per sequence. When they're all done, Review has a tab per sequence with its own Remove, Review, Keep and Conflicts, and you apply each one on its own. Apollo's hourly limit is shared, so a long list may pause and pick up on its own.</p>
+      <p class="note">Each sequence gets its own check, run one after another without waiting. Everyone still active or paused is checked, on every step. Set the product for each ticked sequence: Dynamics 365, M365 / Azure, or both. It's remembered per sequence. The first opens in Review as soon as it's done while the rest keep checking in the background. Each sequence gets a tab with its own Finish, Review, Keep and Conflicts, and you apply each one on its own. Apollo's hourly limit is shared, so a long list may pause and pick up on its own.</p>
       <div class="card-foot"><button class="btn primary lg" data-act="multi-start" ${n < 1 || noProd.length || running || S.starting ? "disabled" : ""}>${icon("play")}${S.starting ? "Starting…" : n > 1 ? `Check ${n} sequences` : "Start check"}</button></div>
     </div>`;
   }
@@ -1418,7 +1492,7 @@
     return "Just started";
   }
   function progressCard() {
-    const meta = S.data && S.data.meta;
+    const meta = (S.runningData || S.data) && (S.runningData || S.data).meta;
     if (!meta) return `<div id="progress"></div>`;
     const p = S.progress || {};
     const pct = p.total ? Math.round((p.done / p.total) * 100) : 0;
@@ -1535,13 +1609,14 @@
     const runs = S.runs.filter((r) => r.groupId === g).sort((a, b) => (a.createdAt || "").localeCompare(b.createdAt || ""));
     const waiting = S.queue.filter((q) => q.groupId === g);
     if (runs.length + waiting.length < 2) return "";
-    const cur = S.data.meta.id;
-    const SHORT = { REMOVE: "Remove", REVIEW: "Review", KEEP: "Keep", CONFLICTS: "Conflicts" };
+    const cur = S.opening ? S.opening.id : S.data.meta.id;
+    const SHORT = { REMOVE: "Finish", REVIEW: "Review", KEEP: "Keep", CONFLICTS: "Conflicts" };
     const tab = (r) => {
       const on = r.id === cur, b = r.buckets;
-      const sub = r.status !== "done" ? esc(r.status === "running" ? "Checking now" : r.status === "paused" ? "Paused" : r.status === "error" ? "Stopped on an error" : "Not finished")
+      const p = S.progress || {}, liveRun = isLive(r);
+      const sub = r.status !== "done" ? esc(liveRun ? `Checking now${p.total ? ` · ${Math.round((p.done / p.total) * 100)}%` : ""}` : r.status === "running" ? "Checking now" : r.status === "paused" ? "Paused" : r.status === "error" ? "Stopped on an error" : "Not finished")
         : b ? BUCKETS.map((k) => `<span class="gt-n gt-${k.toLowerCase()}">${b[k] || 0} ${SHORT[k]}</span>`).join("") : "Open to count";
-      return `<button class="group-tab ${on ? "on" : ""}" ${r.status === "done" ? `data-act="open-run" data-id="${esc(r.id)}"` : "disabled"} aria-current="${on}"><span class="gt-name">${esc(r.targetName)}</span><span class="gt-sub">${sub}</span></button>`;
+      return `<button class="group-tab ${on ? "on" : ""}" ${r.status === "done" || liveRun ? `data-act="open-run" data-id="${esc(r.id)}"` : "disabled"} aria-current="${on}"><span class="gt-name">${esc(r.targetName)}</span><span class="gt-sub">${sub}</span></button>`;
     };
     const total = BUCKETS.map((k) => [k, runs.reduce((a, r) => a + ((r.buckets && r.buckets[k]) || 0), 0)]);
     return `<section class="group-bar" aria-label="Sequences checked together">
@@ -1549,7 +1624,27 @@
       <div class="group-tabs">${runs.map(tab).join("")}${waiting.map((q) => `<button class="group-tab" disabled><span class="gt-name">${esc(seqName(q.seqId))}</span><span class="gt-sub">Waiting</span></button>`).join("")}</div>
     </section>`;
   }
+  // What comes after this check: the one checking in the background, or one that finished and waits for review.
+  function nextStrip() {
+    const cur = S.data && S.data.meta;
+    const bg = S.runningData && S.runningData !== S.data ? S.runningData.meta : null;
+    if (bg) {
+      const p = S.progress || {}, pct = p.total ? Math.round((p.done / p.total) * 100) : 0;
+      return `<div class="notice next-strip" id="next-strip">${icon("play")}<div><strong>Checking next: ${esc(bg.targetName)}${p.total ? ` · ${pct}%` : ""}</strong><span>Keep reviewing here. It opens when you click Next sequence once it's done.${S.queue.length ? ` ${plural(S.queue.length, "more")} after it.` : ""}</span></div><button class="btn" data-act="open-run" data-id="${esc(bg.id)}">Watch it</button></div>`;
+    }
+    const ready = S.readyNext && (!cur || S.readyNext !== cur.id) ? S.runs.find((r) => r.id === S.readyNext) : null;
+    if (ready) return `<div class="notice next-strip ready">${icon("check")}<div><strong>${esc(ready.targetName)} is checked</strong><span>${ready.buckets ? BUCKETS.map((k) => `${ready.buckets[k] || 0} ${BUCKET_INFO[k].title}`).join(" · ") : "Ready to review"}</span></div><button class="btn primary" data-act="open-run" data-id="${esc(ready.id)}">Next sequence</button></div>`;
+    return "";
+  }
+  // A check that read Apollo before you applied changes in another one can show people you've since taken out.
+  function staleNote() {
+    const cur = S.data && S.data.meta, la = S.lastApply;
+    if (!cur || !la || la.runId === cur.id || R.toMs(cur.createdAt) > R.toMs(la.at)) return "";
+    if (cur.liveAt && R.toMs(cur.liveAt) > R.toMs(la.at)) return "";
+    return `<div class="notice">${icon("alert")}<div><strong>This check read Apollo before you applied changes in “${esc(la.name)}”</strong><span>Anyone you finished there can still show here as active in it. Check live status (0 credits) to bring it up to date.</span></div><button class="btn" data-act="check-live" ${S.live || S.collector ? "disabled" : ""} ${S.collector ? `title="Available when the check that's running finishes"` : ""}>${S.live ? esc(S.live) : "Check live status"}</button></div>`;
+  }
   function viewReview() {
+    if (S.opening) return `${groupTabs()}<div class="empty-state opening" role="status">${icon("review")}<p>Opening ${esc(S.opening.name || "the check")}…</p></div>`;
     if (!S.result) return `<div class="empty-state">${icon("review")}<p>Run a check first.</p></div>`;
     const all = S.result.people;
     const counts = Object.fromEntries(BUCKETS.map((b) => [b, all.filter((p) => p.bucket === b && !isOut(p)).length]));
@@ -1567,7 +1662,7 @@
     const fuAll = all.filter((p) => !isOut(p) && marksOf(p).any).length;
     const failedN = S.data.people.filter(personFailed).length;
     return `${groupTabs()}${productBar()}${failedN && !S.demo ? `<div class="alert">${icon("alert")}<div><strong>${plural(failedN, "person")} still need their Apollo calls checked</strong><span>${S.data.meta.recheckAt && R.toMs(S.data.meta.recheckAt) > Date.now() ? `Apollo's hourly limit was reached. Everything else about them is checked. They're rechecked automatically at ${new Date(S.data.meta.recheckAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} while this page is open, and they stay in Review until then.` : "Apollo couldn't be reached for them during this check. They're in Review until they're rechecked."}</span><div class="row-gap mt"><button class="btn primary" data-act="recheck-failed" ${S.collector ? "disabled" : ""}>Recheck ${plural(failedN, "person")}</button></div></div></div>` : ""}${S.result.unavailable.length ? `<details class="notice">${icon("alert")}<summary>Not read on this run (${S.result.unavailable.length})</summary><ul>${S.result.unavailable.map((u) => `<li><strong>${esc(u.source)}</strong> ${esc(u.reason)}</li>`).join("")}</ul></details>` : ""}
-${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play")}<div><strong>Next in the queue: ${esc(seqName(S.queue[0].seqId))}</strong><span>When you've decided Remove or Keep here (and applied it), check the next one. This check stays saved under Past checks.</span></div><button class="btn primary" data-act="queue-next">Check next</button></div>` : ""}
+${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<div class="notice queue-next">${icon("play")}<div><strong>Next in the queue: ${esc(seqName(S.queue[0].seqId))}</strong><span>When you've decided Finish or Keep here (and applied it), check the next one. This check stays saved under Past checks.</span></div><button class="btn primary" data-act="queue-next">Check next</button></div>` : ""}
       <div class="buckets" role="tablist" aria-label="Buckets">${BUCKETS.map((b) => `<button role="tab" class="bucket b-${b} ${f.bucket === b ? "on" : ""}" data-act="bucket" data-b="${b}" aria-selected="${f.bucket === b}"><span class="b-count">${counts[b]}</span><span class="b-name">${BUCKET_INFO[b].title}</span><span class="b-help">${BUCKET_INFO[b].help}</span>${(() => { const n = all.filter((p) => p.bucket === b && !isOut(p) && marksOf(p).any).length; return n ? `<span class="b-fu">${n} follow up or disposition</span>` : ""; })()}</button>`).join("")}</div>
       ${alreadyOutPanel()}
       <div class="toolbar">
@@ -1603,6 +1698,16 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
     const on = S.filters.sort === k;
     return `<th class="${cls}" aria-sort="${on ? (S.filters.dir === "asc" ? "ascending" : "descending") : "none"}"><button class="sort ${on ? "on" : ""}" data-act="sort" data-k="${k}">${label}${on ? (S.filters.dir === "asc" ? " ↑" : " ↓") : ""}</button></th>`;
   }
+  // When a finding happened, worded for what the date is. Undated findings (a stage, an email status,
+  // a product-fit read) describe the person as of the check, so they show no date.
+  function whenOf(f) {
+    if (!f || !f.at) return "";
+    const t = R.toMs(f.at); if (!t) return "";
+    const days = Math.floor((Date.now() - t) / 86400000);
+    const ago = days < 0 ? "upcoming" : days === 0 ? "today" : `${days}d ago`;
+    const verb = f.rule === 12 || f.rule === 13 || f.rule === 14 ? "Added " : f.rule === 11 ? "Ended " : "";
+    return `${verb}${fmtDate(f.at)} · ${ago}`;
+  }
   function rowHtml(p) {
     const d = S.decisions[p.uid] || {};
     const more = p.findings.length - 1;
@@ -1614,7 +1719,7 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
       <td class="cb"><input type="checkbox" data-act="sel" data-uid="${esc(p.uid)}" aria-label="Select ${esc(p.name)}" ${S.selected.has(p.uid) ? "checked" : ""}></td>
       <td><div class="who"><span class="avatar">${esc(initials(p.name || p.email))}</span><div><button class="person" data-act="open" data-uid="${esc(p.uid)}">${esc(p.name || p.email)}</button><div class="sub">${esc(p.title)}${p.title && p.company ? " · " : ""}${esc(p.company)}</div>${p.companyPick ? `<span class="tag ok">Best at company</span>` : ""}${isRemoved(p.uid) ? `<span class="tag bad">Removed in Apollo</span>` : OUT_HERE(p.targetStatus) ? `<span class="tag" title="${esc([p.targetReason, p.targetFinishedAt ? fmtDate(p.targetFinishedAt) : ""].filter(Boolean).join(" · "))}">${esc(OUT_STATUS[p.targetStatus] || p.targetStatus)} in Apollo · left as is</span>` : ""}${otherSeqTags(p)}${marksHtml(fm)}</div></div></td>
       <td><span class="status s-${p.status}">${esc(R.STATUS_LABEL[p.status])}</span></td>
-      <td class="why">${f0 ? `<span class="rule-chip" title="${esc(R.RULE_LABEL[f0.rule])}">${f0.rule}</span>` : ""}${esc(why)}${more > 0 ? ` <button class="link small" data-act="open" data-uid="${esc(p.uid)}">+${more} more</button>` : ""}</td>
+      <td class="why">${f0 ? `<span class="rule-chip" title="${esc(R.RULE_LABEL[f0.rule])}">${f0.rule}</span>` : ""}${esc(why)}${more > 0 ? ` <button class="link small" data-act="open" data-uid="${esc(p.uid)}">+${more} more</button>` : ""}${whenOf(f0) ? `<div class="sub why-when">${esc(whenOf(f0))}</div>` : ""}</td>
       <td class="num">${p.totals.touchpoints}<div class="sub">${p.totals.sequences ? plural(p.totals.sequences, "seq") : ""}${p.totals.furthestLabel ? ` · ${esc(p.totals.furthestLabel)}` : ""}</div></td>
       <td class="num">${p.totals.lastTouch ? `${fmtDate(p.totals.lastTouch)}<div class="sub">${p.totals.daysSince}d ago</div>` : "—"}</td>
       <td><div class="quick" role="group" aria-label="Decision for ${esc(p.name)}">
@@ -1712,7 +1817,7 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
             <p class="sub">${d.mode === "remove" ? "Deletes the enrollment and its history in this sequence. Can't be undone." : "Stops their remaining steps. They show as finished and their history stays."}</p></div>` : ""}
           <label class="field"><span>Note</span><textarea id="d-note" class="input" rows="2" data-act="dfield" data-uid="${esc(p.uid)}" data-k="note">${esc(d.note || "")}</textarea></label></section>
         ${sequencesPanel(p, d)}
-        <section class="panel-s"><h3>Why</h3>${p.findings.length ? `<ul class="findings">${p.findings.map((f) => `<li class="f-${f.effect}"><div class="f-top"><span class="rule-chip">${f.rule}</span><strong>${esc(R.RULE_LABEL[f.rule])}</strong><span class="eff e-${f.effect}">${f.effect === "remove" ? "Remove" : f.effect === "conflict" ? "Conflict" : "Review"}</span></div><p>${esc(f.reason)}</p><div class="sub">${esc(f.source)}${f.at ? ` · ${fmtDate(f.at)}` : ""}${f.basis ? ` · matched on ${esc(f.basis)}` : ""}${safeUrl(f.link) ? ` · ${link(f.link, "Open record")}` : ""}</div></li>`).join("")}</ul>` : `<p class="muted">Nothing found in any checked source.</p>`}
+        <section class="panel-s"><h3>Why</h3>${p.findings.length ? `<ul class="findings">${p.findings.map((f) => `<li class="f-${f.effect}"><div class="f-top"><span class="rule-chip">${f.rule}</span><strong>${esc(R.RULE_LABEL[f.rule])}</strong><span class="eff e-${f.effect}">${f.effect === "remove" ? "Finish" : f.effect === "conflict" ? "Conflict" : "Review"}</span></div><p>${esc(f.reason)}</p><div class="sub">${whenOf(f) ? `<strong class="why-when">${esc(whenOf(f))}</strong> · ` : ""}${esc(f.source)}${f.basis ? ` · matched on ${esc(f.basis)}` : ""}${safeUrl(f.link) ? ` · ${link(f.link, "Open record")}` : ""}</div></li>`).join("")}</ul>` : `<p class="muted">Nothing found in any checked source.</p>`}
           ${(p.notChecked || []).length ? `<p class="sub">Not checked: ${esc(p.notChecked.join(", "))}</p>` : ""}</section>
         <section class="panel-s"><h3>Totals</h3><div class="stats">
           ${stat("Sequences", t.sequences)}${stat("Furthest step", t.furthestLabel || "—", t.furthest && t.furthest.sequenceName)}${stat("Calls", t.calls, `${t.callsConnected} connected`)}${stat("Emails sent", t.emailsSent, `${t.emailsOpened} opened · ${t.emailsReplied} replied`)}
@@ -1794,10 +1899,10 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
       const already = rmAll.filter(([id]) => sk.takenOut.has(id) || S.actionLog.some((l) => l.ok && l.contactId === id && l.action.startsWith("removed ("))).length;
       const rm = rmAll.filter(([id]) => !(sk.takenOut.has(id) || S.actionLog.some((l) => l.ok && l.contactId === id && l.action.startsWith("removed ("))));
       const rmHere = rm.filter(([id]) => inList.has(id)).length, rv = [...rules.by.values()].filter((v) => v.bucket !== "REMOVE").length;
-      rulesCard = `<section class="card rules-card"><div class="card-head"><div><h2>Clean by the rules</h2><p class="muted">From the rules check of ${fmtDate(rules.at)}: <strong>${peopleN(rm.length)}</strong> still to remove (contact made, not interested, a client, already in another system)${already ? `, ${already} already taken out` : ""}, ${rv} to review.${rm.length > rmHere ? ` ${rm.length - rmHere} of the removes have no open task here; take them out from Review → Apply.` : ""}</p></div>
-        <div class="skip-tools"><button class="btn" data-act="view" data-v="review">Open the review</button><button class="btn primary" data-act="skip-pick-rules" ${rmHere && !busy ? "" : "disabled"}>${rmHere ? `Pick the ${rmHere} rule removes` : "No rule removes left here"}</button></div></div></section>`;
+      rulesCard = `<section class="card rules-card"><div class="card-head"><div><h2>Clean by the rules</h2><p class="muted">From the rules check of ${fmtDate(rules.at)}: <strong>${peopleN(rm.length)}</strong> still to finish (contact made, not interested, a client, already in another system)${already ? `, ${already} already taken out` : ""}, ${rv} to review.${rm.length > rmHere ? ` ${rm.length - rmHere} of them have no open task here; take them out from Review → Apply.` : ""}</p></div>
+        <div class="skip-tools"><button class="btn" data-act="view" data-v="review">Open the review</button><button class="btn primary" data-act="skip-pick-rules" ${rmHere && !busy ? "" : "disabled"}>${rmHere ? `Pick the ${rmHere} to finish` : "None left here to finish"}</button></div></div></section>`;
     } else {
-      rulesCard = `<section class="card rules-card"><div class="card-head"><div><h2>Clean by the rules</h2><p class="muted">Check everyone in this sequence against every source first (calls, replies, HubSpot, Switchboard, Echo, Outlook, clients). Anyone the rules say to remove gets marked here so you can take them out in one go.</p></div>
+      rulesCard = `<section class="card rules-card"><div class="card-head"><div><h2>Clean by the rules</h2><p class="muted">Check everyone in this sequence against every source first (calls, replies, HubSpot, Switchboard, Echo, Outlook, clients). Anyone the rules say to finish gets marked here so you can take them out in one go.</p></div>
         <div class="skip-tools">${lastRun ? `<button class="btn" data-act="open-run" data-id="${esc(lastRun.id)}">Open last check (${fmtDate(lastRun.finishedAt || lastRun.createdAt)})</button>` : ""}<button class="btn primary" data-act="skip-run-check">${icon("play")}Run the rules on this sequence</button></div></div></section>`;
     }
     const tagFor = (id) => { const r = rules && rules.by.get(id); if (!r) return ""; const [cls, txt] = RULE_TAG[r.bucket]; return ` <span class="tag ${cls}" title="${esc(r.reason)}">${txt}</span>`; };
@@ -1805,7 +1910,7 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
       const n = g.tasks.filter((x) => sk.sel.has(x.id)).length, allOn = n === g.tasks.length, open = sk.open.has(g.key);
       return `<tr class="${n ? "sel" : ""}"><td class="chk"><input type="checkbox" data-act="skip-group" data-g="${esc(g.key)}" ${allOn ? "checked" : ""} ${n && !allOn ? 'data-mixed="1"' : ""} aria-label="Select all of step ${esc(g.step)} ${esc(g.typeLabel)}"></td>
         <td><strong>Step ${esc(g.step ?? "?")}</strong></td><td>${esc(g.typeLabel)}</td><td class="num">${g.tasks.length}</td><td class="num">${g.overdue ? `<span class="tag bad">${g.overdue}</span>` : "0"}</td><td>${fmtDate(g.earliest)}</td>
-        <td class="num">${n ? `${n} picked` : ""}${rules ? (() => { const k = g.tasks.filter((x) => (rules.by.get(x.contactId) || {}).bucket === "REMOVE").length; return k ? ` <span class="tag bad">${k} rule removes</span>` : ""; })() : ""}</td><td><button class="link" data-act="skip-expand" data-g="${esc(g.key)}" aria-expanded="${open}">${open ? "Hide people" : "Show people"}</button></td></tr>
+        <td class="num">${n ? `${n} picked` : ""}${rules ? (() => { const k = g.tasks.filter((x) => (rules.by.get(x.contactId) || {}).bucket === "REMOVE").length; return k ? ` <span class="tag bad">${k} to finish</span>` : ""; })() : ""}</td><td><button class="link" data-act="skip-expand" data-g="${esc(g.key)}" aria-expanded="${open}">${open ? "Hide people" : "Show people"}</button></td></tr>
         ${open ? `<tr class="sub-row"><td></td><td colspan="7"><ul class="names skip-names">${g.tasks.map((x) => `<li><label class="inline"><input type="checkbox" data-act="skip-one" data-id="${esc(x.id)}" ${sk.sel.has(x.id) ? "checked" : ""}> ${esc(x.name)}</label>${tagFor(x.contactId)}<span class="sub">due ${fmtDate(x.dueDate)}${x.overdue ? " · overdue" : ""} · ${link(x.link, "Apollo ↗")}</span></li>`).join("")}</ul></td></tr>` : ""}`;
     }).join("");
     return picker + rulesCard + `<div class="metrics">${metric("Open tasks", all.length)}${metric("Overdue", overdue)}${metric("Steps with tasks", new Set(all.map((t) => t.step)).size)}${metric("Picked", sel.length)}</div>
@@ -2601,7 +2706,7 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
     const groups = [...new Set(R.RULES.map((r) => r.group))];
     const off = new Set((S.cfg.disabledRules || []).map(Number));
     const effLabel = { remove: "Removes", review: "Flags for review", conflict: "Flags a conflict" };
-    return `<div class="card rules-intro"><div class="legend"><span><span class="eff e-remove">Removes</span> out of this sequence</span><span><span class="eff e-review">Flags for review</span> you decide</span><span><span class="eff e-conflict">Flags a conflict</span> already being worked elsewhere</span></div>
+    return `<div class="card rules-intro"><div class="legend"><span><span class="eff e-remove">Finishes</span> out of this sequence</span><span><span class="eff e-review">Flags for review</span> you decide</span><span><span class="eff e-conflict">Flags a conflict</span> already being worked elsewhere</span></div>
       <p class="muted">Every rule checks the person and their company. A source that can't be reached is shown as “not checked” on every row it would have covered, never skipped silently.${S.result ? ` Hit counts are from the open check on “${esc(S.data.meta.targetName)}”.` : ""}</p></div>
       ${groups.map((g) => `<section class="rule-group"><h2 class="group-title">${esc(g)}</h2><div class="rule-list">${R.RULES.filter((r) => r.group === g).map((r) => {
         const on = !off.has(r.id);
@@ -2618,8 +2723,8 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
   function outcomeTable() {
     const o = S.cfg.outcomes;
     const keepNote = "Keep · touched, unless the call note shows they spoke";
-    const rows = [["meetingBooked", "Remove · Live"], ["infoRequested", "Remove · Live"], ["callBack", "Remove · Live"], ["pendingReview", "Remove · Live"], ["notInterested", "Remove · Closed"], ["doNotContact", "Remove · Closed"],
-      ["wrongNumber", S.cfg.wrongNumber === "remove" ? "Remove" : "Review"], ["gatekeeper", keepNote], ["leftVoicemail", keepNote], ["noAnswer", keepNote]];
+    const rows = [["meetingBooked", "Finish · Live"], ["infoRequested", "Finish · Live"], ["callBack", "Finish · Live"], ["pendingReview", "Finish · Live"], ["notInterested", "Finish · Closed"], ["doNotContact", "Finish · Closed"],
+      ["wrongNumber", keepNote], ["gatekeeper", keepNote], ["leftVoicemail", keepNote], ["noAnswer", keepNote]];
     return `<table class="mini outcomes"><thead><tr><th>Apollo outcome</th><th>What happens</th></tr></thead><tbody>${rows.map(([k, v]) => `<tr><td>${esc(S.cfg.outcomeLabels[o[k]] || k)}</td><td>${esc(v)}</td></tr>`).join("")}<tr><td>No disposition</td><td>Decided by the call note and duration (rule 2)</td></tr></tbody></table>`;
   }
   function param(key) {
@@ -2651,6 +2756,7 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
     ["v37", "Dec 8, 2026", ["Generator: How it closes is a choice under Tune: Open statement, Statement + question, Question (the default), Soft offer, or Propose a call. The rules panel shows the exact wording each one adds.", "Generator: Length is defined in words. Short is 50 to 70 words in two short paragraphs, Standard is 70 to 90 words in three, and both replace any word count the starting prompt sets. As is keeps the starting prompt's own limit and shows it, read from the prompt itself."]],
     ["v36", "Dec 8, 2026", ["Generator: Copy system prompt and Copy full user prompt buttons on the generated version, alongside Copy all.", "Generator: the generated version now shows read only. Edit opens edit mode: the subject and system prompt as text, and the user prompt by paragraph (edit, swap, remove, add) or as one block. Hand edits are what Copy and Save as draft use, and what the Generation audit records. Changing the angle or Tune doesn't overwrite them; Rebuild from settings drops them."]],
     ["v35", "Dec 8, 2026", ["Generator: a Generation audit under the Generator. Every time a version is saved as a draft or copied, an entry is kept with the date and time, who made it, what it was aimed at (each angle and its wording at the time), the starting prompt, the Tune settings, the subject, and the exact system and user prompts. Filter by what it was aimed at. Entries can't be edited or deleted."]],
+    ["v49", "Dec 10, 2026", ["Faster between sequences: a check opens with all its saved parts read at once, stays in memory once opened (switching back is instant), and the other checks in a group load quietly in the background. Opening shows \"Opening…\" right away instead of the old check.", "The next sequence (queued, or picked together) now checks in the background as soon as the current one finishes, while you review. Review shows its progress, then a Next sequence button when it's done. It never replaces the check you're on.", "A check that read Apollo before you applied changes in another one says so, with Check live status (0 credits) to bring it up to date.", "Why shows the date of each finding and how long ago (the call, email, meeting or deal date, or when they were added to the other sequence). Undated findings, like an Apollo stage or email status, describe the person as of the check.", "Wrong number never finishes anyone: it counts as a touch, like a voicemail. The Remove / Review setting for it is gone.", "The take-out bucket is now called Finish, since finishing is what it does. Remove still means deleting the enrollment."]],
     ["v48", "Dec 10, 2026", ["Both products: each product's live call sequences are now worked out on their own (picked in Settings, else found automatically) and combined. Before, picking call sequences for one product in Settings hid the other product's automatic ones. Run a check lists the call sequences for each product when both are set."]],
     ["v47", "Dec 10, 2026", ["Product can be Dynamics 365, M365 / Azure, or both, ticked per sequence on Run a check (also per sequence in Pick several). With both, notes about either product fit (rule 17), and the live call sequences for both products count (rules 13 and 14). The choice is remembered per sequence. It can be changed on Review for a check already run: everyone is sorted again from what was already read, and any newly added live call sequence is read first (free, 0 credits). A name that mentions both, like M365//Dynamics, starts as both."]],
     ["v46", "Dec 10, 2026", ["Run a check: Pick several lets you tick more than one sequence and check them all in one go. Each sequence still gets its own full check, run one after another without waiting for a click. You see an estimate of how many people that is, and how long Apollo's hourly limit makes it take. Review then has a tab per sequence with its own Remove, Review, Keep and Conflicts counts, plus the totals across all of them. You apply each sequence on its own."]],
@@ -2741,7 +2847,7 @@ ${["START-HERE.md", ...zipFiles(id).map((f) => f.name)].map((n) => `- ${n}`).joi
     return `<div class="docs">
       <nav class="card doc-toc" aria-label="On this page"><div class="eyebrow">On this page</div>${toc.map(([id, l]) => `<a href="#doc-${id}" data-act="doc-jump" data-id="doc-${id}">${esc(l)}</a>`).join("")}</nav>
       <div class="doc-body">
-      ${sec("what", "What it is", `<p>Sequence Hygiene cleans live Apollo sequences. Pick a sequence and every live contact in it, and their company, is checked against Apollo, HubSpot, Echo, Switchboard and Outlook. Each person lands in a bucket with the reason, you decide Remove or Keep, and nothing is written to Apollo until you confirm a list naming every person affected.</p>
+      ${sec("what", "What it is", `<p>Sequence Hygiene cleans live Apollo sequences. Pick a sequence and every live contact in it, and their company, is checked against Apollo, HubSpot, Echo, Switchboard and Outlook. Each person lands in a bucket with the reason, you decide Finish or Keep, and nothing is written to Apollo until you confirm a list naming every person affected.</p>
         <p>It also holds the prompt library for your sequences' AI emails and a generator to aim those prompts at a product line or Wired CIO service.</p>
         <ul class="doc-facts"><li><strong>0</strong><span>Apollo credits used</span></li><li><strong>${R.RULES.length}</strong><span>rules (${R.RULES.length - disabled.size} on)</span></li><li><strong>${C.MANIFEST.length}</strong><span>connected sources</span></li><li><strong>Private</strong><span>to your claude.ai account</span></li></ul>`)}
       ${sec("screens", "Screens", `<dl class="doc-dl">${screens.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>`)}
@@ -2973,12 +3079,13 @@ ${["START-HERE.md", ...zipFiles(id).map((f) => f.name)].map((n) => `- ${n}`).joi
         break;
       }
       case "queue-del": S.queue.splice(Number(t.dataset.i), 1); break;
-      case "queue-next": { const n = S.queue.shift(); if (!n) break; S.newRun = { seqId: n.seqId, product: n.product, steps: n.steps || [], batch: n.batch || null, groupId: n.groupId || null }; S.batchPeek = null; S.view = "check"; render(); await startRun(); return; }
+      case "queue-next": { if (!S.queue.length || S.collector || S.starting) break; S.batchPeek = null; S.view = "check"; render(); await startQueued(false); return; }
       case "open-run": await openRun(t.dataset.id); return;
       case "resume-run": {
         await refreshRuns();
         const target = S.runs.find((r) => r.id === t.dataset.id);
         if (target && S.runs.some((r) => r.id !== target.id && r.targetId === target.targetId && liveElsewhere(r))) { S.toast = "Another check of this sequence is running in another tab or window. Let it finish, or close that tab first."; break; }
+        if (S.collector) { S.toast = "Another check is running. Resume this one when it finishes."; break; }
         if (!S.data || S.data.meta.id !== t.dataset.id) await openRun(t.dataset.id);
         if (S.data && S.data.meta.status !== "done") runPipeline();
         return;
@@ -2988,6 +3095,7 @@ ${["START-HERE.md", ...zipFiles(id).map((f) => f.name)].map((n) => `- ${n}`).joi
         if (S.pendingDelete !== t.dataset.id) { S.pendingDelete = t.dataset.id; break; }
         S.pendingDelete = null;
         if (r) { for (const [pfx, n] of Object.entries(r.chunks || {})) for (let i = 0; i < n; i++) await S.store.del(`${pfx}__${r.id}__${i}`).catch(() => {}); await S.store.del(`seq__${r.id}`); await S.store.del(`dec__${r.id}`); await S.store.del(`run__${r.id}`); }
+        if (r) RUN_CACHE.delete(r.id);
         if (S.data && r && S.data.meta.id === r.id) { S.data = null; S.result = null; S.progress = null; }
         await refreshRuns(); break;
       }
@@ -3017,7 +3125,7 @@ ${["START-HERE.md", ...zipFiles(id).map((f) => f.name)].map((n) => `- ${n}`).joi
       case "archive-run": case "unarchive-run": {
         // Archive only hides a check from the list. Nothing it found is deleted.
         const meta = await S.store.get(`run__${t.dataset.id}`);
-        if (!meta || (S.data && S.data.meta.id === meta.id && S.collector)) break;
+        if (!meta || (S.runningData && S.runningData.meta.id === meta.id)) break;
         meta.archived = act === "archive-run"; meta.archivedAt = meta.archived ? new Date().toISOString() : null;
         await S.store.set(`run__${meta.id}`, meta);
         if (S.data && S.data.meta.id === meta.id) Object.assign(S.data.meta, { archived: meta.archived, archivedAt: meta.archivedAt });

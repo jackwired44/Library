@@ -80,6 +80,11 @@ const mock = () => {
   const count = async (k) => Number(await pg.textContent(`.bucket.b-${k} .b-count`));
   const total = (await count("REMOVE")) + (await count("REVIEW")) + (await count("KEEP")) + (await count("CONFLICTS"));
   ok(total === 3, `finished person (Delta) not checked: ${total} people in the results`);
+  ok(/Finish/.test(await pg.textContent(".bucket.b-REMOVE")) && !/Remove/.test(await pg.textContent(".buckets")), "the take-out bucket is called Finish");
+  await pg.click("button.person:has-text('Beta Test')");
+  const when = await pg.$$eval(".drawer .findings .why-when", (x) => x.map((y) => y.textContent));
+  ok(when.some((t) => /Nov 10, 2026 · \d+d ago/.test(t)), "each Why shows when it happened: " + when.join(" | "));
+  await pg.click(".drawer button[aria-label='Close']");
   const personCalls = await pg.evaluate(() => (window.__personCalls || []).filter((x) => x.contact_id));
   ok(personCalls.every((x) => x.per_page === 1 && x.sort_by_field === "duration"), "one fast call lookup per person");
   ok(!personCalls.some((x) => x.contact_id === "c4"), "no Apollo calls spent on the finished person");
@@ -97,11 +102,13 @@ const mock = () => {
   await pg.selectOption("#f-step", "2");
   const shown = await pg.$$eval("tbody button.person", (x) => x.map((y) => y.textContent.trim()));
   ok(shown.length === 1 && /Alpha/.test(shown[0]), "filtering to step 2 shows only Alpha: " + shown.join(","));
-  // The next queued sequence waits for one click, so it never replaces the review in progress
-  await pg.waitForTimeout(1500);
-  ok(/Target Emails/.test(await pg.textContent(".side-run .run-name")), "first check stays open while you review it");
-  ok(await pg.isVisible("text=Next in the queue: Other Seq"), "review offers the next queued sequence");
-  await pg.click("button[data-act='queue-next']");
+  // The next queued sequence checks in the background and never replaces the review in progress:
+  // it opens only when you click Next sequence.
+  await pg.waitForSelector(".next-strip.ready:has-text('Other Seq is checked')", { timeout: 30000 });
+  ok(/Target Emails/.test(await pg.textContent(".pagebar h1 + p")), "first check stays open while the next one checks");
+  ok(await pg.isVisible("tbody button.person:has-text('Alpha')"), "and its people are still on screen");
+  ok(await pg.isVisible("button[data-act='open-run']:has-text('Next sequence')"), "review offers Next sequence once the next check is done");
+  await pg.click("button[data-act='open-run']:has-text('Next sequence')");
   await pg.waitForFunction(() => /Other Seq/.test(document.querySelector(".side-run .run-name")?.textContent || ""), null, { timeout: 20000 });
   await pg.waitForSelector(".buckets", { timeout: 20000 });
   ok(!(await pg.isVisible("text=Next in the queue")), "queue is empty after the last one");
