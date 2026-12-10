@@ -76,6 +76,8 @@ const mock = () => {
   ok((await on(chips)) === "Dynamics 365", "product guessed from the name: Dynamics 365");
   await pg.click("button[data-act='pick-product'][data-v='m365']");
   ok((await on(chips)) === "Dynamics 365+M365 / Azure", "both can be ticked");
+  const cl = (await pg.textContent(".checklist")).replace(/\s+/g, " ");
+  ok(/Live call sequences, both products/.test(cl) && /Dynamics 365: Dynamics Call Seq/.test(cl) && /M365 \/ Azure: none found/.test(cl), "the check lists the live call sequences for each product: " + cl.slice(0, 160));
   await pg.click("button[data-act='pick-product'][data-v='dynamics']");
   ok((await on(chips)) === "M365 / Azure", "either can be unticked");
   await pg.click("button[data-act='pick-product'][data-v='m365']");

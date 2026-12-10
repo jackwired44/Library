@@ -322,12 +322,16 @@
   // Live call sequences for a product: the ones picked in Settings, or else every active, unarchived
   // sequence with a call step whose name matches the product (never the sequence being checked).
   const hasCallStep = (seq) => (seq.steps || []).some((s) => /call/i.test(s.type || ""));
+  // Each product on its own: the ones you picked in Settings, else found automatically. With both, the two lists are combined,
+  // so a product with nothing picked still gets its automatic call sequences.
   function callSequencesFor(product, targetId) {
-    const prods = R.productsOf(product);
-    const picked = [...new Set(prods.flatMap((p) => S.cfg.callSequences[p] || []))].filter((id) => id !== targetId);
-    if (picked.length) return { ids: picked, auto: false };
-    const ids = Object.values(S.sequences || {}).filter((s) => s.id !== targetId && s.active && !s.archived && hasCallStep(s) && R.productsOf(productFor(s)).some((p) => prods.includes(p))).map((s) => s.id);
-    return { ids, auto: true };
+    const ids = new Set(); let auto = false; const byProduct = {};
+    for (const p of R.productsOf(product)) {
+      let list = (S.cfg.callSequences[p] || []).filter((id) => id !== targetId), a = false;
+      if (!list.length) { list = Object.values(S.sequences || {}).filter((s) => s.id !== targetId && s.active && !s.archived && hasCallStep(s) && R.productsOf(productFor(s)).includes(p)).map((s) => s.id); a = list.length > 0; }
+      byProduct[p] = { ids: list, auto: a }; auto = auto || a; list.forEach((id) => ids.add(id));
+    }
+    return { ids: [...ids], auto, byProduct };
   }
   const isEmailOnly = (seq) => seq && seq.steps && seq.steps.length > 0 && seq.steps.every((s) => EMAIL_TYPES.has(s.type));
   const seqName = (id) => (S.sequences && S.sequences[id] ? S.sequences[id].name : (S.data && S.data.sequences && S.data.sequences[id] ? S.data.sequences[id].name : id));
@@ -1306,7 +1310,9 @@
     const unfinished = pick ? S.runs.find((r) => r.targetId === pick.id && r.status !== "done" && !r.demo && !r.archived) : null;
     const checklist = pick ? [
       [true, "Sequence", `${pick.numSteps} steps · ${isEmailOnly(pick) ? "email only" : "mixed channels"} · ${pick.delivered ? "has sent, so removals stop people and keep their history" : "never sent, so removals take people out cleanly"}`, ""],
-      [callSeqs.length > 0, "Live call sequence", callSeqs.length ? `${callSeqs.join(", ")}${callPick.auto ? " (found automatically; pick your own in Settings)" : ""}` : "None found for this product, so rules 13 and 14 are skipped.", callSeqs.length ? "" : `<button class="link" data-act="view" data-v="settings">Pick in Settings</button>`],
+      [callSeqs.length > 0, product === "both" ? "Live call sequences, both products" : "Live call sequence", product === "both" && callPick.byProduct
+        ? ["dynamics", "m365"].map((p) => { const bp = callPick.byProduct[p] || { ids: [] }; return `${p === "m365" ? "M365 / Azure" : "Dynamics 365"}: ${bp.ids.length ? bp.ids.map(seqName).join(", ") + (bp.auto ? " (found automatically)" : "") : "none found"}`; }).join(" · ")
+        : callSeqs.length ? `${callSeqs.join(", ")}${callPick.auto ? " (found automatically; pick your own in Settings)" : ""}` : "None found for this product, so rules 13 and 14 are skipped.", callSeqs.length ? "" : `<button class="link" data-act="view" data-v="settings">Pick in Settings</button>`],
       [notReady === 0, "Sources", notReady === 0 ? "All allowed" : `${plural(notReady, "source")} not allowed yet`, notReady === 0 ? "" : `<button class="link" data-act="allow-all">Allow all</button>`],
     ] : [];
     return `<div class="grid-2">
@@ -2645,6 +2651,7 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
     ["v37", "Dec 8, 2026", ["Generator: How it closes is a choice under Tune: Open statement, Statement + question, Question (the default), Soft offer, or Propose a call. The rules panel shows the exact wording each one adds.", "Generator: Length is defined in words. Short is 50 to 70 words in two short paragraphs, Standard is 70 to 90 words in three, and both replace any word count the starting prompt sets. As is keeps the starting prompt's own limit and shows it, read from the prompt itself."]],
     ["v36", "Dec 8, 2026", ["Generator: Copy system prompt and Copy full user prompt buttons on the generated version, alongside Copy all.", "Generator: the generated version now shows read only. Edit opens edit mode: the subject and system prompt as text, and the user prompt by paragraph (edit, swap, remove, add) or as one block. Hand edits are what Copy and Save as draft use, and what the Generation audit records. Changing the angle or Tune doesn't overwrite them; Rebuild from settings drops them."]],
     ["v35", "Dec 8, 2026", ["Generator: a Generation audit under the Generator. Every time a version is saved as a draft or copied, an entry is kept with the date and time, who made it, what it was aimed at (each angle and its wording at the time), the starting prompt, the Tune settings, the subject, and the exact system and user prompts. Filter by what it was aimed at. Entries can't be edited or deleted."]],
+    ["v48", "Dec 10, 2026", ["Both products: each product's live call sequences are now worked out on their own (picked in Settings, else found automatically) and combined. Before, picking call sequences for one product in Settings hid the other product's automatic ones. Run a check lists the call sequences for each product when both are set."]],
     ["v47", "Dec 10, 2026", ["Product can be Dynamics 365, M365 / Azure, or both, ticked per sequence on Run a check (also per sequence in Pick several). With both, notes about either product fit (rule 17), and the live call sequences for both products count (rules 13 and 14). The choice is remembered per sequence. It can be changed on Review for a check already run: everyone is sorted again from what was already read, and any newly added live call sequence is read first (free, 0 credits). A name that mentions both, like M365//Dynamics, starts as both."]],
     ["v46", "Dec 10, 2026", ["Run a check: Pick several lets you tick more than one sequence and check them all in one go. Each sequence still gets its own full check, run one after another without waiting for a click. You see an estimate of how many people that is, and how long Apollo's hourly limit makes it take. Review then has a tab per sequence with its own Remove, Review, Keep and Conflicts counts, plus the totals across all of them. You apply each sequence on its own."]],
     ["v45", "Dec 9, 2026", ["Run a check: Who to check can be Everyone or Last batch added. Last batch added reads the sequence from Apollo (free, 0 credits), groups people by when they were added (anyone added within 30 minutes of the next counts as one batch) and shows the newest batch: how many were added, when, by whom, and how many are still active or paused. Yes checks only that batch; No shows the batch before it. Works with the step filter and the queue."]],

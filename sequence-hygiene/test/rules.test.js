@@ -477,3 +477,26 @@ test("a sequence set to both products: either product's notes fit, and both prod
   assert.deepEqual(R.callSeqsOf(c2, "m365"), ["seqM365Call", "seqCall"]);
   assert.deepEqual(R.callSeqsOf({ ...c2, callSequences: { ...c2.callSequences, both: ["x"] } }, "both"), ["x"]);
 });
+
+test("a check set to both products scans for both: M365 call sequence (rules 13, 14) and M365-only notes (rule 17)", () => {
+  const cfgBoth = { ...cfg, callSequences: { dynamics: ["seqCall"], m365: ["seqM365Call"] } };
+  const seqs = { ...SEQS, seqM365Call: { name: "M365 Calls", numSteps: 2, steps: [{ position: 1, type: "call" }, { position: 2, type: "call" }] } };
+  const go = (product, people, colleagues = []) => R.evaluateRun({ cfg: cfgBoth, now: NOW, target: TARGET, sequences: seqs, product, targetEmailOnly: true, people, colleagues }).people;
+  const m365Notes = "Moving email to Microsoft 365 and Azure";
+  // Rule 17: M365-only notes fit "both" and "m365", not "dynamics".
+  assert.ok(!rules(go("both", [person({ customText: m365Notes })])[0]).includes(17));
+  assert.ok(rules(go("dynamics", [person({ customText: m365Notes })])[0]).includes(17));
+  // Dynamics-only notes still fit "both".
+  assert.ok(!rules(go("both", [person()])[0]).includes(17));
+  // Rule 13: someone already in the M365 call sequence comes out under "both", not under "dynamics".
+  const inM365 = () => person({ enrollments: [{ sequenceId: "seqTarget", sequenceName: "Test Email Sequence", status: "paused", addedAt: "2026-11-23T10:00:00Z" }, { sequenceId: "seqM365Call", sequenceName: "M365 Calls", status: "finished", addedAt: "2026-10-01T10:00:00Z" }] });
+  assert.ok(rules(go("both", [inM365()])[0]).includes(13));
+  assert.ok(!rules(go("dynamics", [inM365()])[0]).includes(13));
+  // Rule 14: a colleague active in either product's call sequence is a conflict under "both".
+  for (const sid of ["seqCall", "seqM365Call"]) {
+    const p = person({ email: "p@initech.example", company: "Initech" });
+    const col = { apolloId: "col" + sid, name: "Col League", email: "col@initech.example", domain: "initech.example", company: "Initech", companyKey: "initech", enrollments: [{ sequenceId: sid, sequenceName: sid, status: "active", step: 1 }], calls: [], emails: [] };
+    const [r] = go("both", [p], [col]);
+    assert.ok(rules(r).includes(14), sid);
+  }
+});
