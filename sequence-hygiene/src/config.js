@@ -78,6 +78,8 @@
     // Product -> sequences that count as "my live call sequence" for rules 13 and 14.
     // Ids are picked in Settings; empty until then.
     callSequences: { dynamics: [], m365: [] },
+    // Product per sequence, set by you on Run a check or Review: "dynamics", "m365" or "both". Unset = guessed from the name.
+    seqProducts: {},
     // Outlook mailboxes to search besides your own (needs delegated access in Microsoft 365).
     extraMailboxes: [],
     // Lookback for Outlook calendar, in months.

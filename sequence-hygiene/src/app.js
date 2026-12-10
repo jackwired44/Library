@@ -292,18 +292,41 @@
     catch (e) { S.toast = `Written to Apollo, but the history couldn't be saved: ${e.message}`; }
   }
   function guessProduct(name) {
-    if (/dynamics|d365|business central|erp|crm/i.test(name || "")) return "dynamics";
-    if (/m365|365|azure|licens|copilot|office/i.test(name || "")) return "m365";
+    const n = name || "";
+    const dyn = /dynamics|d365|business central|erp|crm/i.test(n);
+    if (dyn && /m365|azure|licens|copilot|office/i.test(n)) return "both";
+    if (dyn) return "dynamics";
+    if (/m365|365|azure|licens|copilot|office/i.test(n)) return "m365";
     return "";
+  }
+  // The product a sequence is aimed at: what you set for it, else a guess from its name.
+  const productFor = (seq) => (seq && (S.cfg.seqProducts || {})[seq.id]) || (seq ? guessProduct(seq.name) : "");
+  const PRODUCT_LABEL = { dynamics: "Dynamics 365", m365: "M365 / Azure", both: "Dynamics 365 + M365 / Azure" };
+  const productLabel = (p) => PRODUCT_LABEL[p] || "No product set";
+  // Tick or untick one product. At least one stays on.
+  function toggleProduct(cur, v) {
+    const on = new Set(R.productsOf(cur));
+    if (on.has(v)) { if (on.size > 1) on.delete(v); } else on.add(v);
+    return on.size === 2 ? "both" : [...on][0] || "";
+  }
+  function productChips(product, act, extra = "", disabled = false) {
+    const on = new Set(R.productsOf(product));
+    return `<div class="chips" role="group" aria-label="Product">${[["dynamics", "Dynamics 365"], ["m365", "M365 / Azure"]].map(([v, l]) => `<button class="chip-btn ${on.has(v) ? "on" : ""}" data-act="${act}" data-v="${v}" ${extra} aria-pressed="${on.has(v)}" ${disabled ? "disabled" : ""}>${on.has(v) ? "✓ " : ""}${l}</button>`).join("")}</div>`;
+  }
+  function rememberProduct(seqId, product) {
+    if (!seqId || !product) return;
+    S.cfg.seqProducts = { ...(S.cfg.seqProducts || {}), [seqId]: product };
+    cfgChanged({ reeval: false });
   }
   const EMAIL_TYPES = new Set(["auto_email", "manual_email"]);
   // Live call sequences for a product: the ones picked in Settings, or else every active, unarchived
   // sequence with a call step whose name matches the product (never the sequence being checked).
   const hasCallStep = (seq) => (seq.steps || []).some((s) => /call/i.test(s.type || ""));
   function callSequencesFor(product, targetId) {
-    const picked = (S.cfg.callSequences[product] || []).filter((id) => id !== targetId);
+    const prods = R.productsOf(product);
+    const picked = [...new Set(prods.flatMap((p) => S.cfg.callSequences[p] || []))].filter((id) => id !== targetId);
     if (picked.length) return { ids: picked, auto: false };
-    const ids = Object.values(S.sequences || {}).filter((s) => s.id !== targetId && s.active && !s.archived && hasCallStep(s) && guessProduct(s.name) === product).map((s) => s.id);
+    const ids = Object.values(S.sequences || {}).filter((s) => s.id !== targetId && s.active && !s.archived && hasCallStep(s) && R.productsOf(productFor(s)).some((p) => prods.includes(p))).map((s) => s.id);
     return { ids, auto: true };
   }
   const isEmailOnly = (seq) => seq && seq.steps && seq.steps.length > 0 && seq.steps.every((s) => EMAIL_TYPES.has(s.type));
@@ -409,7 +432,7 @@
     await refreshRuns();
     if (S.runs.some((r) => r.targetId === seq.id && liveElsewhere(r))) { S.toast = "A check of this sequence is already running in another tab or window."; render(); return; }
     if (S.perms && C.MANIFEST.some((m) => S.permStates[m.server] === "prompt")) await allowAll();
-    const product = S.newRun.product || guessProduct(seq.name);
+    const product = S.newRun.product || productFor(seq);
     const id = `${Date.now().toString(36)}`;
     const meta = {
       kind: "run", id, createdAt: new Date().toISOString(), targetId: seq.id, targetName: seq.name,
@@ -823,7 +846,7 @@
     });
     // A check started before any call sequence was picked uses today's Settings, so rule 13 still applies
     // (it only needs history already collected). Rule 14 needs the call sequence's contacts, read at check time.
-    const callSeqs = meta.callSequences && meta.callSequences.length ? meta.callSequences : (S.cfg.callSequences[meta.product] || []);
+    const callSeqs = meta.callSequences && meta.callSequences.length ? meta.callSequences : R.callSeqsOf(S.cfg, meta.product);
     const cfg = { ...S.cfg, callSequences: { ...S.cfg.callSequences, [meta.product]: callSeqs } };
     const res = R.evaluateRun({ cfg, now: Date.now(), target: { id: meta.targetId, name: meta.targetName }, sequences: d.sequences, product: meta.product, targetEmailOnly: meta.targetEmailOnly, people, colleagues: d.colleagues || [], companySources });
     S.result = { people: res.people, ctx: { cfg, sequences: d.sequences, target: { id: meta.targetId, name: meta.targetName } }, unavailable };
@@ -1274,7 +1297,7 @@
   function viewCheck() {
     const seqs = viewSeqs();
     const pick = S.sequences && S.sequences[S.newRun.seqId];
-    const product = S.newRun.product || (pick ? guessProduct(pick.name) : "");
+    const product = S.newRun.product || productFor(pick);
     const callPick = pick ? callSequencesFor(product, pick.id) : { ids: [], auto: false };
     const callSeqs = callPick.ids.map(seqName);
     const running = S.collector != null;
@@ -1292,13 +1315,13 @@
         <div class="seq-head"><label class="lbl" for="seq-pick">${S.multi ? "Which sequences?" : "Which sequence?"}</label>${S.sequences ? `<div class="seq-tools">${ownerSwitch()}${seqRefresh()}<button class="btn sm ${S.multi ? "active" : ""}" data-act="multi-toggle" aria-pressed="${!!S.multi}" ${running || S.starting ? "disabled" : ""}>${S.multi ? "Pick one" : "Pick several"}</button></div>` : ""}</div>
         ${S.multi && S.sequences ? multiPicker(seqs, running) : S.sequences ? `<select id="seq-pick" class="input xl" data-act="pick-seq"><option value="">Choose an Apollo sequence…</option>${seqs.map((s) => `<option value="${esc(s.id)}" ${s.id === S.newRun.seqId ? "selected" : ""}>${esc(s.name)}${s.active ? "" : " (inactive)"}</option>`).join("")}</select>`
           : `<div class="input xl ghosted">${S.seqLoading ? "Loading your sequences…" : `<button class="link" data-act="load-seqs">Load my sequences</button>`}</div>`}
-        ${pick && !S.multi ? `<div class="row-gap mt"><span class="lbl inline-lbl">Product</span><div class="seg" role="radiogroup" aria-label="Product">${[["dynamics", "Dynamics 365"], ["m365", "M365 / Azure"]].map(([v, l]) => `<button class="seg-btn ${product === v ? "on" : ""}" data-act="pick-product" data-v="${v}" role="radio" aria-checked="${product === v}">${l}</button>`).join("")}</div></div>
+        ${pick && !S.multi ? `<div class="row-gap mt"><span class="lbl inline-lbl">Product</span>${productChips(product, "pick-product")}<span class="muted small">One or both. Remembered for this sequence; you can change it on Review too.</span></div>
           ${batchPicker(pick)}
           ${stepPicker(pick)}
           <ul class="checklist">${checklist.map(([ok, k, v, act]) => `<li class="${ok ? "ok" : "warn"}">${icon(ok ? "check" : "alert")}<div><strong>${k}</strong><span>${esc(v)}</span>${act}</div></li>`).join("")}</ul>
           <p class="note">Only people still active or paused in the sequence are checked. A check uses 0 Apollo credits: every lookup is a free read. Each person takes about one Apollo call, plus a few shared bulk reads per check. Apollo allows about 400 calls an hour, so a big sequence may pause at that limit and pick up on its own where it stopped.</p>` : ""}
         ${(pick && !S.multi) || S.queue.length ? `<div class="queue"><div class="queue-head"><span class="lbl inline-lbl">Queue</span>${pick && !S.queue.some((q) => q.seqId === pick.id) && !(running && S.data && S.data.meta.targetId === pick.id) ? `<button class="btn sm" data-act="queue-add">${running ? "Check this one next" : "＋ Add to queue"}</button>` : ""}</div>
-          ${S.queue.length ? `<ol class="queue-list">${S.queue.map((q, i) => `<li><span>${esc(seqName(q.seqId))}</span><span class="muted small">${q.product === "m365" ? "M365 / Azure" : "Dynamics 365"}${q.steps && q.steps.length ? ` · ${esc(stepsText([...q.steps].sort((a, b) => a - b)))}` : ""}${q.batch ? ` · batch added ${esc(batchWhen(q.batch))}` : ""}</span><button class="icon-btn" data-act="queue-del" data-i="${i}" aria-label="Remove ${esc(seqName(q.seqId))} from the queue">${icon("x")}</button></li>`).join("")}</ol><p class="muted small">Each one opens in Review when it's done, so you can approve Remove or Keep. Then "Check next" starts the next.</p>` : `<p class="muted small">Add sequences here to check them one after another.</p>`}</div>` : ""}
+          ${S.queue.length ? `<ol class="queue-list">${S.queue.map((q, i) => `<li><span>${esc(seqName(q.seqId))}</span><span class="muted small">${productLabel(q.product)}${q.steps && q.steps.length ? ` · ${esc(stepsText([...q.steps].sort((a, b) => a - b)))}` : ""}${q.batch ? ` · batch added ${esc(batchWhen(q.batch))}` : ""}</span><button class="icon-btn" data-act="queue-del" data-i="${i}" aria-label="Remove ${esc(seqName(q.seqId))} from the queue">${icon("x")}</button></li>`).join("")}</ol><p class="muted small">Each one opens in Review when it's done, so you can approve Remove or Keep. Then "Check next" starts the next.</p>` : `<p class="muted small">Add sequences here to check them one after another.</p>`}</div>` : ""}
         ${S.multi ? "" : `${unfinished ? `<div class="resume-box">${icon("play")}<div><strong>This sequence has a check in progress.</strong><span>${esc(phaseLabel(unfinished))}. Resuming keeps everything already checked, so it's much faster than starting over.</span></div></div>` : ""}
         <div class="card-foot">${unfinished ? `<button class="btn ghost" data-act="start-run" ${running || !product ? "disabled" : ""}>Start over</button><button class="btn primary lg" data-act="resume-run" data-id="${esc(unfinished.id)}" ${running ? "disabled" : ""}>${icon("play")}Resume check</button>`
           : `<button class="btn primary lg" data-act="start-run" ${!pick || running || !product || S.starting ? "disabled" : ""}>${icon("play")}${S.starting ? "Starting…" : "Start check"}</button>`}</div>`}`}
@@ -1312,13 +1335,15 @@
     // Apollo's "scheduled" count is the best free estimate of who's still active. About one Apollo call per person.
     const est = ids.reduce((a, id) => a + (S.sequences[id].scheduled || 0), 0);
     const hrs = Math.ceil(est / 380);
+    const noProd = ids.filter((id) => !productFor(S.sequences[id]));
     return `<div class="multi-pick">
       <div class="multi-tools"><span class="muted small">${n ? `${n} picked` : "Tick the sequences to check"}</span>${n ? `<button class="link" data-act="multi-clear">Clear</button>` : ""}</div>
-      <ul class="multi-list">${seqs.map((s) => { const on = picked.has(s.id); const prod = guessProduct(s.name);
-        return `<li><label class="${on ? "on" : ""}"><input type="checkbox" data-act="multi-seq" data-id="${esc(s.id)}" ${on ? "checked" : ""}><span class="ml-name">${esc(s.name)}${s.active ? "" : ` <span class="muted">(inactive)</span>`}</span><span class="muted small">${prod === "m365" ? "M365 / Azure" : "Dynamics 365"}</span></label></li>`; }).join("")}</ul>
+      <ul class="multi-list">${seqs.map((s) => { const on = picked.has(s.id); const prod = productFor(s);
+        return `<li class="${on ? "on" : ""}"><label><input type="checkbox" data-act="multi-seq" data-id="${esc(s.id)}" ${on ? "checked" : ""}><span class="ml-name">${esc(s.name)}${s.active ? "" : ` <span class="muted">(inactive)</span>`}</span></label>${on ? productChips(prod, "multi-product", `data-id="${esc(s.id)}"`) : `<span class="muted small">${esc(productLabel(prod))}</span>`}</li>`; }).join("")}</ul>
       ${n > 1 && est ? `<div class="batch-box ${hrs > 1 ? "warn" : "ok"}">${icon(hrs > 1 ? "alert" : "check")}<div><strong>About ${peopleN(est)} across ${n} sequences</strong><span>${hrs > 1 ? `That's more than Apollo's hourly limit (about 400 calls), so this takes about ${hrs} hours. It pauses at the limit and carries on by itself while this page is open. Results are just as accurate; it only takes longer.` : "Fits inside one hour of Apollo calls."} Estimate from Apollo's scheduled count, so the real number may differ.</span></div></div>` : ""}
-      <p class="note">Each sequence gets its own check, run one after another without waiting. Everyone still active or paused is checked, on every step. The product line is set from the sequence name, as shown. When they're all done, Review has a tab per sequence with its own Remove, Review, Keep and Conflicts, and you apply each one on its own. Apollo's hourly limit is shared, so a long list may pause and pick up on its own.</p>
-      <div class="card-foot"><button class="btn primary lg" data-act="multi-start" ${n < 1 || running || S.starting ? "disabled" : ""}>${icon("play")}${S.starting ? "Starting…" : n > 1 ? `Check ${n} sequences` : "Start check"}</button></div>
+      ${noProd.length ? `<p class="warn small">Pick a product for ${noProd.map((id) => `“${esc(S.sequences[id].name)}”`).join(", ")} before starting.</p>` : ""}
+      <p class="note">Each sequence gets its own check, run one after another without waiting. Everyone still active or paused is checked, on every step. Set the product for each ticked sequence: Dynamics 365, M365 / Azure, or both. It's remembered per sequence. When they're all done, Review has a tab per sequence with its own Remove, Review, Keep and Conflicts, and you apply each one on its own. Apollo's hourly limit is shared, so a long list may pause and pick up on its own.</p>
+      <div class="card-foot"><button class="btn primary lg" data-act="multi-start" ${n < 1 || noProd.length || running || S.starting ? "disabled" : ""}>${icon("play")}${S.starting ? "Starting…" : n > 1 ? `Check ${n} sequences` : "Start check"}</button></div>
     </div>`;
   }
   // "Who to check": everyone, or only the last batch added (read from Apollo, confirmed by you first).
@@ -1466,6 +1491,37 @@
       : `<button class="btn" data-act="check-live" ${S.collector ? "disabled" : ""} title="Re-reads everyone in this check from Apollo: which sequences they're active, paused or finished in right now. Read only, uses no credits.">${icon("clock")}${at ? `Live ${esc(timeAgo(at))} · refresh` : "Check live status in Apollo"}</button>`;
     return seg + btn;
   }
+  // Product on an open check: editable. Re-sorts from what was already read; a newly added live call sequence is read first (free).
+  function productBar() {
+    if (!S.data || S.demo) return "";
+    const m = S.data.meta;
+    return `<div class="product-bar"><span class="lbl inline-lbl">Product</span>${productChips(m.product, "rv-product", "", !!S.collector || !!S.prodBusy)}<span class="muted small">${S.prodBusy ? esc(S.prodBusy) : "Change it if this sequence's aim changes. Rule 17 and the live call sequences follow it, and everyone is sorted again."}</span></div>`;
+  }
+  async function changeRunProduct(product) {
+    const d = S.data, meta = d && d.meta;
+    if (!meta || !product || product === meta.product || S.collector || S.prodBusy) return;
+    const ids = callSequencesFor(product, meta.targetId).ids;
+    const missing = ids.filter((id) => !(meta.callSequences || []).includes(id));
+    if (missing.length) {
+      S.prodBusy = `Reading ${plural(missing.length, "call sequence")} from Apollo (free, 0 credits)…`; render();
+      try {
+        const col = new C.Collector({ mcp: S.mcp, store: S.store, cfg: S.cfg });
+        const add = [];
+        for (const sid of missing) add.push(...(await C.sequenceContacts(col, sid)).map((p) => ({ ...p, customText: "" })));
+        d.colleagues = (d.colleagues || []).concat(add);
+        meta.chunks.c = await saveChunks("c", meta.id, d.colleagues);
+      } catch (e) {
+        S.prodBusy = null; S.toast = `Product not changed: Apollo couldn't be read (${(e && e.message) || "unknown error"}).`; render(); return;
+      }
+    }
+    meta.product = product; meta.callSequences = ids;
+    await S.store.set(`run__${meta.id}`, meta);
+    rememberProduct(meta.targetId, product);
+    for (const [k, v] of Object.entries(S.decisions)) if (v.auto) delete S.decisions[k];
+    evaluate(); saveBucketCounts(); await saveDecisions();
+    S.prodBusy = null; S.toast = `Product set to ${productLabel(product)}. Everyone was sorted again.`;
+    await refreshRuns(); render();
+  }
   // Checks started together: one tab per sequence, each with its own bucket counts. Apply stays per sequence.
   function groupTabs() {
     const g = S.data && S.data.meta.groupId;
@@ -1504,7 +1560,7 @@
     for (const p of inBucket) { const m = marksOf(p); if (m.any) fuCounts.any++; if (m.followStage) fuCounts.stage++; if (m.dispositions.length) fuCounts.dispo++; }
     const fuAll = all.filter((p) => !isOut(p) && marksOf(p).any).length;
     const failedN = S.data.people.filter(personFailed).length;
-    return `${groupTabs()}${failedN && !S.demo ? `<div class="alert">${icon("alert")}<div><strong>${plural(failedN, "person")} still need their Apollo calls checked</strong><span>${S.data.meta.recheckAt && R.toMs(S.data.meta.recheckAt) > Date.now() ? `Apollo's hourly limit was reached. Everything else about them is checked. They're rechecked automatically at ${new Date(S.data.meta.recheckAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} while this page is open, and they stay in Review until then.` : "Apollo couldn't be reached for them during this check. They're in Review until they're rechecked."}</span><div class="row-gap mt"><button class="btn primary" data-act="recheck-failed" ${S.collector ? "disabled" : ""}>Recheck ${plural(failedN, "person")}</button></div></div></div>` : ""}${S.result.unavailable.length ? `<details class="notice">${icon("alert")}<summary>Not read on this run (${S.result.unavailable.length})</summary><ul>${S.result.unavailable.map((u) => `<li><strong>${esc(u.source)}</strong> ${esc(u.reason)}</li>`).join("")}</ul></details>` : ""}
+    return `${groupTabs()}${productBar()}${failedN && !S.demo ? `<div class="alert">${icon("alert")}<div><strong>${plural(failedN, "person")} still need their Apollo calls checked</strong><span>${S.data.meta.recheckAt && R.toMs(S.data.meta.recheckAt) > Date.now() ? `Apollo's hourly limit was reached. Everything else about them is checked. They're rechecked automatically at ${new Date(S.data.meta.recheckAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} while this page is open, and they stay in Review until then.` : "Apollo couldn't be reached for them during this check. They're in Review until they're rechecked."}</span><div class="row-gap mt"><button class="btn primary" data-act="recheck-failed" ${S.collector ? "disabled" : ""}>Recheck ${plural(failedN, "person")}</button></div></div></div>` : ""}${S.result.unavailable.length ? `<details class="notice">${icon("alert")}<summary>Not read on this run (${S.result.unavailable.length})</summary><ul>${S.result.unavailable.map((u) => `<li><strong>${esc(u.source)}</strong> ${esc(u.reason)}</li>`).join("")}</ul></details>` : ""}
 ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play")}<div><strong>Next in the queue: ${esc(seqName(S.queue[0].seqId))}</strong><span>When you've decided Remove or Keep here (and applied it), check the next one. This check stays saved under Past checks.</span></div><button class="btn primary" data-act="queue-next">Check next</button></div>` : ""}
       <div class="buckets" role="tablist" aria-label="Buckets">${BUCKETS.map((b) => `<button role="tab" class="bucket b-${b} ${f.bucket === b ? "on" : ""}" data-act="bucket" data-b="${b}" aria-selected="${f.bucket === b}"><span class="b-count">${counts[b]}</span><span class="b-name">${BUCKET_INFO[b].title}</span><span class="b-help">${BUCKET_INFO[b].help}</span>${(() => { const n = all.filter((p) => p.bucket === b && !isOut(p) && marksOf(p).any).length; return n ? `<span class="b-fu">${n} follow up or disposition</span>` : ""; })()}</button>`).join("")}</div>
       ${alreadyOutPanel()}
@@ -2589,6 +2645,7 @@ ${S.queue.length && !S.collector ? `<div class="notice queue-next">${icon("play"
     ["v37", "Dec 8, 2026", ["Generator: How it closes is a choice under Tune: Open statement, Statement + question, Question (the default), Soft offer, or Propose a call. The rules panel shows the exact wording each one adds.", "Generator: Length is defined in words. Short is 50 to 70 words in two short paragraphs, Standard is 70 to 90 words in three, and both replace any word count the starting prompt sets. As is keeps the starting prompt's own limit and shows it, read from the prompt itself."]],
     ["v36", "Dec 8, 2026", ["Generator: Copy system prompt and Copy full user prompt buttons on the generated version, alongside Copy all.", "Generator: the generated version now shows read only. Edit opens edit mode: the subject and system prompt as text, and the user prompt by paragraph (edit, swap, remove, add) or as one block. Hand edits are what Copy and Save as draft use, and what the Generation audit records. Changing the angle or Tune doesn't overwrite them; Rebuild from settings drops them."]],
     ["v35", "Dec 8, 2026", ["Generator: a Generation audit under the Generator. Every time a version is saved as a draft or copied, an entry is kept with the date and time, who made it, what it was aimed at (each angle and its wording at the time), the starting prompt, the Tune settings, the subject, and the exact system and user prompts. Filter by what it was aimed at. Entries can't be edited or deleted."]],
+    ["v47", "Dec 10, 2026", ["Product can be Dynamics 365, M365 / Azure, or both, ticked per sequence on Run a check (also per sequence in Pick several). With both, notes about either product fit (rule 17), and the live call sequences for both products count (rules 13 and 14). The choice is remembered per sequence. It can be changed on Review for a check already run: everyone is sorted again from what was already read, and any newly added live call sequence is read first (free, 0 credits). A name that mentions both, like M365//Dynamics, starts as both."]],
     ["v46", "Dec 10, 2026", ["Run a check: Pick several lets you tick more than one sequence and check them all in one go. Each sequence still gets its own full check, run one after another without waiting for a click. You see an estimate of how many people that is, and how long Apollo's hourly limit makes it take. Review then has a tab per sequence with its own Remove, Review, Keep and Conflicts counts, plus the totals across all of them. You apply each sequence on its own."]],
     ["v45", "Dec 9, 2026", ["Run a check: Who to check can be Everyone or Last batch added. Last batch added reads the sequence from Apollo (free, 0 credits), groups people by when they were added (anyone added within 30 minutes of the next counts as one batch) and shows the newest batch: how many were added, when, by whom, and how many are still active or paused. Yes checks only that batch; No shows the batch before it. Works with the step filter and the queue."]],
     ["v44", "Dec 9, 2026", ["Checks now read two more sources for every company. PSA: a company with a PSA account that isn't a prospect counts as a client. Teams: a chat message from anyone at the company counts as contact, the same as an Outlook email. The not-read list is renamed \"Not read on this run\" and lists only real gaps: Trellus is read through Apollo call notes, so it is no longer listed. Read only, 0 credits."]],
@@ -2665,7 +2722,7 @@ ${["START-HERE.md", ...zipFiles(id).map((f) => f.name)].map((n) => `- ${n}`).joi
     const groups = R.RULES.reduce((m, r) => m.set(r.group, (m.get(r.group) || []).concat(r)), new Map());
     const writeTools = /remove_or_stop|add_contact_ids|tasks_skip|tasks_complete/;
     const screens = [
-      ["Run a check", "Pick a sequence, tick several with Pick several (each gets its own check, run back to back, with a tab per sequence in Review), or queue them one at a time, choose the product line and, if you want, which steps to check. Only people still active or paused are checked. Past checks are saved below; collapse the list or archive old ones."],
+      ["Run a check", "Pick a sequence, tick several with Pick several (each gets its own check, run back to back, with a tab per sequence in Review), or queue them one at a time, choose the product line (Dynamics 365, M365 / Azure, or both; remembered per sequence and editable later on Review) and, if you want, which steps to check. Only people still active or paused are checked. Past checks are saved below; collapse the list or archive old ones."],
       ["Review", "Everyone sorted into Remove, Review, Keep and Conflicts with the reason. Open anyone for every touchpoint. Filter by status, rule, source, step, other sequences and dates. People Apollo had already taken out are listed with Apollo's reason."],
       ["Apply", "Writes your decisions to Apollo: take people out of this sequence (Finish keeps their history, Remove deletes the enrollment), Keep / Finish / Remove them in each of their other sequences, move or re-add them. Every write lists everyone first and asks; any Remove needs a confirm tick."],
       ["Skip steps", "A sequence's open tasks grouped by step. Complete a step that was really done, skip it, or take people out."],
@@ -2874,7 +2931,9 @@ ${["START-HERE.md", ...zipFiles(id).map((f) => f.name)].map((n) => `- ${n}`).joi
       case "allow-all": await allowAll(); return;
       case "manage-perms": await managePerms(); return;
       case "load-seqs": await loadSequences(); return;
-      case "pick-product": S.newRun.product = t.dataset.v; break;
+      case "pick-product": { const pick = S.sequences && S.sequences[S.newRun.seqId]; S.newRun.product = toggleProduct(S.newRun.product || productFor(pick), t.dataset.v); rememberProduct(S.newRun.seqId, S.newRun.product); break; }
+      case "multi-product": { const sq = S.sequences && S.sequences[t.dataset.id]; if (sq) rememberProduct(sq.id, toggleProduct(productFor(sq), t.dataset.v)); break; }
+      case "rv-product": await changeRunProduct(toggleProduct(S.data.meta.product, t.dataset.v)); return;
       case "pick-step": {
         if (t.dataset.v === "all") { S.newRun.steps = []; break; }
         const n = Number(t.dataset.v), cur = S.newRun.steps || [];
@@ -2895,14 +2954,14 @@ ${["START-HERE.md", ...zipFiles(id).map((f) => f.name)].map((n) => `- ${n}`).joi
         const order = viewSeqs().map((x) => x.id).filter((id) => S.multi.has(id));
         if (!order.length) break;
         const groupId = `g${Date.now().toString(36)}`;
-        const items = order.map((id) => ({ seqId: id, product: guessProduct(S.sequences[id].name), steps: [], batch: null, groupId }));
+        const items = order.map((id) => ({ seqId: id, product: productFor(S.sequences[id]), steps: [], batch: null, groupId }));
         S.queue = items.slice(1).concat(S.queue.filter((q) => !S.multi.has(q.seqId)));
         S.newRun = { ...items[0] }; S.batchPeek = null; S.multi = null;
         await startRun(); return;
       }
       case "queue-add": {
         const pick = S.sequences && S.sequences[S.newRun.seqId];
-        if (pick && !S.queue.some((q) => q.seqId === pick.id)) S.queue.push({ seqId: pick.id, product: S.newRun.product || guessProduct(pick.name), steps: [...(S.newRun.steps || [])], batch: S.newRun.batch && S.newRun.batch.seqId === pick.id ? S.newRun.batch : null });
+        if (pick && !S.queue.some((q) => q.seqId === pick.id)) S.queue.push({ seqId: pick.id, product: S.newRun.product || productFor(pick), steps: [...(S.newRun.steps || [])], batch: S.newRun.batch && S.newRun.batch.seqId === pick.id ? S.newRun.batch : null });
         if (!S.collector && !S.starting && S.queue.length && !S.newRun.seqId) { const n = S.queue.shift(); S.newRun = { seqId: n.seqId, product: n.product, steps: n.steps || [], batch: n.batch || null, groupId: n.groupId || null }; S.batchPeek = null; }
         break;
       }

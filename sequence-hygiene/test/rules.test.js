@@ -463,3 +463,17 @@ test("batches: contacts added within 30 minutes of each other form one batch, ne
   assert.deepEqual([b[1].count, b[1].live, b[1].by], [2, 2, ["u2"]]);
   assert.ok(R.inBatch("2026-12-08T15:10:00Z", b[0]) && !R.inBatch("2026-12-01T09:00:00Z", b[0]) && !R.inBatch(null, b[0]));
 });
+
+test("a sequence set to both products: either product's notes fit, and both products' call sequences count", () => {
+  assert.deepEqual(R.productsOf("both"), ["dynamics", "m365"]);
+  assert.deepEqual(R.productsOf("m365"), ["m365"]);
+  assert.deepEqual(R.productsOf(""), []);
+  assert.equal(R.productFit("Evaluating Business Central", "both", cfg), null);
+  assert.equal(R.productFit("Moving email to Microsoft 365 and Azure", "both", cfg), null);
+  assert.match(R.productFit("Moving email to Microsoft 365 and Azure", "dynamics", cfg).reason, /point to M365/);
+  assert.match(R.productFit("Nothing useful here", "both", cfg).reason, /No product signal/);
+  const c2 = { ...cfg, callSequences: { dynamics: ["seqCall"], m365: ["seqM365Call", "seqCall"] } };
+  assert.deepEqual(R.callSeqsOf(c2, "both").sort(), ["seqCall", "seqM365Call"]);
+  assert.deepEqual(R.callSeqsOf(c2, "m365"), ["seqM365Call", "seqCall"]);
+  assert.deepEqual(R.callSeqsOf({ ...c2, callSequences: { ...c2.callSequences, both: ["x"] } }, "both"), ["x"]);
+});

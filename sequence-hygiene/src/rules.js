@@ -255,11 +255,20 @@
     if (r1 && r1.test(text)) return true;
     return strict.some((k) => new RegExp(`(?:^|[^A-Za-z0-9])${k.replace(/&/g, "&")}(?![A-Za-z0-9])`).test(text));
   }
+  // A sequence can be aimed at one product or both ("both" = Dynamics 365 and M365 / Azure).
+  const productsOf = (product) => (product === "both" ? ["dynamics", "m365"] : product ? [product] : []);
+  // Live call sequences for the product(s): with both, a call sequence for either one counts.
+  function callSeqsOf(cfg, product) {
+    const cs = cfg.callSequences || {};
+    if (product === "both" && cs.both) return cs.both;
+    return [...new Set(productsOf(product).flatMap((p) => cs[p] || []))];
+  }
   function productFit(text, product, cfg) {
     if (!product) return null;
     const t = text || "";
-    const mine = hasKeyword(t, cfg.keywords[product] || []);
-    const other = Object.keys(cfg.keywords).filter((p) => p !== product).find((p) => hasKeyword(t, cfg.keywords[p]));
+    const mineList = productsOf(product);
+    const mine = mineList.some((p) => hasKeyword(t, cfg.keywords[p] || []));
+    const other = Object.keys(cfg.keywords).filter((p) => !mineList.includes(p)).find((p) => hasKeyword(t, cfg.keywords[p]));
     if (mine) return null;
     if (other) return { reason: `Notes point to ${other === "m365" ? "M365 / Azure" : "Dynamics"}, not this sequence's product` };
     return { reason: "No product signal in the notes" };
@@ -349,7 +358,7 @@
       if (["active", "paused"].includes(e.status)) {
         addF(p, { rule: 12, effect: "conflict", status: null, reason: `${e.status === "active" ? "Active" : "Paused"} in "${seqName}"`, source: "Apollo sequences", at: e.addedAt, link: `https://app.apollo.io/#/sequences/${e.sequenceId}`, scope: "person", sequenceId: e.sequenceId, apolloContactId: e.apolloContactId });
       }
-      const callSeqs = (cfg.callSequences && ctx.product && cfg.callSequences[ctx.product]) || [];
+      const callSeqs = callSeqsOf(cfg, ctx.product);
       if (ctx.targetEmailOnly && callSeqs.includes(e.sequenceId)) {
         addF(p, { rule: 13, effect: "remove", status: null, reason: `Already ${e.status === "finished" ? "went through" : "in"} the call sequence "${seqName}"`, source: "Apollo sequences", at: e.addedAt, link: `https://app.apollo.io/#/sequences/${e.sequenceId}`, scope: "person" });
       }
@@ -432,7 +441,7 @@
     }
 
     // Rule 14: colleague active in the live call sequence for this product
-    const callSeqs = (cfg.callSequences && ctx.product && cfg.callSequences[ctx.product]) || [];
+    const callSeqs = callSeqsOf(cfg, ctx.product);
     const activeCallers = new Map();
     for (const c of colleagues) {
       for (const e of c.enrollments || []) {
@@ -624,7 +633,7 @@
     { id: 16, group: "Sequence history", name: "Duplicate", effect: "remove", params: [],
       what: "The same person twice in this sequence: same email, or same name and company.", why: "Keeps one copy." },
     { id: 17, group: "Fit", name: "Product fit", effect: "review", params: ["keywords"],
-      what: "Their notes don't mention this sequence's product, or point to the other product. A bare CRM or sales doesn't count without Dynamics or D365.",
+      what: "Their notes don't mention this sequence's product, or point to the other product. When a sequence is set to both products, either one counts. A bare CRM or sales doesn't count without Dynamics or D365.",
       why: "Never removes, only flags for you to decide." },
     { id: 18, group: "Company", name: "Company already engaged", effect: "remove", params: ["freeDomains"],
       what: "We've talked with, met with, or dealt with anyone at their company, or the company is a client. Matched by email domain or company name.",
@@ -823,7 +832,7 @@
     lc, normEmail, emailDomain, normDomain, companyKey, nameKey, isFree, toMs, fmtDur,
     adaptApolloContact, adaptApolloCall, adaptApolloMessage, adaptOutlookMail, adaptTeamsMessage, adaptPsaAccount, adaptCalendarEvent, adaptEchoMeeting,
     adaptSwitchboardCompany, adaptHubspotCompany, adaptHubspotDeal, adaptHubspotContact, splitCallNote,
-    analyzeCallSummary, classifyCall, productFit, hasKeyword, evaluateRun, touchpoints, planActions, otherEnrollments, otherChoice, toCsv,
+    analyzeCallSummary, classifyCall, productFit, productsOf, callSeqsOf, hasKeyword, evaluateRun, touchpoints, planActions, otherEnrollments, otherChoice, toCsv,
     adaptApolloTask, groupTasksByStep, callsFromSummary, TASK_TYPE_LABEL,
     CONTACT_COLS, TOUCH_COLS, STATUS_LABEL, STATUS_RANK, RULE_LABEL, RULES, isContactMade,
   };

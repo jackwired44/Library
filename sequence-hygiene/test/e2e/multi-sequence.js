@@ -78,6 +78,8 @@ const mock = () => {
   ok(/Check 2 sequences/.test(await pg.textContent("button[data-act='multi-start']")), "button reads Check 2 sequences");
   const est = await pg.textContent(".multi-pick .batch-box");
   ok(/About 550 people across 2 sequences/.test(est) && /about 2 hours/.test(est), "estimate warns past Apollo's hourly limit: " + est.replace(/\s+/g, " ").slice(0, 120));
+  ok(await pg.isDisabled("button[data-act='multi-start']"), "a sequence with no product guessed must get one first");
+  await pg.click(`.multi-list button[data-act='multi-product'][data-id='${OTHER}'][data-v='dynamics']`);
   await pg.click("button[data-act='multi-start']");
   await pg.waitForSelector(".group-bar", { timeout: 30000 });
   await pg.waitForFunction(() => document.querySelectorAll(".group-tab").length === 2 && [...document.querySelectorAll(".group-tab")].every((x) => !x.disabled), null, { timeout: 30000 });
