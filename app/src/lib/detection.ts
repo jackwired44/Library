@@ -2366,6 +2366,82 @@ function onItFirmDomain(resolved: ResolvedFields): boolean {
   return true;
 }
 
+/**
+ * 12/10, per Jack: "If it ever says microsoft is the company its a bad lead
+ * or amazon or someone like that", then three partners named in the same
+ * breath: "VELOSIO also is a known partner", "western computer", "cdw".
+ *
+ * Two kinds of company that can never be a prospect — the platform vendor
+ * itself (you do not sell Microsoft licensing to Microsoft) and a known
+ * Microsoft partner or reseller (a peer, the same reasoning as the
+ * competitor rule above).
+ *
+ * THE TRAP THIS EXISTS TO AVOID, measured on 3,652 real contacts from
+ * Jack's own uploads: 36 of them sit on a "<their-own-name>.onmicrosoft.com"
+ * or ".onmicrosoft.us" address — spineandjoints, faithchristianacademy,
+ * keplerdefense. That is an M365 TENANT domain, which means they are a
+ * Microsoft customer: the strongest buying signal there is. A rule matching
+ * "microsoft" anywhere in a domain would have destroyed all 36. Not one
+ * real contact was at microsoft.com, amazon.com, cdw.com, velosio.com or
+ * westerncomputer.com.
+ *
+ * So: the NAME is matched WHOLE (after companyCore strips Inc/LLC/Corp),
+ * and the DOMAIN only as that registered domain or a subdomain of it,
+ * never as a substring. "Amazon Hose & Rubber" and "Oracle Lighting" are
+ * real businesses and stay leads.
+ */
+export const VENDOR_DQ_LABEL = "Vendor or known partner, not a prospect";
+
+/** Matched WHOLE against the company's core name. Adding a line here is a
+ *  real product decision: it disqualifies every lead at that company. */
+export const VENDOR_COMPANY_NAMES: string[] = [
+  // The platform vendors themselves — Jack's "microsoft ... or amazon or
+  // someone like that". Each is listed with the variants companyCore
+  // cannot reduce ("Amazon.com, Inc." -> "amazon com").
+  "microsoft", "amazon", "amazon com", "amazon web services", "aws",
+  "google", "alphabet", "oracle", "salesforce", "sap", "ibm",
+  // Known Microsoft partners / resellers / distributors. The first three
+  // are Jack's own; the rest appear as a partner of record in his files.
+  "velosio", "western computer", "cdw", "cdw government", "cdw g",
+  "shi", "shi international", "insight enterprises", "crayon",
+  "softwareone", "software one", "dell", "dell marketing",
+  "sentinel technologies", "netwize", "nexustek", "rkon", "udt",
+  "moser consulting", "encore business solutions", "executech",
+  "folio3", "eide bailly", "ampcus", "prutech solutions", "gisi",
+];
+
+/** Brands with no ordinary English meaning, where a name that STARTS with
+ *  one is the same company ("Microsoft Federal"). Deliberately tiny: a
+ *  prefix rule on "amazon" or "oracle" would eat a real business. */
+const VENDOR_NAME_PREFIXES = ["microsoft", "velosio"];
+
+/** Registered domains. Matched as the domain itself or a subdomain of it.
+ *  NEVER as a substring — see the note above on ".onmicrosoft.com". */
+export const VENDOR_DOMAINS: string[] = [
+  "microsoft.com", "amazon.com", "aws.amazon.com", "google.com",
+  "oracle.com", "salesforce.com", "sap.com", "ibm.com",
+  "cdw.com", "velosio.com", "westerncomputer.com", "shi.com",
+  "insight.com", "crayon.com", "softwareone.com", "dell.com",
+];
+
+/** True when the LEAD'S OWN COMPANY is a platform vendor or a known partner. */
+export function isVendorOrKnownPartner(
+  companyName: string | undefined | null,
+  email?: string | undefined | null,
+): boolean {
+  const core = companyCore(companyName);
+  if (core) {
+    if (VENDOR_COMPANY_NAMES.includes(core)) return true;
+    if (VENDOR_NAME_PREFIXES.some((p) => core.startsWith(p + " "))) return true;
+  }
+  const d = getEmailDomain(email);
+  if (d && !isFreeEmailDomain(d)) {
+    const dl = d.toLowerCase();
+    if (VENDOR_DOMAINS.some((v) => dl === v || dl.endsWith("." + v))) return true;
+  }
+  return false;
+}
+
 /** An explicit COMPANY SIZE of 1-4 (employees, staff, a 3-person firm,
  *  "company of 2"), with no bigger headcount stated anywhere in the same row.
  *  11/9, per Jack ("execute" on the Sep/Oct audit): under 5 is about how big
@@ -2421,6 +2497,12 @@ function getDQReasons(combinedText: string, resolved: ResolvedFields): string[] 
       || namesItselfAsPartner(resolved)
       || onItFirmDomain(resolved)) {
     reasons.push(COMPETITOR_DQ_LABEL);
+  }
+  // 12/10: the lead's own company IS Microsoft, a hyperscaler, or a known
+  // partner (Velosio, Western Computer, CDW). Main Scanner only, like every
+  // other rule in this file.
+  if (isVendorOrKnownPartner(resolved.company as string, resolved.email as string)) {
+    reasons.push(VENDOR_DQ_LABEL);
   }
   return reasons;
 }

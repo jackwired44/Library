@@ -9869,3 +9869,73 @@ must not merge), and the undatable one now passes because the floor was
 corrected rather than the test. Regression: month-lists 40/40,
 month-lists-live 21/21, campaign-lists-live 11/11, list-delete-live 9/9,
 list-apollo-live 56/56, review-fixes 51/51.
+
+### 2026-12-10: the lead's own company is Microsoft, a hyperscaler, or a known partner
+
+Per Jack, in one thread: **"If it ever says microsoft is the company its a
+bad lead or amazon or someone like thatg"**, then three names in the same
+breath — **"VELOSIO also is a known partner"**, **"western computer"**,
+**"cdw"** — and the scope: **"this is just for main scanner and all leads"**.
+
+Two kinds of company that can never be a prospect: the platform vendor
+itself (you do not sell Microsoft licensing to Microsoft) and a known
+Microsoft partner or reseller (a peer, the same reasoning as the existing
+competitor rule). `VENDOR_DQ_LABEL` = "Vendor or known partner, not a
+prospect", pushed from `getDQReasons` beside the five company-side signals
+already there — so it is cross-cutting like every other Auto-DQ, and the
+lead stays visible and reversible, just out of all three downloads.
+
+**THE TRAP, measured on 3,652 real contacts from Jack's own uploads
+(`allnames.json`): 36 of them sit on a `<their-own-name>.onmicrosoft.com`
+or `.onmicrosoft.us` address** — spineandjoints, faithchristianacademy,
+keplerdefense, fathomrobotics. That is an M365 **tenant** domain, i.e. they
+ARE a Microsoft customer, which is the strongest buying signal there is. A
+rule matching "microsoft" anywhere in a domain would have destroyed all 36.
+Not one real contact was at microsoft.com, amazon.com, cdw.com, velosio.com
+or westerncomputer.com — so the domain signal catches nothing today and
+carries all of that risk.
+
+So the match is deliberately narrow, the same whole-field reasoning
+`CRM_METADATA_ONLY_DQ_LABEL` already follows:
+- **The NAME is matched WHOLE**, after `companyCore` strips Inc/LLC/Corp
+  (`VENDOR_COMPANY_NAMES`). "Amazon Hose & Rubber", "Amazon Produce
+  Network", "Oracle Lighting", "Insight Physical Therapy" and "Dell Dental"
+  are real businesses and stay leads — all pinned in the suite.
+- **A prefix match exists for exactly two names** (`VENDOR_NAME_PREFIXES`:
+  microsoft, velosio), because "Microsoft Federal" is still Microsoft and
+  neither word has an ordinary English meaning. A prefix rule on "amazon"
+  or "oracle" would eat a real business, so there isn't one.
+- **The DOMAIN is matched as that registered domain or a subdomain of it**,
+  never as a substring — which is precisely what spares the 36
+  (`spineandjoints.onmicrosoft.com` does not end with `.microsoft.com`).
+- A free-provider address never decides it.
+
+**The list is Jack's to extend** — one line in `VENDOR_COMPANY_NAMES`. It
+holds the platform vendors (Microsoft, Amazon/AWS, Google, Oracle, SAP,
+IBM, Salesforce), his own three (Velosio, Western Computer, CDW), and the
+partners already documented in this file as appearing in his files as a
+partner of record (SHI, Insight Enterprises, Crayon, SoftwareOne, Dell,
+Sentinel Technologies, Netwize, Nexustek, RKON, UDT, Moser Consulting,
+Encore Business Solutions, Executech, Folio3, Eide Bailly, Ampcus, Prutech,
+GISI).
+
+**Scope is Main Scanner + All leads by construction, not by a flag.**
+`getDQReasons` lives in `detection.ts`, which `smcLead.ts` and
+`cspRenewal.ts` never import (the `isolation` suite asserts it), and All
+leads re-grades Main leads through the same function. Custom and CSP are
+untouched.
+
+**"make sure that gets remvoed"**: `NOTE_RULES_VERSION` =
+`2026-12-10-vendor-dq`, so every stored lead with a saved CSV row re-grades
+on next open and the matching ones drop to Bad Leads — out of every
+download and out of "needs a sequence". A grade moved by hand still wins
+(`keepHandGrade`), as always.
+
+Suite `vendor-dq` (50), confirmed to FAIL on the unfixed engine first:
+Microsoft Corporation and Velosio both came out **Strong Signal**. The
+eight real tenant domains are checked by name. Regression after: isolation
+26/26, qualification 72/72, grade-fixes 27/27, audit-rules 43/43,
+snippet-truth 120/120, dynamics-views 75/75, direct-notes 38/38,
+note-counts 8/8, last-names 20/20, sku-truth 39/39, seat-count 26/26,
+month-lists 40/40, list-cutoff 21/21, all-leads 54/54, m365-filter-live
+28/28, note-refresh-button-live 13/13.
