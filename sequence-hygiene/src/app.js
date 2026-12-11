@@ -28,14 +28,13 @@
   };
   const PHASES = [
     ["sequences", "Read your Apollo sequences"], ["snapshot", "Read everyone in the sequence"], ["colleagues", "Read your live call sequences"], ["bulk", "Read call summaries (Trellus included) and email replies, bounces and unsubscribes in bulk"],
-    ["people", "Check each person: Apollo calls and dispositions, Trellus summaries, email, duplicates, HubSpot"], ["companies", "Check each company: Apollo calls and Trellus summaries for anyone there, Apollo stages, Switchboard, Echo, HubSpot, PSA, Outlook, Teams"], ["done", "Done"],
+    ["people", "Check each person: Apollo calls and dispositions, Trellus summaries, email, duplicates, HubSpot"], ["companies", "Check each company: Apollo calls and Trellus summaries for anyone there, Apollo stages, Switchboard, Echo, HubSpot, Outlook, Teams"], ["done", "Done"],
   ];
   const CONNECTOR_INFO = {
     "Apollo.io": { short: "Apollo", what: "Contacts, sequences, calls, emails, stages, deals. Also where removals are written." },
     "HubSpot": { short: "HubSpot", what: "Lifecycle stage and deals on the contact and company." },
     "Echo MCP": { short: "Echo", what: "Recorded sales and delivery meetings, matched by company name." },
     "WiredCIO Switchboard": { short: "Switchboard", what: "Deals, proposals and client rooms for the company." },
-    "WiredCIO PSA": { short: "PSA", what: "Client accounts. A company with a PSA account that isn't a prospect counts as a client." },
     "Microsoft 365": { short: "Outlook", what: "Anyone at the company writing to you in Outlook or Teams, and calendar meetings with them." },
   };
 
@@ -3092,6 +3091,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
     ["v37", "Dec 8, 2026", ["Generator: How it closes is a choice under Tune: Open statement, Statement + question, Question (the default), Soft offer, or Propose a call. The rules panel shows the exact wording each one adds.", "Generator: Length is defined in words. Short is 50 to 70 words in two short paragraphs, Standard is 70 to 90 words in three, and both replace any word count the starting prompt sets. As is keeps the starting prompt's own limit and shows it, read from the prompt itself."]],
     ["v36", "Dec 8, 2026", ["Generator: Copy system prompt and Copy full user prompt buttons on the generated version, alongside Copy all.", "Generator: the generated version now shows read only. Edit opens edit mode: the subject and system prompt as text, and the user prompt by paragraph (edit, swap, remove, add) or as one block. Hand edits are what Copy and Save as draft use, and what the Generation audit records. Changing the angle or Tune doesn't overwrite them; Rebuild from settings drops them."]],
     ["v35", "Dec 8, 2026", ["Generator: a Generation audit under the Generator. Every time a version is saved as a draft or copied, an entry is kept with the date and time, who made it, what it was aimed at (each angle and its wording at the time), the starting prompt, the Tune settings, the subject, and the exact system and user prompts. Filter by what it was aimed at. Entries can't be edited or deleted."]],
+    ["v58", "Dec 11, 2026", ["PSA is no longer a source. Checks stop asking it about each company, it leaves the Sources list, and its connector permission is dropped. Past checks still show any PSA findings they recorded."]],
     ["v57", "Dec 11, 2026", ["Deals from HubSpot, Switchboard and Apollo now say whether they are Open or Closed (won or lost) and when: the close date for a closed deal, the date it opened for an open one. HubSpot's expected close date on an open deal is never shown as a close. HubSpot companies and contacts with deals now have each deal read instead of only counted. Buckets are unchanged; you decide from the status."]],
     ["v56", "Dec 11, 2026", ["Renamed Sequence Control (was Sequence Hygiene). Same link, same data; new Apollo stop reasons say Sequence Control."]],
     ["v55", "Dec 11, 2026", ["Sequence builder is simpler: one column in three numbered stages (What it's about, Steps, Check & prepare). Each step is one line (day, type, touchpoint and subject or note, wait). Click a step to edit it; only one opens at a time. From, Length, Close and the starting prompt fold under one line, saved drafts open from a dropdown, and ready-made shapes and copying a live sequence share one Start steps from menu."]],

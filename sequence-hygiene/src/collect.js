@@ -8,7 +8,6 @@
     hubspot: "HubSpot",
     echo: "Echo MCP",
     switchboard: "WiredCIO Switchboard",
-    psa: "WiredCIO PSA",
     m365: "Microsoft 365",
   };
   // Apollo tools that spend credits (enrichment, reveals, people/company database search). This tool
@@ -29,7 +28,6 @@
     { server: SERVERS.hubspot, tools: ["search_crm_objects"] },
     { server: SERVERS.echo, tools: ["search_meetings"] },
     { server: SERVERS.switchboard, tools: ["get_company"] },
-    { server: SERVERS.psa, tools: ["whoami", "find_account"] },
     { server: SERVERS.m365, tools: ["outlook_email_search", "outlook_calendar_search", "chat_message_search"] },
   ];
   const APOLLO_ALLOWED = new Set(MANIFEST[0].tools);
@@ -462,24 +460,6 @@
       }
       found.checks.Outlook = { state: "checked" };
     } catch (e) { found.checks.Outlook = failState(e); }
-
-    // PSA: a company with a PSA account that is not a prospect has done business with us.
-    if (light) found.checks.PSA = { state: "checked", skipped: true };
-    else try {
-      const queries = [...new Set([!freeDomain && company.domain, company.name].filter((q) => q && q.length >= 2))];
-      const seen = new Set();
-      for (const q of queries) {
-        const { payload } = await col.call("psa", "find_account", { query: q.slice(0, 100) });
-        for (const raw of (payload && payload.accounts) || []) {
-          const a = R.adaptPsaAccount(raw);
-          if (seen.has(a.id) || !sameCo(a.name, a.domain)) continue;
-          seen.add(a.id);
-          if (a.status === "prospect") continue;
-          found.sources.push({ companyKey: company.key, domain: freeDomain ? null : company.domain, kind: "client", reason: `PSA account "${a.name}" (${a.status || "no status"})`, source: "PSA" });
-        }
-      }
-      found.checks.PSA = { state: "checked" };
-    } catch (e) { found.checks.PSA = failState(e); }
 
     // Teams: any chat message sent by someone at this company.
     if (light) found.checks.Teams = { state: "checked", skipped: true };

@@ -62,7 +62,7 @@ const mock = () => {
     apollo_emailer_campaigns_add_contact_ids: (i) => { writes.push(["add", i]); return { contacts: [] }; },
   };
   const mcp = {
-    async listTools() { return { servers: ["Apollo.io", "HubSpot", "Echo MCP", "WiredCIO Switchboard", "WiredCIO PSA", "Microsoft 365"].map((s) => ({ server: s, authStatus: "connected", tools: [{ name: "x" }] })) }; },
+    async listTools() { return { servers: ["Apollo.io", "HubSpot", "Echo MCP", "WiredCIO Switchboard", "Microsoft 365"].map((s) => ({ server: s, authStatus: "connected", tools: [{ name: "x" }] })) }; },
     async callTool(server, tool, input) {
       sessionStorage.setItem("called", JSON.stringify(JSON.parse(sessionStorage.getItem("called") || "[]").concat(tool)));
       const out = tools[tool](input);

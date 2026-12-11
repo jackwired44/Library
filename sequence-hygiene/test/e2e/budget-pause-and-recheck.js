@@ -16,7 +16,7 @@ const mock = () => {
     outlook_email_search: () => null, outlook_calendar_search: () => null,
   };
   const mcp = {
-    async listTools() { return { servers: ["Apollo.io", "HubSpot", "Echo MCP", "WiredCIO Switchboard", "WiredCIO PSA", "Microsoft 365"].map((s) => ({ server: s, authStatus: "connected", tools: [{ name: "x" }] })) }; },
+    async listTools() { return { servers: ["Apollo.io", "HubSpot", "Echo MCP", "WiredCIO Switchboard", "Microsoft 365"].map((s) => ({ server: s, authStatus: "connected", tools: [{ name: "x" }] })) }; },
     async callTool(server, tool, input) { bump(tool + (input && input.q_keywords ? ":email" : "")); await new Promise((r) => setTimeout(r, 15)); const out = tools[tool](input); return { content: [{ type: "text", text: JSON.stringify(out || {}) }], payload: out }; },
   };
   const deepFreeze = (o) => { if (o && typeof o === "object") { Object.values(o).forEach(deepFreeze); Object.freeze(o); } return o; };

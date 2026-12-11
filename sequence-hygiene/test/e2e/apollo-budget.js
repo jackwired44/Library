@@ -40,7 +40,7 @@ const mock = () => {
     outlook_calendar_search: () => null,
   };
   const mcp = {
-    async listTools() { return { servers: ["Apollo.io", "HubSpot", "Echo MCP", "WiredCIO Switchboard", "WiredCIO PSA", "Microsoft 365"].map((s) => ({ server: s, authStatus: "connected", tools: [{ name: "x" }] })) }; },
+    async listTools() { return { servers: ["Apollo.io", "HubSpot", "Echo MCP", "WiredCIO Switchboard", "Microsoft 365"].map((s) => ({ server: s, authStatus: "connected", tools: [{ name: "x" }] })) }; },
     async callTool(server, tool, input) {
       window.__count = window.__count || {}; const k = `${server}|${tool}`; window.__count[k] = (window.__count[k] || 0) + 1;
       if (!tools[tool]) throw { code: "tool_error", message: `no mock for ${tool}` };

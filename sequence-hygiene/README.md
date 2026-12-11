@@ -2,7 +2,7 @@
 
 A standalone tool, separate from the Lead Scanner app in this repo. Pick an Apollo sequence (or queue
 several) and it checks every live contact in it, person and company, against Apollo, HubSpot, Echo,
-Switchboard, PSA client accounts, Outlook and Teams chats. Each contact lands in FINISH / REVIEW / KEEP / CONFLICTS with the reason, you
+Switchboard, Outlook and Teams chats. Each contact lands in FINISH / REVIEW / KEEP / CONFLICTS with the reason, you
 decide Finish or Keep, and nothing is written back to Apollo until you confirm a list naming every
 affected contact.
 
@@ -164,7 +164,7 @@ sessions count too). The check is shaped around that:
    Skipped for anyone with no activity on record. Each result is saved and reused until that person's
    Apollo activity changes. Older duplicate contact records are looked up only on lists of 150 or fewer.
    HubSpot contact check alongside.
-4. **Companies**: Switchboard, Echo, HubSpot company and deals, Outlook mail and calendar, Teams chats, PSA client accounts, colleagues'
+4. **Companies**: Switchboard, Echo, HubSpot company and deals, Outlook mail and calendar, Teams chats, colleagues'
    calls and stages (rule 18). Every deal (HubSpot, Switchboard, Apollo) is read one by one and shown as Open or
    Closed won / Closed lost with its date: the close date when closed, the date it opened when open (v57). HubSpot's
    expected close date on an open deal is never shown as a close. Buckets don't change on it; Jack decides.
@@ -224,7 +224,6 @@ Republish `dist/sequence-hygiene.html` to the same Artifact URL, always with the
   - HubSpot: search_crm_objects
   - Echo MCP: search_meetings
   - WiredCIO Switchboard: get_company
-  - WiredCIO PSA: whoami, find_account
   - Microsoft 365: outlook_email_search, outlook_calendar_search, chat_message_search
 - `db: {}`, `user: {}`, `downloads: true`
 

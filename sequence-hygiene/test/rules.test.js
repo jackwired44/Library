@@ -190,8 +190,8 @@ test("rule 9: a deal on file anywhere removes", () => {
     assert.equal(p.status, "live", source);
   }
 });
-test("trap: a client in HubSpot / Switchboard / PSA goes even with a blank Apollo stage", () => {
-  for (const source of ["HubSpot", "Switchboard", "PSA"]) {
+test("trap: a client in HubSpot / Switchboard goes even with a blank Apollo stage", () => {
+  for (const source of ["HubSpot", "Switchboard"]) {
     const a = person({ stageId: null, email: `x@client-${source}.example`, company: `Client ${source}` });
     const [p] = run([a], { companySources: [{ domain: `client-${source}.example`, companyKey: R.companyKey(`Client ${source}`), reason: `${source}: active client`, source, kind: "client" }] });
     assert.equal(p.bucket, "REMOVE", source);

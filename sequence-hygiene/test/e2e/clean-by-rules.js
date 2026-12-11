@@ -50,7 +50,7 @@ const mock = () => {
     apollo_tasks_skip: (i) => { writes.push(["skip", i]); if (i.id === "task5") throw { code: "tool_error", message: "Task controlled by a workflow approval" }; return { task: { id: i.id, status: "skipped" } }; },
   };
   const mcp = {
-    async listTools() { return { servers: ["Apollo.io", "HubSpot", "Echo MCP", "WiredCIO Switchboard", "WiredCIO PSA", "Microsoft 365"].map((s) => ({ server: s, authStatus: "connected", tools: [{ name: "x" }] })) }; },
+    async listTools() { return { servers: ["Apollo.io", "HubSpot", "Echo MCP", "WiredCIO Switchboard", "Microsoft 365"].map((s) => ({ server: s, authStatus: "connected", tools: [{ name: "x" }] })) }; },
     async callTool(server, tool, input) {
       const out = tools[tool](input);
       if (out === null) return { content: [{ type: "text", text: JSON.stringify({ moreResults: false }) }], payload: null };
