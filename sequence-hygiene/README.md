@@ -165,7 +165,9 @@ sessions count too). The check is shaped around that:
    Apollo activity changes. Older duplicate contact records are looked up only on lists of 150 or fewer.
    HubSpot contact check alongside.
 4. **Companies**: Switchboard, Echo, HubSpot company and deals, Outlook mail and calendar, Teams chats, PSA client accounts, colleagues'
-   calls and stages (rule 18).
+   calls and stages (rule 18). Every deal (HubSpot, Switchboard, Apollo) is read one by one and shown as Open or
+   Closed won / Closed lost with its date: the close date when closed, the date it opened when open (v57). HubSpot's
+   expected close date on an open deal is never shown as a close. Buckets don't change on it; Jack decides.
 5. **When Apollo's limit hits**: short waits (per-minute) are waited out. A real hourly limit does not
    stop the check: those people are marked as waiting, everything else still runs, the check finishes
    into Review, and the waiting people are rechecked automatically when the limit resets (or with the

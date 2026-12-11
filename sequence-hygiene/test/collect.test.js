@@ -148,3 +148,38 @@ test("duplicate lookup: a recent 'no second record' is reused, an old one or a c
   await C.apolloPerson(col, person({ lastActivity: null }), { ...base, dupCache: fresh, dupReuseMs: 0 });
   assert.equal(n, 3, "0 days means every check");
 });
+
+test("deals: HubSpot and Switchboard deals each say open or closed, with when", async () => {
+  const col = { cfg, call: async (key, tool, input) => {
+    if (tool === "get_company") return { payload: { companies: [{ name: "Acme Works", domain: "acme.example", deals: [
+      { id: "s1", name: "Acme BC", stage: "Closed Lost", closed_on: "2026-05-02T00:00:00Z" },
+      { id: "s2", name: "Acme Azure", stage: "Proposal", created_at: "2026-08-20T00:00:00Z" }] }] } };
+    if (tool === "search_crm_objects" && input.objectType === "DEAL") {
+      assert.equal(input.filterGroups[0].associatedWith[0].objectIdValues[0], 77);
+      return { payload: { urlTemplate: "https://hs.example/deal/{id}", results: [
+        { id: 9, properties: { dealname: "Acme M365", dealstage: "closedwon", hs_is_closed: "true", hs_is_closed_won: "true", closedate: "2026-03-04T15:00:00Z" } },
+        { id: 10, properties: { dealname: "Acme Renewal", dealstage: "qualified", hs_is_closed: "false", closedate: "2027-01-01T00:00:00Z", createdate: "2026-10-01T00:00:00Z" } }] } };
+    }
+    return { payload: {}, blocks: [] };
+  } };
+  const bulk = { hubspot: { byKey: new Map([["acme works", [{ id: 77, name: "Acme Works", key: "acme works", domain: "acme.example", lifecycle: "lead", numDeals: 2, link: "https://hs.example/co/77" }]]]), byDomain: new Map() } };
+  const company = { key: "acme works", name: "Acme Works", domain: "acme.example", emails: new Set(["pat@acme.example"]), people: [] };
+  const f = await C.companySources(col, company, cfg, bulk, {});
+  const hs = f.sources.filter((s) => s.source === "HubSpot").map((s) => s.reason);
+  assert.deepEqual(hs, ['HubSpot deal "Acme M365": Closed won Mar 4, 2026 (stage: closedwon)', 'HubSpot deal "Acme Renewal": Open, opened Oct 1, 2026 (stage: qualified)']);
+  const sb = f.sources.filter((s) => s.source === "Switchboard").map((s) => s.reason);
+  assert.deepEqual(sb, ['Switchboard deal "Acme BC": Closed lost May 2, 2026 (stage: Closed Lost)', 'Switchboard deal "Acme Azure": Open, opened Aug 20, 2026 (stage: Proposal)']);
+});
+
+test("deals: a HubSpot contact's deals are read with their status, not just counted", async () => {
+  const col = { cfg, call: async (key, tool, input) => {
+    if (input.objectType === "CONTACT") return { payload: { urlTemplate: "https://hs.example/c/{id}", results: [{ id: 5, properties: { email: "pat@acme.example", lifecyclestage: "lead", num_associated_deals: "1" } }] } };
+    if (input.objectType === "DEAL") return { payload: { results: [{ id: 11, properties: { dealname: "Acme CRM", dealstage: "closedlost", hs_is_closed: "true", hs_is_closed_won: "false", closedate: "2025-12-09T00:00:00Z" } }] } };
+    return { payload: {} };
+  } };
+  const p = person();
+  await C.hubspotPerson(col, p);
+  assert.equal(p.deals.length, 1);
+  assert.equal(R2().dealReason(p.deals[0]), 'HubSpot deal "Acme CRM": Closed lost Dec 9, 2025 (stage: closedlost)');
+});
+function R2() { return globalThis.SH_RULES; }

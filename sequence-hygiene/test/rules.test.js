@@ -317,6 +317,26 @@ test("Echo, calendar, Switchboard and HubSpot adapters", () => {
   assert.equal(hd.won, true);
 });
 
+test("deals say open or closed, with the right date", () => {
+  const won = R.adaptHubspotDeal({ id: 2, properties: { dealname: "Globex BC", dealstage: "closedwon", hs_is_closed: "true", hs_is_closed_won: "true", closedate: "2026-03-04T15:00:00Z", createdate: "2025-11-01T00:00:00Z" } });
+  assert.equal(R.dealReason(won), 'HubSpot deal "Globex BC": Closed won Mar 4, 2026 (stage: closedwon)');
+  const lost = R.adaptHubspotDeal({ id: 3, properties: { dealname: "Globex CRM", dealstage: "closedlost", hs_is_closed: "true", hs_is_closed_won: "false", closedate: "2026-01-10T00:00:00Z" } });
+  assert.equal(R.dealState(lost), "Closed lost");
+  assert.equal(lost.at, "2026-01-10T00:00:00Z");
+  // An open deal's closedate is only the expected close date: never shown as a close.
+  const open = R.adaptHubspotDeal({ id: 4, properties: { dealname: "Globex M365", dealstage: "qualified", hs_is_closed: "false", closedate: "2027-02-01T00:00:00Z", createdate: "2026-09-15T00:00:00Z" } });
+  assert.equal(open.closedAt, null);
+  assert.equal(open.at, "2026-09-15T00:00:00Z");
+  assert.equal(R.dealReason(open), 'HubSpot deal "Globex M365": Open, opened Sep 15, 2026 (stage: qualified)');
+  const sb = R.adaptSwitchboardCompany({ name: "Globex", deals: [
+    { id: "a", name: "Globex BC", stage: "Closed Lost", closed_on: "2026-05-02T00:00:00Z" },
+    { id: "b", name: "Globex Azure", stage: "Proposal", created_at: "2026-08-20T00:00:00Z", stage_changed_at: "2026-10-01T00:00:00Z" },
+    { id: "c", name: "Globex Old", stage: "Closed Won" }] });
+  assert.equal(R.dealReason(sb.deals[0]), 'Switchboard deal "Globex BC": Closed lost May 2, 2026 (stage: Closed Lost)');
+  assert.equal(R.dealReason(sb.deals[1]), 'Switchboard deal "Globex Azure": Open, opened Aug 20, 2026 (stage: Proposal)');
+  assert.equal(R.dealReason(sb.deals[2]), 'Switchboard deal "Globex Old": Closed won, close date not recorded (stage: Closed Won)');
+});
+
 // ---------- actions + CSV ----------
 test("planActions: finish by default, remove when chosen, per-sequence choices, older saves", () => {
   const a = person({ enrollments: [{ sequenceId: "seqTarget", status: "paused" }, { sequenceId: "seqOld", status: "active", apolloContactId: "a-old" }, { sequenceId: "seqTwo", status: "paused", apolloContactId: "a-two" }] });

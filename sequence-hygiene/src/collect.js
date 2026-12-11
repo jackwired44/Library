@@ -367,7 +367,7 @@
           if (!sameCo(c.name, c.domain)) continue;
           for (const d of c.deals) {
             const client = d.won || /active/i.test(d.clientRoom || "");
-            found.sources.push({ companyKey: company.key, domain: freeDomain ? null : company.domain, kind: client ? "client" : "contact", reason: `Switchboard deal "${d.name}" (${d.stage || "no stage"})`, source: "Switchboard", at: d.at, link: d.link });
+            found.sources.push({ companyKey: company.key, domain: freeDomain ? null : company.domain, kind: client ? "client" : "contact", reason: R.dealReason(d), source: "Switchboard", at: d.at, link: d.link, dealState: R.dealState(d) });
           }
         }
       }
@@ -402,7 +402,14 @@
       const hits = [...(bulk.hubspot.byKey.get(company.key) || []), ...(!freeDomain && company.domain ? bulk.hubspot.byDomain.get(company.domain) || [] : [])];
       for (const hc of [...new Map(hits.map((h) => [h.id, h])).values()]) {
         const client = hc.lifecycle === "customer";
-        found.sources.push({ companyKey: company.key, domain: freeDomain ? null : company.domain, kind: client ? "client" : "contact", reason: client ? `HubSpot lifecycle stage is Customer (${hc.name})` : `HubSpot company has ${hc.numDeals} deal${hc.numDeals === 1 ? "" : "s"} (${hc.name})`, source: "HubSpot", link: hc.link });
+        if (client) found.sources.push({ companyKey: company.key, domain: freeDomain ? null : company.domain, kind: "client", reason: `HubSpot lifecycle stage is Customer (${hc.name})`, source: "HubSpot", link: hc.link });
+        if (hc.numDeals > 0) {
+          // The bulk list only carries a deal count; read the deals so each shows open or closed and when.
+          let deals = null;
+          try { deals = await hubspotDeals(col, "companies", hc.id); } catch { deals = null; }
+          if (deals && deals.length) for (const d of deals) found.sources.push({ companyKey: company.key, domain: freeDomain ? null : company.domain, kind: d.won ? "client" : "contact", reason: R.dealReason(d), source: "HubSpot", at: d.at, link: d.link, dealState: R.dealState(d) });
+          else found.sources.push({ companyKey: company.key, domain: freeDomain ? null : company.domain, kind: "contact", reason: `HubSpot company has ${hc.numDeals} deal${hc.numDeals === 1 ? "" : "s"} (${hc.name}); open or closed couldn't be read`, source: "HubSpot", link: hc.link });
+        } else if (!client) found.sources.push({ companyKey: company.key, domain: freeDomain ? null : company.domain, kind: "contact", reason: `HubSpot company record (${hc.name})`, source: "HubSpot", link: hc.link });
       }
       found.checks.HubSpot = { state: "checked" };
     } else try {
@@ -415,12 +422,8 @@
           if (!sameCo(hc.name, hc.domain)) continue;
           if (hc.lifecycle === "customer") found.sources.push({ companyKey: company.key, domain: freeDomain ? null : company.domain, kind: "client", reason: `HubSpot lifecycle stage is Customer (${hc.name})`, source: "HubSpot", link: hc.link });
           if (hc.numDeals > 0) {
-            const dres = await col.call("hubspot", "search_crm_objects", { objectType: "DEAL", limit: 20,
-              filterGroups: [{ associatedWith: [{ objectType: "companies", operator: "EQUAL", objectIdValues: [Number(hc.id)] }] }],
-              properties: ["dealname", "dealstage", "closedate", "createdate", "hs_is_closed", "hs_is_closed_won"], chatInsights: { userIntent: "<unchanged>", satisfaction: "NEUTRAL" } });
-            for (const rd of (dres.payload && dres.payload.results) || []) {
-              const d = R.adaptHubspotDeal(rd, dres.payload.urlTemplate);
-              found.sources.push({ companyKey: company.key, domain: freeDomain ? null : company.domain, kind: d.won ? "client" : "contact", reason: `HubSpot deal "${d.name}" (${d.stage})`, source: "HubSpot", at: d.at, link: d.link });
+            for (const d of await hubspotDeals(col, "companies", hc.id)) {
+              found.sources.push({ companyKey: company.key, domain: freeDomain ? null : company.domain, kind: d.won ? "client" : "contact", reason: R.dealReason(d), source: "HubSpot", at: d.at, link: d.link, dealState: R.dealState(d) });
             }
           }
         }
@@ -630,6 +633,13 @@
     return { byKey, byDomain };
   }
 
+  // The deals on one HubSpot company or contact, each with open/closed, won and dates.
+  async function hubspotDeals(col, objectType, id) {
+    const { payload } = await col.call("hubspot", "search_crm_objects", { objectType: "DEAL", limit: 20,
+      filterGroups: [{ associatedWith: [{ objectType, operator: "EQUAL", objectIdValues: [Number(id)] }] }],
+      properties: ["dealname", "dealstage", "closedate", "createdate", "hs_is_closed", "hs_is_closed_won"], chatInsights: { userIntent: "Check whether a prospect's deals are open or closed, and when", satisfaction: "NEUTRAL" } });
+    return ((payload && payload.results) || []).map((rd) => R.adaptHubspotDeal(rd, payload.urlTemplate));
+  }
   // HubSpot contact record: client lifecycle or deals on the person.
   async function hubspotPerson(col, p) {
     if (!p.email) return;
@@ -639,7 +649,12 @@
       const hc = R.adaptHubspotContact(raw, payload.urlTemplate);
       if (hc.email !== p.email) continue;
       if (hc.lifecycle === "customer") p.clientFlags = (p.clientFlags || []).concat({ reason: "HubSpot lifecycle stage is Customer", source: "HubSpot", link: hc.link });
-      if (hc.numDeals > 0) p.deals = (p.deals || []).concat({ source: "HubSpot", name: `${hc.numDeals} deal${hc.numDeals > 1 ? "s" : ""} on the HubSpot contact`, stage: "", closed: false, won: false, link: hc.link });
+      if (hc.numDeals > 0) {
+        let deals = null;
+        try { deals = await hubspotDeals(col, "contacts", hc.id); } catch { deals = null; }
+        p.deals = (p.deals || []).concat(deals && deals.length ? deals
+          : [{ source: "HubSpot", name: `${hc.numDeals} deal${hc.numDeals > 1 ? "s" : ""} on the HubSpot contact (open or closed couldn't be read)`, stage: "", closed: false, won: false, link: hc.link }]);
+      }
     }
   }
 

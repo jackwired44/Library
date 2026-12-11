@@ -60,6 +60,7 @@
       deals: (raw.deals || []).map((d) => ({
         source: "Apollo", id: d.id, name: d.name || "Apollo deal", stage: d.stage_name || "",
         closed: !!(d.is_closed || d.closed_date), won: !!d.is_won, at: d.closed_date || d.created_at || null,
+        closedAt: d.closed_date || null, openedAt: d.created_at || null,
         link: d.id ? `https://app.apollo.io/#/opportunities/${d.id}` : null,
       })),
       link: `https://app.apollo.io/#/contacts/${raw.id}`,
@@ -144,10 +145,19 @@
       people: (raw.people || []).map((p) => nameKey("", "", p)), link: raw.url || null,
     };
   }
+  // Deal status in plain words: open or closed (won / lost), with the date it closed or opened.
+  const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  function shortDate(s) { const t = toMs(s); if (!t) return ""; const d = new Date(t); return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}, ${d.getUTCFullYear()}`; }
+  function dealState(d) { return d.won ? "Closed won" : d.closed ? (d.lost ? "Closed lost" : "Closed") : "Open"; }
+  function dealReason(d) {
+    const when = d.closed ? (d.closedAt ? ` ${shortDate(d.closedAt)}` : ", close date not recorded") : (d.openedAt ? `, opened ${shortDate(d.openedAt)}` : "");
+    return `${d.source} deal "${d.name}": ${dealState(d)}${when}${d.stage ? ` (stage: ${d.stage})` : ""}`;
+  }
   function adaptSwitchboardCompany(raw) {
     const deals = (raw.deals || []).map((d) => ({
       source: "Switchboard", id: d.id, name: d.name || raw.name || "Switchboard deal", stage: d.stage || "",
-      closed: !!d.closed_on || /closed|lost|won/i.test(d.stage || ""), won: /won/i.test(d.stage || ""),
+      closed: !!d.closed_on || /closed|lost|won/i.test(d.stage || ""), won: /won/i.test(d.stage || ""), lost: /lost/i.test(d.stage || ""),
+      closedAt: d.closed_on || (/closed|lost|won/i.test(d.stage || "") ? d.stage_changed_at || null : null), openedAt: d.created_at || null,
       at: d.closed_on || d.stage_changed_at || d.created_at || null, link: d.url || null,
       clientRoom: d.room_status || (d.room && d.room.status) || null,
     }));
@@ -165,7 +175,10 @@
     const p = raw.properties || {};
     return {
       source: "HubSpot", id: raw.id, name: p.dealname || raw.displayName || "HubSpot deal", stage: p.dealstage || "",
-      closed: p.hs_is_closed === "true", won: p.hs_is_closed_won === "true", at: p.closedate || p.createdate || null,
+      closed: p.hs_is_closed === "true", won: p.hs_is_closed_won === "true", lost: p.hs_is_closed === "true" && p.hs_is_closed_won !== "true",
+      // HubSpot's closedate on an open deal is the expected close date, not something that happened.
+      closedAt: p.hs_is_closed === "true" ? p.closedate || null : null, openedAt: p.createdate || null,
+      at: (p.hs_is_closed === "true" ? p.closedate : null) || p.createdate || null,
       link: urlTemplate ? urlTemplate.replace("{id}", raw.id) : null,
     };
   }
@@ -341,7 +354,7 @@
     // Rule 9: deals on the person
     for (const d of p.deals || []) {
       const st = d.won ? "closed" : d.closed ? "contacted" : "live";
-      addF(p, { rule: d.won ? 10 : 9, effect: "remove", status: st, reason: `${d.source} deal "${d.name}"${d.stage ? ` (${d.stage})` : ""}`, source: d.source, at: d.at, link: d.link, scope: "person" }); bump(st);
+      addF(p, { rule: d.won ? 10 : 9, effect: "remove", status: st, reason: dealReason(d), source: d.source, at: d.at, link: d.link, scope: "person" }); bump(st);
     }
 
     // Rule 10: client flags carried on the person (HubSpot lifecycle customer)
@@ -586,7 +599,7 @@
     }
     for (const m of p.outlookMail || []) rows.push({ kind: "Email", at: m.at, sequence: "", step: "", type: "Inbound email", result: m.autoReply ? "Auto-reply (ignored)" : "They wrote", subject: m.subject, link: m.link, source: `Outlook (${m.mailbox})` });
     for (const m of p.meetings || []) rows.push({ kind: "Meeting", at: m.at, sequence: "", step: "", type: m.type || "Meeting", result: m.title, link: m.link, source: m.source });
-    for (const d of p.deals || []) rows.push({ kind: "Deal", at: d.at, sequence: "", step: "", type: "Deal", result: `${d.name}${d.stage ? ` (${d.stage})` : ""}`, link: d.link, source: d.source });
+    for (const d of p.deals || []) rows.push({ kind: "Deal", at: d.at, sequence: "", step: "", type: "Deal", result: `${d.name}: ${dealState(d)}${d.closedAt ? ` ${shortDate(d.closedAt)}` : ""}${d.stage ? ` (${d.stage})` : ""}`, link: d.link, source: d.source });
     return rows.sort((a, b) => (toMs(b.at) || 0) - (toMs(a.at) || 0));
   }
 
@@ -843,7 +856,7 @@
     followUpMarks, lastDisposition,
     lc, normEmail, emailDomain, normDomain, companyKey, nameKey, isFree, toMs, fmtDur,
     adaptApolloContact, adaptApolloCall, adaptApolloMessage, adaptOutlookMail, adaptTeamsMessage, adaptPsaAccount, adaptCalendarEvent, adaptEchoMeeting,
-    adaptSwitchboardCompany, adaptHubspotCompany, adaptHubspotDeal, adaptHubspotContact, splitCallNote,
+    adaptSwitchboardCompany, dealState, dealReason, shortDate, adaptHubspotCompany, adaptHubspotDeal, adaptHubspotContact, splitCallNote,
     analyzeCallSummary, classifyCall, productFit, productsOf, callSeqsOf, hasKeyword, evaluateRun, touchpoints, planActions, otherEnrollments, otherChoice, toCsv,
     adaptApolloTask, groupTasksByStep, callsFromSummary, TASK_TYPE_LABEL,
     CONTACT_COLS, TOUCH_COLS, STATUS_LABEL, STATUS_RANK, RULE_LABEL, RULES, isContactMade,
