@@ -335,6 +335,12 @@ test("deals say open or closed, with the right date", () => {
   assert.equal(R.dealReason(sb.deals[0]), 'Switchboard deal "Globex BC": Closed lost May 2, 2026 (stage: Closed Lost)');
   assert.equal(R.dealReason(sb.deals[1]), 'Switchboard deal "Globex Azure": Open, opened Aug 20, 2026 (stage: Proposal)');
   assert.equal(R.dealReason(sb.deals[2]), 'Switchboard deal "Globex Old": Closed won, close date not recorded (stage: Closed Won)');
+  // Switchboard's real shape: stage "Lost" with closed_on empty; the stage change is when it closed.
+  const real = R.adaptSwitchboardCompany({ name: "Globex", deals: [
+    { id: "r1", name: "Globex BC", stage: "Lost", closed_on: null, stage_changed_at: "2026-12-09T22:50:54Z" },
+    { id: "r2", name: "Globex CRM", stage: "Proposal", closed_on: null, stage_changed_at: "2026-11-20T18:00:00Z" }] });
+  assert.equal(R.dealReason(real.deals[0]), 'Switchboard deal "Globex BC": Closed lost Dec 9, 2026 (stage: Lost)');
+  assert.equal(R.dealReason(real.deals[1]), 'Switchboard deal "Globex CRM": Open, in this stage since Nov 20, 2026 (stage: Proposal)');
 });
 
 // ---------- actions + CSV ----------

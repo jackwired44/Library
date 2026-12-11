@@ -150,14 +150,14 @@
   function shortDate(s) { const t = toMs(s); if (!t) return ""; const d = new Date(t); return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}, ${d.getUTCFullYear()}`; }
   function dealState(d) { return d.won ? "Closed won" : d.closed ? (d.lost ? "Closed lost" : "Closed") : "Open"; }
   function dealReason(d) {
-    const when = d.closed ? (d.closedAt ? ` ${shortDate(d.closedAt)}` : ", close date not recorded") : (d.openedAt ? `, opened ${shortDate(d.openedAt)}` : "");
+    const when = d.closed ? (d.closedAt ? ` ${shortDate(d.closedAt)}` : ", close date not recorded") : (d.openedAt ? `, opened ${shortDate(d.openedAt)}` : d.changedAt ? `, in this stage since ${shortDate(d.changedAt)}` : "");
     return `${d.source} deal "${d.name}": ${dealState(d)}${when}${d.stage ? ` (stage: ${d.stage})` : ""}`;
   }
   function adaptSwitchboardCompany(raw) {
     const deals = (raw.deals || []).map((d) => ({
       source: "Switchboard", id: d.id, name: d.name || raw.name || "Switchboard deal", stage: d.stage || "",
       closed: !!d.closed_on || /closed|lost|won/i.test(d.stage || ""), won: /won/i.test(d.stage || ""), lost: /lost/i.test(d.stage || ""),
-      closedAt: d.closed_on || (/closed|lost|won/i.test(d.stage || "") ? d.stage_changed_at || null : null), openedAt: d.created_at || null,
+      closedAt: d.closed_on || (/closed|lost|won/i.test(d.stage || "") ? d.stage_changed_at || null : null), openedAt: d.created_at || null, changedAt: d.stage_changed_at || null,
       at: d.closed_on || d.stage_changed_at || d.created_at || null, link: d.url || null,
       clientRoom: d.room_status || (d.room && d.room.status) || null,
     }));
