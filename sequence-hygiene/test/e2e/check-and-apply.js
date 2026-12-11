@@ -106,6 +106,13 @@ const mock = () => {
   await pg.click("tr:has-text('Gamma Test') button.q-keep");
   ok(await pg.isVisible("tr:has-text('Gamma Test') button.q-keep.on"), "one-click Keep sets the decision");
   await pg.click("tr:has-text('Gamma Test') button.q-remove");
+  ok((await pg.textContent("tr:has-text('Gamma Test') button.q-remove")).trim() === "Finish", "the per-person button says Finish");
+  let dispoSeen = false;
+  for (const b of ["REMOVE", "REVIEW", "KEEP", "CONFLICTS"]) { await pg.click(`.bucket.b-${b}`); if (await pg.locator(".grid .last-dispo").count()) { dispoSeen = true; break; } }
+  ok(dispoSeen, "the most recent call disposition shows under status");
+  await pg.click(".bucket.b-KEEP");
+  ok(await pg.isVisible("button[data-act='finish-shown']") || (await pg.locator(".grid tbody tr td.cb").count()) === 0, "Finish all shown is offered where people aren't set to Finish");
+  await pg.click(".bucket.b-REMOVE");
   // rules page: switching rule 18 off moves Gamma out of REMOVE, back on restores it
   await nav("Rules");
   ok(await pg.isVisible(".rule:has-text('Company already engaged') >> text=2 contacts"), "rule shows its hit count");
@@ -122,16 +129,16 @@ const mock = () => {
   ok(await pg.isVisible("[title*='not a HubSpot or Apollo field']"), "Status says where it comes from");
   await nav("Apply");
   ok(await pg.isVisible("text=Nothing has been written to Apollo yet"), "summary before anything is written");
-  await pg.click("text=Take out 4…");
+  await pg.click("text=Finish 4…");
   ok(await pg.isVisible(".confirm >> text=Beta Test"), "confirm lists every contact");
   ok((await pg.evaluate(() => window.__writes.length)) === 0, "nothing written before confirm");
-  await pg.click(".confirm >> text=Take them out");
+  await pg.click(".confirm >> text=Finish them");
   await pg.waitForSelector("text=What was written");
   const w = await pg.evaluate(() => window.__writes);
   ok(w.length === 1 && w[0][1].mode === "stop" && w[0][1].contact_ids.length === 4, `one call, Finish (stop) by default, 4 contacts (${JSON.stringify(w)})`);
   ok(await pg.isVisible("text=Re-add anyone removed by mistake"), "re-add offered");
   ok(await pg.isVisible("text=4 people already done in Apollo"), "removed people come off the to-do list");
-  ok(!(await pg.isVisible("text=Take out 4…")), "no second Take out button for the same people");
+  ok(!(await pg.isVisible("text=Finish 4…")), "no second Finish button for the same people");
   await nav("Review");
   ok(await pg.isVisible("summary:has-text('Finished or out of the sequence: 4')"), "Review moves people taken out into Finished or out");
   await nav("Apply");

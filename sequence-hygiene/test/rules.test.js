@@ -500,3 +500,10 @@ test("a check set to both products scans for both: M365 call sequence (rules 13,
     assert.ok(rules(r).includes(14), sid);
   }
 });
+
+test("lastDisposition: the newest call outcome, No answer included", () => {
+  const cfg = { outcomeLabels: { a: "Left voicemail", b: "No answer" }, outcomes: { noAnswer: "b" } };
+  const p = { calls: [{ outcomeId: "a", at: "2026-11-01T10:00:00Z" }, { outcomeId: "b", at: "2026-11-05T10:00:00Z" }, { outcomeId: null, at: "2026-11-09T10:00:00Z" }] };
+  assert.deepEqual(R.lastDisposition(p, cfg), { label: "No answer", at: Date.parse("2026-11-05T10:00:00Z") });
+  assert.equal(R.lastDisposition({ calls: [] }, cfg), null);
+});

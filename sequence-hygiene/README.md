@@ -88,6 +88,9 @@ Artifact's database under the viewer's private path.
   compact angle cards with the full audience on hover); the generated version on the wider right, with a
   header that stays put while you scroll: what it's aimed at, From, Touch, Length and Close as chips, then
   Edit / Copy all / Push to Apollo / Save as draft. Prompts read in normal type, wrapped.
+- **Review (v52)**: neutral colours (colour only as small markers); "Take out" is now "Finish"; Finish all N
+  shown; each row shows the most recent call disposition (`R.lastDisposition`, No answer included) and, under
+  Last touch, the Why date when it differs from the last touch (`whyGap`).
 - **Generator (v51)**: Refresh from Apollo beside Start from (read only, 0 credits). Length takes a custom
   word range. Subject sits folded in one line until opened. "Anything else for the AI" is gone: press Edit and
   change the prompt whole, or section by section (each part of the starting prompt and each line of the focus

@@ -800,6 +800,17 @@
     const dispositions = [...seen.values()].sort((a, b) => b.at - a.at);
     return { followStage, dispositions, any: !!followStage || dispositions.length > 0 };
   }
+  /** The most recent call disposition logged for a person, No answer included: { label, at } or null. */
+  function lastDisposition(p, cfg) {
+    const labels = (cfg && cfg.outcomeLabels) || {};
+    let best = null;
+    for (const c of (p && p.calls) || []) {
+      if (!c.outcomeId) continue;
+      const at = toMs(c.at) || 0;
+      if (!best || at > best.at) best = { label: labels[c.outcomeId] || "Unknown disposition", at };
+    }
+    return best;
+  }
 
 
   // Groups a sequence's enrollments into batches by when they were added. Apollo stamps a bulk add
@@ -829,7 +840,7 @@
 
   const api = {
     findBatches, inBatch,
-    followUpMarks,
+    followUpMarks, lastDisposition,
     lc, normEmail, emailDomain, normDomain, companyKey, nameKey, isFree, toMs, fmtDur,
     adaptApolloContact, adaptApolloCall, adaptApolloMessage, adaptOutlookMail, adaptTeamsMessage, adaptPsaAccount, adaptCalendarEvent, adaptEchoMeeting,
     adaptSwitchboardCompany, adaptHubspotCompany, adaptHubspotDeal, adaptHubspotContact, splitCallNote,

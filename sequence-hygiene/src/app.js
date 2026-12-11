@@ -16,7 +16,7 @@
   const CHUNK = 15;
   const PARALLEL = 4; // people or companies checked at the same time
   const TAB_ID = `tab-${Math.random().toString(36).slice(2)}`;
-  const ACTIONS = { remove: "Take out", keep: "Keep", move: "Move to another sequence", followup: "Follow up manually", skip: "Skip for now" };
+  const ACTIONS = { remove: "Finish", keep: "Keep", move: "Move to another sequence", followup: "Follow up manually", skip: "Skip for now" };
   const BUCKETS = ["REMOVE", "REVIEW", "KEEP", "CONFLICTS"];
   const BUCKET_INFO = {
     REMOVE: { title: "Finish", help: "Contact made, or a hard block: finish them in this sequence" },
@@ -1349,7 +1349,7 @@
   function pagebar() {
     const titles = {
       check: ["Run a check", "Pick an Apollo sequence. Every contact, and their company, is checked against every rule."],
-      review: ["Review", S.data ? `${S.data.meta.targetName} · decide Remove or Keep for each person` : ""],
+      review: ["Review", S.data ? `${S.data.meta.targetName} · decide Finish or Keep for each person` : ""],
       apply: ["Apply", "Nothing has been written to Apollo yet. Each step asks you to confirm, with every contact listed."],
       skip: ["Skip steps", "Pick a sequence, see its open tasks by step, and skip a step or take people out. Everything else stays in Apollo."],
       rules: ["Rules", "What gets someone removed, flagged or kept. Changes apply to the open check right away."],
@@ -1686,7 +1686,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
         <label class="field narrow"><span>Days since, at most</span><input class="input" type="number" min="0" id="f-max" data-act="filter" data-k="maxDays" value="${esc(f.maxDays)}"></label>
         <button class="link" data-act="clear-filters">Clear filters</button></div>` : ""}
       <div class="listbar"><span class="muted">${list.length} ${list.length === 1 ? "person" : "people"}${S.selected.size ? ` · <strong>${S.selected.size} selected${S.selAcross ? " across every bucket" : ""}</strong>` : ""}</span>
-        ${list.length && S.selected.size < list.length ? `<button class="link" data-act="select-filter">Select all ${list.length}</button>` : ""}${everyoneN() && !S.selAcross ? `<button class="link" data-act="select-everyone" title="Everyone in REMOVE, REVIEW, KEEP and CONFLICTS who is still in this sequence. Anyone already finished or taken out is left out.">Select everyone in this check (${everyoneN()})</button>` : ""}${S.selected.size ? `<button class="link" data-act="select-none">Clear selection</button>` : ""}</div>
+        ${list.length && S.selected.size < list.length ? `<button class="link" data-act="select-filter">Select all ${list.length}</button>` : ""}${everyoneN() && !S.selAcross ? `<button class="link" data-act="select-everyone" title="Everyone in REMOVE, REVIEW, KEEP and CONFLICTS who is still in this sequence. Anyone already finished or taken out is left out.">Select everyone in this check (${everyoneN()})</button>` : ""}${S.selected.size ? `<button class="link" data-act="select-none">Clear selection</button>` : ""}${(() => { const n = list.filter((p) => !isOut(p) && (S.decisions[p.uid] || {}).action !== "remove").length; return n ? `<span class="listbar-sep"></span><button class="btn sm" data-act="finish-shown" title="Sets Finish for everyone listed here. Nothing is written to Apollo until you Apply.">Finish all ${n} shown</button>` : ""; })()}</div>
       ${S.selected.size ? decisionBar() : ""}
       <div class="table-wrap"><table class="grid"><thead><tr>
         <th class="cb"><input type="checkbox" id="sel-page" aria-label="Select all shown" data-act="sel-page" ${allSel ? "checked" : ""}></th>
@@ -1709,6 +1709,17 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
     const verb = f.rule === 12 || f.rule === 13 || f.rule === 14 ? "Added " : f.rule === 11 ? "Ended " : "";
     return `${verb}${fmtDate(f.at)} · ${ago}`;
   }
+  // Last touch and the Why date usually agree. When they don't, say so under Last touch, with which is later and by how much.
+  function whyGap(p, f0) {
+    const tw = f0 && f0.at ? R.toMs(f0.at) : 0;
+    if (!tw) return "";
+    const tl = p.totals.lastTouch ? R.toMs(p.totals.lastTouch) : 0;
+    const day = (t) => new Date(t).toDateString();
+    if (tl && day(tl) === day(tw)) return "";
+    const d = tl ? Math.round(Math.abs(tw - tl) / 86400000) : null;
+    const rel = !tl ? "no touch on record" : `${d || "<1"}d ${tw > tl ? "after" : "before"} last touch`;
+    return `<div class="sub why-gap" title="The date behind Why is not the last touch. Why can be a different event, like when they were added to another sequence.">Why: ${esc(fmtDate(new Date(tw).toISOString()))} · ${esc(rel)}</div>`;
+  }
   function rowHtml(p) {
     const d = S.decisions[p.uid] || {};
     const more = p.findings.length - 1;
@@ -1716,15 +1727,16 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
     const f0 = p.findings.find((x) => x.reason === p.primaryReason);
     const other = d.action && d.action !== "remove" && d.action !== "keep";
     const fm = marksOf(p);
+    const ld = R.lastDisposition(p, S.cfg);
     return `<tr class="${S.selected.has(p.uid) ? "sel" : ""}${fm.any ? " fu-row" : ""}">
       <td class="cb"><input type="checkbox" data-act="sel" data-uid="${esc(p.uid)}" aria-label="Select ${esc(p.name)}" ${S.selected.has(p.uid) ? "checked" : ""}></td>
       <td><div class="who"><span class="avatar">${esc(initials(p.name || p.email))}</span><div><button class="person" data-act="open" data-uid="${esc(p.uid)}">${esc(p.name || p.email)}</button><div class="sub">${esc(p.title)}${p.title && p.company ? " · " : ""}${esc(p.company)}</div>${p.companyPick ? `<span class="tag ok">Best at company</span>` : ""}${isRemoved(p.uid) ? `<span class="tag bad">Removed in Apollo</span>` : OUT_HERE(p.targetStatus) ? `<span class="tag" title="${esc([p.targetReason, p.targetFinishedAt ? fmtDate(p.targetFinishedAt) : ""].filter(Boolean).join(" · "))}">${esc(OUT_STATUS[p.targetStatus] || p.targetStatus)} in Apollo · left as is</span>` : ""}${otherSeqTags(p)}${marksHtml(fm)}</div></div></td>
-      <td><span class="status s-${p.status}">${esc(R.STATUS_LABEL[p.status])}</span></td>
+      <td><span class="status s-${p.status}">${esc(R.STATUS_LABEL[p.status])}</span>${ld ? `<div class="sub last-dispo" title="Most recent call disposition in Apollo">${esc(ld.label)}${ld.at ? ` · ${esc(fmtDate(new Date(ld.at).toISOString()))}` : ""}</div>` : ""}</td>
       <td class="why">${f0 ? `<span class="rule-chip" title="${esc(R.RULE_LABEL[f0.rule])}">${f0.rule}</span>` : ""}${esc(why)}${more > 0 ? ` <button class="link small" data-act="open" data-uid="${esc(p.uid)}">+${more} more</button>` : ""}${whenOf(f0) ? `<div class="sub why-when">${esc(whenOf(f0))}</div>` : ""}</td>
       <td class="num">${p.totals.touchpoints}<div class="sub">${p.totals.sequences ? plural(p.totals.sequences, "seq") : ""}${p.totals.furthestLabel ? ` · ${esc(p.totals.furthestLabel)}` : ""}</div></td>
-      <td class="num">${p.totals.lastTouch ? `${fmtDate(p.totals.lastTouch)}<div class="sub">${p.totals.daysSince}d ago</div>` : "—"}</td>
+      <td class="num">${p.totals.lastTouch ? `${fmtDate(p.totals.lastTouch)}<div class="sub">${p.totals.daysSince}d ago</div>` : "—"}${whyGap(p, f0)}</td>
       <td><div class="quick" role="group" aria-label="Decision for ${esc(p.name)}">
-        <button class="q q-remove ${d.action === "remove" ? "on" : ""}" data-act="quick" data-uid="${esc(p.uid)}" data-v="remove" aria-pressed="${d.action === "remove"}">Take out</button>
+        <button class="q q-remove ${d.action === "remove" ? "on" : ""}" data-act="quick" data-uid="${esc(p.uid)}" data-v="remove" aria-pressed="${d.action === "remove"}">Finish</button>
         <button class="q q-keep ${d.action === "keep" ? "on" : ""}" data-act="quick" data-uid="${esc(p.uid)}" data-v="keep" aria-pressed="${d.action === "keep"}">Keep</button></div>
         ${other ? `<div class="sub">${esc(ACTIONS[d.action])}</div>` : d.auto ? `<div class="sub">suggested</div>` : ""}${outSummary(p, d)}</td></tr>`;
   }
@@ -1738,7 +1750,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
       <select id="bulk-action" class="input" data-act="bulk-field" data-k="action">${Object.entries(ACTIONS).map(([k, l]) => `<option value="${k}" ${b.action === k ? "selected" : ""}>${l}</option>`).join("")}</select>
       ${b.action === "move" ? `<select id="bulk-move" class="input" data-act="bulk-field" data-k="moveTo">${moveOptions(b.moveTo)}</select>` : ""}
       <input id="bulk-note" class="input grow" data-act="bulk-field" data-k="note" value="${esc(b.note)}" placeholder="Note (optional)">
-      ${b.action === "remove" || b.action === "move" ? `<select id="bulk-mode" class="input" data-act="bulk-field" data-k="mode" aria-label="How to take them out"><option value="finish" ${b.mode !== "remove" ? "selected" : ""}>Finish (keeps history)</option><option value="remove" ${b.mode === "remove" ? "selected" : ""}>Remove (deletes enrollment)</option></select>` : ""}
+      ${b.action === "remove" || b.action === "move" ? `<select id="bulk-mode" class="input" data-act="bulk-field" data-k="mode" aria-label="Finish or remove"><option value="finish" ${b.mode !== "remove" ? "selected" : ""}>Finish (keeps history)</option><option value="remove" ${b.mode === "remove" ? "selected" : ""}>Remove (deletes enrollment)</option></select>` : ""}
       ${bulkOthersSelect()}
       <button class="btn primary" data-act="bulk-apply" ${b.action === "move" && !b.moveTo ? "disabled" : ""}>Set for ${S.selected.size}</button></div>`;
   }
@@ -1813,7 +1825,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
         <div class="tags"><span class="bucket-tag b-${p.bucket}">${BUCKET_INFO[p.bucket].title}</span><span class="status s-${p.status}">${esc(R.STATUS_LABEL[p.status])}</span>${p.keepGroup ? `<span class="tag">${esc(p.keepGroup)}</span>` : ""}</div>
         <section class="panel-s"><h3>Your decision</h3><div class="seg wrap">${Object.entries(ACTIONS).map(([k, l]) => `<button class="seg-btn ${d.action === k ? "on" : ""}" data-act="choose" data-uid="${esc(p.uid)}" data-v="${k}">${l}</button>`).join("")}</div>
           ${d.action === "move" ? `<label class="field"><span>Move to</span><select id="d-move" class="input" data-act="dfield" data-uid="${esc(p.uid)}" data-k="moveTo">${moveOptions(d.moveTo)}</select></label>` : ""}
-          ${d.action === "remove" || d.action === "move" ? `<div class="field"><span>How to take them out of “${esc(S.data.meta.targetName)}”</span><div class="seg" role="group" aria-label="How to take them out">
+          ${d.action === "remove" || d.action === "move" ? `<div class="field"><span>Finish or remove in “${esc(S.data.meta.targetName)}”</span><div class="seg" role="group" aria-label="Finish or remove">
             <button class="seg-btn ${d.mode !== "remove" ? "on" : ""}" data-act="dmode" data-uid="${esc(p.uid)}" data-v="finish">Finish</button><button class="seg-btn seg-danger ${d.mode === "remove" ? "on" : ""}" data-act="dmode" data-uid="${esc(p.uid)}" data-v="remove">Remove</button></div>
             <p class="sub">${d.mode === "remove" ? "Deletes the enrollment and its history in this sequence. Can't be undone." : "Stops their remaining steps. They show as finished and their history stays."}</p></div>` : ""}
           <label class="field"><span>Note</span><textarea id="d-note" class="input" rows="2" data-act="dfield" data-uid="${esc(p.uid)}" data-k="note">${esc(d.note || "")}</textarea></label></section>
@@ -1848,8 +1860,8 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
     const doneNote = (kind) => (pl.done && pl.done[kind]) ? `<p class="done-note">${icon("check")}${peopleN(pl.done[kind])} already done in Apollo.</p>` : "";
     const block = (n, kind, title, desc, items, btn) => `<section class="card apply-step"><div class="apply-n">${n}</div><div class="apply-body"><div class="card-head"><div><h2>${title}</h2><p class="muted">${desc}</p></div><span class="big-num">${items.length}</span></div>
       ${progress(kind)}${doneNote(kind)}${items.length && !running(kind) ? names(items) : ""}${btn && items.length && !running(kind) ? `<div class="card-foot"><button class="btn primary" data-act="ask-confirm" data-kind="${kind}" ${S.applying ? "disabled" : ""}>${btn}</button></div>` : ""}</div></section>`;
-    return `<div class="metrics">${metric("Take out here", pl.removeHere.length)}${metric("Other sequences", pl.finishElsewhere.length)}${metric("Move", pl.moveTo.length)}${metric("Follow up", pl.tagged.length)}${metric("Keep", pl.kept.length)}${metric("Skip", pl.skipped.length)}</div>
-      ${block(1, "removeHere", `Take out of “${esc(meta.targetName)}”`, `${pl.removeHere.length ? `${split(pl.removeHere)}. ` : ""}Finish stops their remaining steps and keeps their history. Remove deletes the enrollment and can't be undone. Set it per person in their panel or for a selection.`, pl.removeHere, `Take out ${pl.removeHere.length}…`)}
+    return `<div class="metrics">${metric("Finish here", pl.removeHere.length)}${metric("Other sequences", pl.finishElsewhere.length)}${metric("Move", pl.moveTo.length)}${metric("Follow up", pl.tagged.length)}${metric("Keep", pl.kept.length)}${metric("Skip", pl.skipped.length)}</div>
+      ${block(1, "removeHere", `Finish in “${esc(meta.targetName)}”`, `${pl.removeHere.length ? `${split(pl.removeHere)}. ` : ""}Finish stops their remaining steps and keeps their history. Remove deletes the enrollment and can't be undone. Set it per person in their panel or for a selection.`, pl.removeHere, `Finish ${pl.removeHere.length}…`)}
       ${(pl.alreadyOut || []).length ? `<div class="notice">${icon("check")}<div><strong>${peopleN(pl.alreadyOut.length)} already out of this sequence in Apollo, left as is</strong><span>Apollo already shows them finished or out, so nothing is written for them: ${esc(pl.alreadyOut.slice(0, 6).map((x) => x.name).join(", "))}${pl.alreadyOut.length > 6 ? "…" : ""}.${S.data.meta.liveAt ? ` Live status read ${esc(timeAgo(S.data.meta.liveAt))}.` : ""}</span></div></div>` : S.data && !S.data.meta.liveAt && pl.removeHere.length ? `<div class="notice">${icon("clock")}<div><strong>Check live status first?</strong><span>This list is from when the check ran. Re-reading Apollo skips anyone already finished since then. Read only, no credits.</span></div><button class="btn" data-act="check-live" ${S.live || S.collector ? "disabled" : ""}>${S.live ? esc(S.live) : "Check live status"}</button></div>` : ""}
       ${pl.noSequenceLeft.length ? `<div class="notice">${icon("alert")}<div><strong>${peopleN(pl.noSequenceLeft.length)} will be in no sequence</strong><span>They're coming out of this sequence and every other one they're in: ${esc(pl.noSequenceLeft.slice(0, 6).map((x) => x.name).join(", "))}${pl.noSequenceLeft.length > 6 ? "…" : ""}.</span></div></div>` : ""}
       ${block(2, "finishElsewhere", "Their other sequences", `What you chose for the other sequences people are active or paused in.${Object.keys(bySeqMode).length ? ` ${esc(Object.entries(bySeqMode).map(([k, n]) => `${k} ${n}`).join(" · "))}` : " Anyone set to Keep active stays as is."}`, pl.finishElsewhere, `Update ${plural(pl.finishElsewhere.length, "enrollment")}…`)}
@@ -1864,7 +1876,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
     if (S.confirm === "skipTasks" || S.confirm === "skipRemove" || S.confirm === "completeTasks") return skipConfirm();
     const pl = plan(), meta = S.data.meta, k = S.confirm;
     let items = [], title = "", verb = "";
-    if (k === "removeHere") { items = pl.removeHere.map((x) => ({ ...x, extra: x.mode === "remove" ? "Remove" : "Finish" })); title = `Take ${plural(items.length, "contact")} out of “${meta.targetName}”`; verb = "Take them out"; }
+    if (k === "removeHere") { items = pl.removeHere.map((x) => ({ ...x, extra: x.mode === "remove" ? "Remove" : "Finish" })); title = `Finish ${plural(items.length, "contact")} in “${meta.targetName}”`; verb = "Finish them"; }
     if (k === "finishElsewhere") { items = pl.finishElsewhere.map((x) => ({ ...x, extra: `${x.mode === "remove" ? "Remove from" : "Finish in"} ${seqName(x.sequenceId)}` })); title = `Update ${plural(items.length, "enrollment")} in other sequences`; verb = "Update them"; }
     const removing = (k === "removeHere" || k === "finishElsewhere") ? items.filter((x) => x.mode === "remove").length : 0;
     if (k === "moveTo") { items = pl.moveTo.map((x) => ({ ...x, extra: seqName(x.sequenceId) })); title = `Add ${plural(items.length, "contact")} to another sequence`; verb = "Add them"; }
@@ -1922,8 +1934,8 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
         ${sk.loaded.total > all.length + (sk.loaded.dropped || 0) + (sk.loaded.handled || 0) ? `<p class="muted">Apollo reported ${sk.loaded.total} open tasks; ${all.length} were read. Reload to pick up the rest.</p>` : ""}
       </section>
       <section class="card skip-act"><div class="card-head"><div><h2>${sel.length ? `${plural(sel.length, "task")} picked · ${peopleN(people)}` : "Nothing picked yet"}</h2>
-        <p class="muted">Complete marks the step done (only if you really made the call or sent the message) and moves them to the next step. Skip moves them past it without doing it. Take out stops them in this sequence altogether.</p></div>${sel.length ? `<button class="link" data-act="skip-clear">Clear</button>` : ""}</div>
-        <label class="field"><span>Take out as</span><select class="input" data-act="skip-mode" ${busy ? "disabled" : ""}><option value="finish" ${sk.mode !== "remove" ? "selected" : ""}>Finish: stop their steps, keep history</option><option value="remove" ${sk.mode === "remove" ? "selected" : ""}>Remove: delete the enrollment and its history</option></select></label>
+        <p class="muted">Complete marks the step done (only if you really made the call or sent the message) and moves them to the next step. Skip moves them past it without doing it. Finish stops them in this sequence altogether.</p></div>${sel.length ? `<button class="link" data-act="skip-clear">Clear</button>` : ""}</div>
+        <label class="field"><span>Finish as</span><select class="input" data-act="skip-mode" ${busy ? "disabled" : ""}><option value="finish" ${sk.mode !== "remove" ? "selected" : ""}>Finish: stop their steps, keep history</option><option value="remove" ${sk.mode === "remove" ? "selected" : ""}>Remove: delete the enrollment and its history</option></select></label>
         <label class="field"><span>Note for Apollo (optional)</span><input class="input" type="text" data-act="skip-note" value="${esc(sk.note)}" placeholder="e.g. Step 1 calls cleared before restart" maxlength="200"></label>
         ${busy ? `<p class="muted" id="skip-run" role="status">${sk.running.kind !== "skipRemove" ? `${sk.running.kind === "completeTasks" ? "Completing" : "Skipping"} ${sk.running.done} of ${sk.running.total}…` : `Taking ${sk.running.total} out…`}</p>` : ""}
         <div class="card-foot">${busy && sk.running.kind !== "skipRemove" ? `<button class="btn ghost" data-act="skip-stop">Stop</button>` : ""}
@@ -2896,6 +2908,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
     ["v37", "Dec 8, 2026", ["Generator: How it closes is a choice under Tune: Open statement, Statement + question, Question (the default), Soft offer, or Propose a call. The rules panel shows the exact wording each one adds.", "Generator: Length is defined in words. Short is 50 to 70 words in two short paragraphs, Standard is 70 to 90 words in three, and both replace any word count the starting prompt sets. As is keeps the starting prompt's own limit and shows it, read from the prompt itself."]],
     ["v36", "Dec 8, 2026", ["Generator: Copy system prompt and Copy full user prompt buttons on the generated version, alongside Copy all.", "Generator: the generated version now shows read only. Edit opens edit mode: the subject and system prompt as text, and the user prompt by paragraph (edit, swap, remove, add) or as one block. Hand edits are what Copy and Save as draft use, and what the Generation audit records. Changing the angle or Tune doesn't overwrite them; Rebuild from settings drops them."]],
     ["v35", "Dec 8, 2026", ["Generator: a Generation audit under the Generator. Every time a version is saved as a draft or copied, an entry is kept with the date and time, who made it, what it was aimed at (each angle and its wording at the time), the starting prompt, the Tune settings, the subject, and the exact system and user prompts. Filter by what it was aimed at. Entries can't be edited or deleted."]],
+    ["v52", "Dec 11, 2026", ["Review is calmer: bucket cards and status pills are neutral, with colour only as a small marker. Finish is solid dark and Keep is outlined, so the two read apart at a glance.", "Take out is now Finish everywhere (the per-person button, the bulk choice, Apply and Skip steps). Remove still means deleting the enrollment.", "Finish all N shown sets Finish for everyone listed in the bucket or filter you're on. Nothing is written until you Apply.", "Each row shows the person's most recent call disposition (No answer included) with its date, under their status.", "When the date behind Why isn't the last touch, Last touch says so: the Why date and how many days before or after."]],
     ["v51", "Dec 11, 2026", ["Generator A/B pair: make a version B that changes one setting from A (angle, From, Touchpoint, Length, close or subject). See A, B, or A vs B, copy-check both, and save them as two linked drafts. The audit keeps both.", "Edit the generated prompt whole or section by section: every part of the starting prompt and every line of the focus block is its own box, editable or removable. Works on A and on B.", "Length takes a custom word range, e.g. 40 to 60 words.", "Subject is folded into one line until you open it. Anything else for the AI is gone; edit the prompt itself instead.", "How it's built and the rules starts collapsed.", "Refresh from Apollo beside Start from re-reads your sequences and their prompts (read only, 0 credits).", "The left menu collapses to icons («) for a wider page, and remembers it.", "Licensing angles: M365 licensing review is filled out, and CSP transfer & billing is new."]],
     ["v50", "Dec 11, 2026", ["Generator easier to read and work from: the generated version gets more of the width, and its header stays at the top while you scroll, with what it's aimed at, From, Touch, Length and Close as chips and the actions in one row.", "System and user prompts read in normal type, wrapped, instead of code type.", "Setup steps are split into clear sections, angle cards are tighter (hover one for the full audience), and Tune lines each option up as a labelled row.", "Layout only: every option, button and rule works as before."]],
     ["v49", "Dec 10, 2026", ["Faster between sequences: a check opens with all its saved parts read at once, stays in memory once opened (switching back is instant), and the other checks in a group load quietly in the background. Opening shows \"Opening…\" right away instead of the old check.", "The next sequence (queued, or picked together) now checks in the background as soon as the current one finishes, while you review. Review shows its progress, then a Next sequence button when it's done. It never replaces the check you're on.", "A check that read Apollo before you applied changes in another one says so, with Check live status (0 credits) to bring it up to date.", "Why shows the date of each finding and how long ago (the call, email, meeting or deal date, or when they were added to the other sequence). Undated findings, like an Apollo stage or email status, describe the person as of the check.", "Wrong number never finishes anyone: it counts as a touch, like a voicemail. The Remove / Review setting for it is gone.", "The take-out bucket is now called Finish, since finishing is what it does. Remove still means deleting the enrollment."]],
@@ -3315,6 +3328,11 @@ ${["START-HERE.md", ...zipFiles(id).map((f) => f.name)].map((n) => `- ${n}`).joi
       case "more": S.limit += 300; break;
       case "open": S.detail = t.dataset.uid; break;
       case "close": S.detail = null; break;
+      case "finish-shown": {
+        const ids = rows().filter((p) => !isOut(p)).map((p) => p.uid);
+        for (const uid of ids) { S.decisions[uid] = { ...(S.decisions[uid] || {}), action: "remove", moveTo: "", auto: false }; }
+        await saveDecisions(); S.toast = `${plural(ids.length, "person")} set to Finish. Nothing is written to Apollo until you Apply.`; break;
+      }
       case "quick":
       case "choose": { const d = S.decisions[t.dataset.uid] = { ...(S.decisions[t.dataset.uid] || {}), action: t.dataset.v, auto: false }; if (d.action !== "move") d.moveTo = ""; await saveDecisions(); break; }
       case "bulk-apply": {
