@@ -85,8 +85,23 @@ const ok = (n, c, d = '') => { c ? (pass++, console.log('  ok   ' + n)) : (fail+
   ok('a second build creates nothing', /Every month and year list already exists \(6\)/.test(t), t.slice(0, 400));
   ok('  ...and does not duplicate a list', (t.match(/Nov 2026 — Dynamics 365/g) || []).length === 1);
 
-  // --- it is a SMART list, so it keeps building ---------------------------
-  ok('the month lists are smart lists', /Smart lists \(3\)/.test(t) || /smart/i.test(t), t.slice(0, 500));
+  // --- it still carries its rule, so it keeps building --------------------
+  // Re-pointed 2026-12-11: this read the "⚡ Smart list" pill and the
+  // smart/hand-built filter, both dropped per Jack ("drop the smart lists").
+  // What actually has to hold is unchanged and is now asserted directly —
+  // the saved rule is still on the record, which is what re-runs as later
+  // uploads land. A label is not the behaviour.
+  const ruled = await page.evaluate((db) => new Promise((res, rej) => {
+    const r = indexedDB.open(db);
+    r.onerror = () => rej(r.error);
+    r.onsuccess = () => {
+      const q = r.result.transaction('leadLists', 'readonly').objectStore('leadLists').getAll();
+      q.onsuccess = () => res(q.result.filter((l) => l.monthListSlug && l.rule).length);
+      q.onerror = () => rej(q.error);
+    };
+  }), 'wiredCioUnifiedLeadScannerLibrary_v1');
+  ok('every month and year list still carries its rule', ruled === 6, String(ruled));
+  ok('and the dropped "Smart list" label is gone from the page', !/Smart list/i.test(t));
 
   // --- survives a reload --------------------------------------------------
   await page.reload(); await sleep(1800);

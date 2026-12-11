@@ -9939,3 +9939,117 @@ snippet-truth 120/120, dynamics-views 75/75, direct-notes 38/38,
 note-counts 8/8, last-names 20/20, sku-truth 39/39, seat-count 26/26,
 month-lists 40/40, list-cutoff 21/21, all-leads 54/54, m365-filter-live
 28/28, note-refresh-button-live 13/13.
+
+### 2026-12-11: Lists rebuilt as folder storage
+
+Per Jack: **"lets drop the check in apollo in lists refresh mark as sent
+refresh and re fix the ui to make it cleaner as w heol looking at list drop
+the smart lists make it more profesionall like a folder storage for lists
+and be able to group them together and drop and drag add a trash icon at
+the bottom right corner"**.
+
+**Two of those were put to him as questions first**, because taken
+literally each would have broken something he relies on, and he took both
+recommendations:
+- **"Drop the smart lists" is the LABEL, not the mechanism.** The month and
+  year lists ARE smart lists — the saved rule is the only reason a month
+  keeps filling itself as later uploads land. So the "⚡ Smart list" pill
+  and the smart/hand-built filter are gone and `refreshSmartLists` in
+  `App.tsx` is completely untouched. The rule stays on the record and keeps
+  running; it is simply no longer a kind of list to sort by. The comment on
+  `LeadList.rule` now says this, so it is not "cleaned up" later.
+- **"Mark as sent" goes, the guard it fed stays.** That button only ever
+  stamped by hand what a DOWNLOAD already stamps. Dropping the stamping
+  too would have let the same lead go into two campaigns with nothing
+  warning anyone, so `sentAt`, `stampSent` and the download skip are all
+  unchanged — only the button is gone.
+
+**Dropped from the list card**: ⟳ Check in Apollo, ↻ Refresh all from
+Apollo, ✓ Mark N as sent, ↻ Refresh (smart). Their dead helpers
+(`checkList`, `markSent`), the `onRefreshSmart` prop and two now-unused
+imports went with them rather than being left behind.
+
+**Folders** (`LeadList.folder`, `listFolders`/`allFolderNames`/`UNFILED` in
+`lib/leadLists.ts`). Free text, optional, so every list saved before this
+simply reads as Unfiled — no migration.
+- **A month or year list is foldered by its own period when it is built**
+  (`PlannedMonthList.folder`), so the page opens already organised rather
+  than asking Jack to file 6 lists a month by hand. A rebuild never moves a
+  list back: only MISSING lists are created (`missingMonthLists`).
+- **Folder order is by newest list, so the month being worked sits on top**
+  without anyone naming an order; Unfiled is always last.
+- **`folders` is built from the FILTERED view and `allFolderNames` from
+  ALL lists**, deliberately — an empty folder drops out of the page, but
+  narrowing a search must never make a folder unreachable in the move menu.
+- **Unfiled is the absence of a folder, not a value.** Moving there clears
+  the field rather than writing the string, so the catch-all can never
+  collide with a folder somebody names "Unfiled".
+
+**Drag and drop, with a keyboard path beside it.** Dragging a card onto a
+folder files it; dragging onto the bin deletes it. Drag and drop alone
+cannot create a folder and cannot be done from a keyboard, so every card
+also carries a "📁 Move to…" menu, which is where ＋ New folder lives.
+
+**The bin only exists while something is being dragged** — fixed bottom
+right, per Jack's "add a trash icon at the bottom right corner". A target
+that is only there during a drag cannot be hit by accident, and it still
+confirms by name first, through the same `confirmAction` the Delete button
+uses (so it works inside the artifact frame, per 2026-10-28).
+
+**One more piece of leftover noise removed.** Every card printed
+"Apollo: N not in All leads" even when that was the only thing known —
+which is not a standing, it is the absence of one, and with the look-up
+buttons gone there was nothing to do about it from this page. It now shows
+only beside a real standing.
+
+**Flagged, NOT removed — tell me if this should go too.** The Compare
+panel's own "↻ Re-check N not added" still calls Apollo. It is a different
+thing from the card buttons Jack named: it re-checks only the leads a
+comparison says are stale, and he asked for it by name on 2026-10-29
+("lists flag leads whose Apollo check is out of date"). Removing a tool he
+asked for, on an inference, seemed worse than leaving it and saying so.
+
+**Two real bugs found by running it, neither visible in the code.**
+- **Naming a folder used `window.prompt`.** The artifact frame BLOCKS it
+  and it answers null instantly, so both ＋ New folder and Rename folder
+  would have been dead controls in the deployed page — the same class as
+  the Delete button before `lib/confirmBox.ts` (2026-10-28) and the reason
+  the Bad Lead reason box is inline (2026-11-05). Both are now inline
+  fields, following the list-rename pattern already in this file. The
+  suite TRAPS `window.prompt` at page load and fails if anything calls it,
+  so this cannot come back.
+- **Renaming a folder lost every list but one.** `App.tsx`'s
+  `onUpdateMeta` read `leadListsRef.current`, and a ref only moves on a
+  commit — so patching several lists in one tick had each call read the
+  same array and the last write win. A folder rename patches every list in
+  it at once, which is the first thing that ever did that. Now a functional
+  updater, exactly the fix `onDelete` took on 2026-12-08. **This was a
+  pre-existing bug in a shared handler**, not something this change
+  introduced; it simply had no caller that touched two lists at once.
+
+Suite `list-folders-live` (35): all four dropped controls are gone, the
+folders group and count, closing one hides its lists, the move menu creates
+a folder, a drag files a list, the bin appears only during a drag and
+confirms by name, and **the sent guard still skips a lead another list
+sent** — the point of keeping it. Two fixture bugs of my own were found by
+running it: a list's OWN sent rows re-download by design (2026-10-29), so
+the stamp had to sit on the other list, and dispatching dragstart/dragover/
+drop in one tick leaves React's drop handler closed over the old `dragId`,
+which a real drag never does.
+
+**Five assertions re-pointed across two suites, none loosened**, each with
+a dated note. `month-lists-live` read the "⚡ Smart list" pill; it now reads
+IndexedDB directly to assert every month and year list still carries its
+rule — the behaviour rather than the label — and gained a second check that
+the label is gone, so it covers one thing more than before (21 → 22).
+`list-apollo-live` drove its whole Apollo half from the removed button; it
+now asserts the button is gone and runs the same check from All leads,
+where that capability lives, leaving all 50-odd standing, compare and
+sent-guard assertions untouched (56/56). Its "Mark as sent" and
+"stamps survive a reload" checks moved onto the download path, which is
+what writes a stamp now.
+
+Regression: list-match 17/17, month-lists 40/40, list-cutoff 21/21,
+apollo-read-only 59/59, apollo-push 33/33, vendor-dq 50/50, isolation
+26/26, qualification 72/72, grade-fixes 27/27, audit-rules 43/43,
+smart-rules 53/53, refresher 49/49.

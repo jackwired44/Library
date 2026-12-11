@@ -63,6 +63,11 @@ export interface PlannedMonthList {
   campaign: string;
   /** How many leads match it right now. Never 0 — see plannedMonthLists. */
   count: number;
+  /** 12/11: the folder it is filed into when built — its own period, so a
+   *  month's three or four lists arrive grouped. Jack can drag it elsewhere
+   *  afterwards and a rebuild never moves it back (only MISSING lists are
+   *  created; see missingMonthLists). */
+  folder: string;
 }
 
 export function monthListSlug(periodKey: string, kind: MonthListKind, scope: ListScope = "month"): string {
@@ -199,6 +204,7 @@ export function plannedMonthLists(leads: StoredLead[], facts: Map<string, RuleFa
           tags: [MONTH_LIST_TAG, kind.grade === "bad" ? BAD_TAG : SIGNAL_TAG],
           campaign: periodLabel(periodKey, scope),
           count,
+          folder: periodLabel(periodKey, scope),
         });
       }
     }

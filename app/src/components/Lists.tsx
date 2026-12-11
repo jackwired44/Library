@@ -6,18 +6,20 @@
 import { useMemo, useState } from "react";
 import { CATEGORY_META, EXPORT_LABELS, stripSnippetPrefix } from "../lib/detection";
 import { downloadBlob, toCSV } from "../lib/csv";
-import { describeRule } from "../lib/smartRules";
-import { campaignMembership, cycleDueOn, daysToCycle, isActiveCampaign, isCampaignList, parseTags, sentIndex, sentRecordsFor, stampSent, CYCLE_CHOICES, type LeadList, type SentRecord, type ListedLeadRow } from "../lib/leadLists";
+import { allFolderNames, campaignMembership, cycleDueOn, daysToCycle, isActiveCampaign, isCampaignList, listFolders, parseTags, sentIndex, sentRecordsFor, stampSent, CYCLE_CHOICES, UNFILED, type LeadList, type SentRecord, type ListedLeadRow } from "../lib/leadLists";
 import { normEmail, type StoredLead } from "../lib/leadStore";
 import { seenNameKey } from "../lib/seenBefore";
 import type { RosterIndex } from "../lib/apolloRoster";
 import { apolloDetailOf, NEEDS, STATUS_META, STATUS_ORDER, type Status } from "./ApolloStatus";
 import ListPushPanel from "./ListPushPanel";
-import { leadsDueForApollo } from "./ApolloSyncPanel";
 import { confirmAction } from "../lib/confirmBox";
 import { EARLIEST_LIST_PERIOD, listsBeforeCutoff, periodLabel } from "../lib/monthLists";
 import type { ApolloRosterEntry } from "../lib/apolloRoster";
 import type { FoundSequence } from "../lib/apolloLive";
+
+/** Drop-target ids that are not folder names. */
+const TRASH = "\u0000trash";
+const NEW_FOLDER = "\u0000new";
 import { ComparePanel, SequencePicker, compareRow, knownSequenceNames, sequenceOnly, staleReason } from "./ListSequenceCompare";
 
 interface ListsProps {
@@ -28,11 +30,9 @@ interface ListsProps {
   onDelete: (id: string) => void;
   onRemoveRow: (listId: string, rowKey: string) => void;
   /** Campaign fields: tags, campaign name, cycle window. */
-  onUpdateMeta?: (id: string, patch: Partial<Pick<LeadList, "tags" | "campaign" | "cycleDays" | "status" | "includeActive" | "includeRowKeys" | "sentAt" | "includeSent" | "targetSequence" | "targetSequenceId" | "targetSequenceOwner" | "targetSequenceCreatedAt" | "rowNotes">>) => void;
+  onUpdateMeta?: (id: string, patch: Partial<Pick<LeadList, "tags" | "campaign" | "cycleDays" | "status" | "includeActive" | "includeRowKeys" | "sentAt" | "includeSent" | "targetSequence" | "targetSequenceId" | "targetSequenceOwner" | "targetSequenceCreatedAt" | "rowNotes" | "folder">>) => void;
   /** Move a campaign list's leads into a new dated list. */
   onCycle?: (id: string) => void;
-  /** Re-run a smart list's saved rule against the current leads now. */
-  onRefreshSmart?: (id: string) => void;
   /** Stored leads and the Apollo roster, so each list row can show where it
    *  stands in Apollo (same answer All leads gives). */
   leads?: StoredLead[];
@@ -58,7 +58,7 @@ const TIER_LABEL: Record<string, { label: string; color: string; bg: string }> =
   dq: { label: "Bad Lead", color: "#B5443B", bg: "#FBEAE8" },
 };
 
-export default function ListsView({ lists, loading, error, onRename, onDelete, onRemoveRow, onUpdateMeta, onCycle, onRefreshSmart, leads = [], apolloIndex = null, onCheckLeads, checkBusy = false, roster = [], onSearchSequences, onBuildMonthLists }: ListsProps) {
+export default function ListsView({ lists, loading, error, onRename, onDelete, onRemoveRow, onUpdateMeta, onCycle, leads = [], apolloIndex = null, onCheckLeads, checkBusy = false, roster = [], onSearchSequences, onBuildMonthLists }: ListsProps) {
   // Per Jack: "in the lists tab i need to be able to run these against"
   // Apollo. A list row is a snapshot, so it is matched to its stored lead the
   // usual way: same email, or the same full name at the same company.
@@ -128,16 +128,27 @@ export default function ListsView({ lists, loading, error, onRename, onDelete, o
     if (cur.has(rowKey)) cur.delete(rowKey); else cur.add(rowKey);
     onUpdateMeta(list.id, { includeRowKeys: [...cur] });
   }
-  function checkList(list: LeadList, force = false) {
-    if (!onCheckLeads) return;
-    const st = standings.get(list.id);
-    const stored = [...new Map(list.rows.map((r) => st?.get(r.__rowKey)?.lead).filter((l): l is StoredLead => !!l).map((l) => [l.key, l])).values()];
-    if (stored.length) onCheckLeads(stored.map((l) => l.key), `list "${list.name}"`, force);
-  }
 
   // Per Jack: lists "with the created date and taggs so then i can move them
   // but maintain who i am contacting", cycled "every 45 or 60 days".
   const [tagF, setTagF] = useState("");
+  // 12/11 folders. `dragId` is the list being dragged; `overFolder` is the
+  // drop target under the cursor (UNFILED for the catch-all, TRASH for the
+  // bin). Both are view state only — a drop writes `folder` through
+  // onUpdateMeta, the same path the tags editor already uses.
+  const [dragId, setDragId] = useState<string | null>(null);
+  const [overFolder, setOverFolder] = useState<string | null>(null);
+  const [shutFolders, setShutFolders] = useState<Set<string>>(new Set());
+  // Naming a folder is an INLINE input, never window.prompt — the artifact
+  // frame blocks prompt() and it answers null instantly, so a prompt here
+  // would read as a dead control (the same way confirm() did before
+  // lib/confirmBox.ts; see CLAUDE.md 2026-10-28 and 2026-11-05).
+  const [newFolderFor, setNewFolderFor] = useState<string | null>(null);
+  const [folderDraft, setFolderDraft] = useState("");
+  const [renamingFolder, setRenamingFolder] = useState<string | null>(null);
+  // Every folder in use, for the move menus. Built from ALL lists, not the
+  // filtered view, so a search never hides a folder you want to move into.
+  const folderNames = useMemo(() => allFolderNames(lists), [lists]);
   const [editingId, setEditingId] = useState<string | null>(null);
   const membership = useMemo(() => campaignMembership(lists), [lists]);
   const allTags = useMemo(() => {
@@ -146,8 +157,6 @@ export default function ListsView({ lists, loading, error, onRename, onDelete, o
     return [...m].sort((a, b) => a[0].localeCompare(b[0]));
   }, [lists]);
   const due = useMemo(() => lists.filter((l) => isActiveCampaign(l) && (daysToCycle(l) ?? 1) <= 0), [lists]);
-  const [kindF, setKindF] = useState<"all" | "smart" | "plain">("all");
-  const smartCount = lists.filter((l) => l.rule).length;
   // Per Jack: "pull up a seuqnece here … side by side". One list compared
   // at a time; the picker sets the list's sequence and campaign name.
   const [pickingId, setPickingId] = useState<string | null>(null);
@@ -189,7 +198,6 @@ export default function ListsView({ lists, loading, error, onRename, onDelete, o
   }, [lists, standings, apolloIndex]);
   const listNeedle = listQ.trim().toLowerCase();
   const shownLists = (tagF ? lists.filter((l) => (l.tags ?? []).some((t) => t.toLowerCase() === tagF.toLowerCase())) : lists)
-    .filter((l) => kindF === "all" || (kindF === "smart" ? !!l.rule : !l.rule))
     .filter((l) => !listNeedle || [l.name, l.campaign, l.targetSequence, ...(l.tags ?? [])].some((x) => (x || "").toLowerCase().includes(listNeedle)));
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -209,17 +217,37 @@ export default function ListsView({ lists, loading, error, onRename, onDelete, o
     // Stamp who went out, so the next list knows they were already sent.
     if (await downloadBlob(toCSV(rows, EXPORT_LABELS), fileName)) onUpdateMeta?.(list.id, { sentAt: stampSent(list, rows.map((r) => r.__rowKey)) });
   }
-  async function markSent(list: LeadList, rows: ListedLeadRow[]) {
-    if (!onUpdateMeta || !rows.length) return;
-    if (await confirmAction(`Mark ${rows.length.toLocaleString()} lead${rows.length === 1 ? "" : "s"} on "${list.name}" as already uploaded to Apollo? Future lists will skip them in their downloads.`, "Mark as sent")) {
-      onUpdateMeta(list.id, { sentAt: stampSent(list, rows.map((r) => r.__rowKey)) });
-    }
-  }
   async function handleDelete(list: LeadList) {
     if (await confirmAction(`Delete the list "${list.name}"? This only removes the list — the original leads stay in Scanner/History/Lead Library. This can't be undone.`, "Delete list")) {
       onDelete(list.id);
       if (expandedId === list.id) setExpandedId(null);
     }
+  }
+
+  /** Where a drop lands. Dropping on the bin deletes; on a folder, files. */
+  function dropOn(target: string) {
+    const id = dragId;
+    setDragId(null);
+    setOverFolder(null);
+    if (!id) return;
+    const list = lists.find((l) => l.id === id);
+    if (!list) return;
+    if (target === TRASH) { void handleDelete(list); return; }
+    if (!onUpdateMeta) return;
+    // Unfiled is the absence of a folder, so it is cleared rather than
+    // written — see UNFILED in lib/leadLists.ts.
+    const folder = target === UNFILED ? null : target;
+    if ((list.folder || null) === folder) return;
+    onUpdateMeta(id, { folder });
+  }
+
+  /** The move menu: every folder in use, plus Unfiled and a new one. Drag
+   *  and drop is the quick way; this is how a folder is CREATED, and the
+   *  only way to move a list with the keyboard. */
+  function moveTo(list: LeadList, choice: string) {
+    if (!onUpdateMeta || !choice) return;
+    if (choice === NEW_FOLDER) { setFolderDraft(""); setNewFolderFor(list.id); return; }
+    onUpdateMeta(list.id, { folder: choice === UNFILED ? null : choice });
   }
 
   if (loading) return <div style={{ padding: 40, textAlign: "center", color: "var(--muted)" }}>Loading your Lists…</div>;
@@ -296,13 +324,6 @@ export default function ListsView({ lists, loading, error, onRename, onDelete, o
         <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 10, flexWrap: "wrap" }}>
           <input className="field" aria-label="Search lists" placeholder="Search lists, campaigns or sequences…" value={listQ}
             onChange={(e) => setListQ(e.target.value)} style={{ minWidth: 260 }} />
-          {smartCount > 0 && (
-            <select className="field" aria-label="Filter by kind" value={kindF} onChange={(e) => setKindF(e.target.value as "all" | "smart" | "plain")}>
-              <option value="all">All lists ({lists.length})</option>
-              <option value="smart">Smart lists ({smartCount})</option>
-              <option value="plain">Hand-built lists ({lists.length - smartCount})</option>
-            </select>
-          )}
           {allTags.length > 0 && (
             <select className="field" aria-label="Filter by tag" value={tagF} onChange={(e) => setTagF(e.target.value)}>
               <option value="">All tags ({lists.length})</option>
@@ -317,13 +338,58 @@ export default function ListsView({ lists, loading, error, onRename, onDelete, o
           No lists yet. Select leads in Scanner's results table and use "+ Add to list" to start one.
         </div>
       ) : (
-        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-          {shownLists.map((list) => {
+        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          {listFolders(shownLists).map((folder) => {
+          const shut = shutFolders.has(folder.name);
+          const leadsIn = folder.lists.reduce((n, l) => n + l.rows.length, 0);
+          return (
+          <section key={folder.name} aria-label={`Folder ${folder.name}`}
+            onDragOver={(e) => { if (dragId) { e.preventDefault(); setOverFolder(folder.name); } }}
+            onDragLeave={() => setOverFolder((c) => (c === folder.name ? null : c))}
+            onDrop={(e) => { e.preventDefault(); dropOn(folder.name); }}
+            style={{ border: `1px solid ${overFolder === folder.name ? "var(--accent)" : "var(--border)"}`, borderRadius: 12, background: overFolder === folder.name ? "var(--accent-soft, #E3F3F1)" : "transparent", padding: 2 }}>
+            <header style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 12px" }}>
+              <button onClick={() => setShutFolders((cur) => { const n = new Set(cur); if (!n.delete(folder.name)) n.add(folder.name); return n; })}
+                aria-label={`${shut ? "Open" : "Close"} folder ${folder.name}`} aria-expanded={!shut}
+                style={{ border: "none", background: "transparent", cursor: "pointer", fontSize: 13 }}>
+                {shut ? "▸" : "▾"} <b style={{ fontSize: 13.5 }}>{folder.unfiled ? "📥" : "📁"} {folder.name}</b>
+              </button>
+              <span className="muted" style={{ fontSize: 12 }}>
+                {folder.lists.length} list{folder.lists.length === 1 ? "" : "s"} · {leadsIn.toLocaleString()} lead{leadsIn === 1 ? "" : "s"}
+              </span>
+              {!folder.unfiled && onUpdateMeta && (renamingFolder === folder.name ? (
+                <input autoFocus className="field" aria-label={`Rename folder ${folder.name}`}
+                  defaultValue={folder.name}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") { setRenamingFolder(null); return; }
+                    if (e.key !== "Enter") return;
+                    const name = e.currentTarget.value.trim();
+                    setRenamingFolder(null);
+                    if (name && name !== folder.name) for (const l of folder.lists) onUpdateMeta(l.id, { folder: name });
+                  }}
+                  onBlur={(e) => {
+                    const name = e.currentTarget.value.trim();
+                    setRenamingFolder(null);
+                    if (name && name !== folder.name) for (const l of folder.lists) onUpdateMeta(l.id, { folder: name });
+                  }}
+                  style={{ marginLeft: "auto", width: 180 }} />
+              ) : (
+                <button className="btn btn-sm btn-ghost" aria-label={`Rename folder ${folder.name}`}
+                  onClick={() => setRenamingFolder(folder.name)} style={{ marginLeft: "auto" }}>Rename folder</button>
+              ))}
+            </header>
+            {!shut && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 10, padding: "0 10px 10px" }}>
+          {folder.lists.map((list) => {
             const expanded = expandedId === list.id;
             const d = daysToCycle(list);
             const editing = editingId === list.id;
             return (
-              <div key={list.id} aria-label={`List ${list.name}`} style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 10, padding: "14px 18px" }}>
+              <div key={list.id} aria-label={`List ${list.name}`}
+                draggable={!!onUpdateMeta && renamingId !== list.id}
+                onDragStart={(e) => { setDragId(list.id); e.dataTransfer.effectAllowed = "move"; }}
+                onDragEnd={() => { setDragId(null); setOverFolder(null); }}
+                style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 10, padding: "14px 18px", opacity: dragId === list.id ? 0.45 : 1 }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
                   <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
                     <button
@@ -346,7 +412,6 @@ export default function ListsView({ lists, loading, error, onRename, onDelete, o
                       <div>
                         <div style={{ fontWeight: 700, fontSize: 13.5 }}>
                           {list.name}
-                          {list.rule && <span className="pill" title="A smart list: its saved rule re-runs whenever Lists is open, so it keeps itself current." style={{ marginLeft: 8, fontSize: 10.5, color: "#0E7A72", background: "#E3F3F1" }}>⚡ Smart list</span>}
                         </div>
                         <div style={{ fontSize: 11.5, color: "var(--muted)" }}>
                           {list.rows.length} lead{list.rows.length === 1 ? "" : "s"} · created {new Date(list.createdAt).toLocaleDateString()}
@@ -366,12 +431,6 @@ export default function ListsView({ lists, loading, error, onRename, onDelete, o
                           {list.rule && list.ruleRefreshedAt && <> · refreshed {new Date(list.ruleRefreshedAt).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</>}
                         </div>
                         {list.rows.length > 0 && <ApolloSummary rows={list.rows} st={standings.get(list.id)} />}
-                        {list.rule && (
-                          <div aria-label={`Rule for ${list.name}`} style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 3 }}>
-                            {describeRule(list.rule).map((c) => <span key={c} className="chip" style={{ fontSize: 11 }}>{c}</span>)}
-                            {list.ruleText && <span className="muted" style={{ fontSize: 11 }} title="What you asked for">“{list.ruleText}”</span>}
-                          </div>
-                        )}
                         {(list.tags ?? []).length > 0 && (
                           <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 3 }}>
                             {(list.tags ?? []).map((t) => <span key={t} className="chip" style={{ fontSize: 11 }}>{t}</span>)}
@@ -381,39 +440,19 @@ export default function ListsView({ lists, loading, error, onRename, onDelete, o
                     )}
                   </div>
                   <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                    {onCheckLeads && list.rows.length > 0 && (() => {
-                      const st = standings.get(list.id);
-                      const stored = [...new Map(list.rows.map((r) => st?.get(r.__rowKey)?.lead).filter((l): l is StoredLead => !!l).map((l) => [l.key, l])).values()];
-                      const due = leadsDueForApollo(stored).length;
-                      return (<>
-                        <button onClick={() => checkList(list)} disabled={checkBusy || !due} aria-label={`Check ${list.name} in Apollo`}
-                          title={checkBusy ? "An Apollo check is already running" : due ? `Looks up ${due} lead${due === 1 ? "" : "s"} in Apollo (read-only). Anyone checked in the last 7 days is skipped.` : stored.length ? "Every stored lead on this list was checked in Apollo this week" : "None of these rows are saved in All leads"}
-                          style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 8, padding: "6px 12px", opacity: checkBusy || !due ? 0.55 : 1 }}>
-                          ⟳ Check in Apollo{due ? ` (${due})` : ""}
-                        </button>
-                        {/* Per Jack: "want a button to actually refresh this in
-                            lists to check and confirm". Re-reads every stored
-                            lead on the list now, the 7-day skip ignored. */}
-                        {stored.length > 0 && (
-                          <button onClick={() => checkList(list, true)} disabled={checkBusy} aria-label={`Refresh ${list.name} from Apollo`}
-                            title={`Looks up all ${stored.length} stored lead${stored.length === 1 ? "" : "s"} on this list in Apollo again now, including ones checked this week (read-only). About 400 an hour; a big list may take more than one run.`}
-                            style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 8, padding: "6px 12px", opacity: checkBusy ? 0.55 : 1 }}>
-                            ↻ Refresh all from Apollo ({stored.length})
-                          </button>
-                        )}
-                        {/* Per Jack, 2026-12-04: "push an update in apollo for
-                            contacts names and notes on that list". The only
-                            control in the platform that edits Apollo data. */}
-                        {stored.length > 0 && (
-                          <button onClick={() => setPushOpen((cur) => (cur === list.id ? null : list.id))}
-                            aria-label={`Push ${list.name} names and notes to Apollo`}
-                            title="Fix contacts whose last name never came over, and overwrite their Apollo Note with the scanned one. Shows what would change before anything is written."
-                            style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 8, padding: "6px 12px" }}>
-                            ⬆ Push names &amp; notes{pushOpen === list.id ? " ▾" : ""}
-                          </button>
-                        )}
-                      </>);
-                    })()}
+                    {/* 12/11, per Jack: "drop the check in apollo in lists
+                        refresh mark as sent refresh". The two look-up buttons
+                        and Mark-as-sent are gone from this page; the Apollo
+                        standing still shows, and a download still stamps
+                        sentAt so later lists skip those leads. */}
+                    {list.rows.length > 0 && storedLeadsOf(list).length > 0 && (
+                      <button onClick={() => setPushOpen((cur) => (cur === list.id ? null : list.id))}
+                        aria-label={`Push ${list.name} names and notes to Apollo`}
+                        title="Fix contacts whose last name never came over, and overwrite their Apollo Note with the scanned one. Shows what would change before anything is written."
+                        className="btn btn-sm btn-secondary">
+                        ⬆ Push names &amp; notes{pushOpen === list.id ? " ▾" : ""}
+                      </button>
+                    )}
                     {onUpdateMeta && (
                       <button onClick={() => setPickingId(pickingId === list.id ? null : list.id)} aria-label={`Pick sequence for ${list.name}`}
                         title="Pick the Apollo sequence this list is for (search by name). Also sets the campaign name."
@@ -435,7 +474,6 @@ export default function ListsView({ lists, loading, error, onRename, onDelete, o
                       const shown = shownRows(list);
                       const active = shown.filter((r) => activeHeld(list, r)).length;
                       const sentOther = shown.filter((r) => !activeHeld(list, r) && sentHeld(list, r)).length;
-                      const unsent = rows.filter((r) => !list.sentAt?.[r.__rowKey]);
                       // Per Jack: "Download CSV (830, 42 active left out) this
                       // is nonsense". The button says how many leads you get;
                       // anything skipped is a separate plain note.
@@ -452,18 +490,38 @@ export default function ListsView({ lists, loading, error, onRename, onDelete, o
                               skips {[active ? `${active.toLocaleString()} already in a sequence` : "", sentOther ? `${sentOther.toLocaleString()} sent from another list` : ""].filter(Boolean).join(" · ")}
                             </span>
                           )}
-                          {onUpdateMeta && unsent.length > 0 && (
-                            <button onClick={() => markSent(list, unsent)} aria-label={`Mark ${list.name} as sent`}
-                              title="Already uploaded these to Apollo? Mark them, so future lists skip them."
-                              style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 8, padding: "6px 12px" }}>
-                              ✓ Mark {unsent.length.toLocaleString()} as sent
-                            </button>
-                          )}
                         </span>
                       );
                     })()}
-                    {list.rule && onRefreshSmart && list.status !== "cycled" && <button onClick={() => onRefreshSmart(list.id)} aria-label={`Refresh ${list.name}`} style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 8, padding: "6px 12px" }}>↻ Refresh</button>}
-                    <button onClick={() => startRename(list)} style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 8, padding: "6px 12px" }}>Rename</button>
+                    {onUpdateMeta && (
+                      <select className="field" aria-label={`Move ${list.name} to a folder`} value=""
+                        title="Move this list into a folder. You can also drag the card onto a folder, or onto the bin to delete it."
+                        onChange={(e) => { moveTo(list, e.target.value); e.currentTarget.value = ""; }}>
+                        <option value="">📁 Move to…</option>
+                        {(list.folder || "").trim() && <option value={UNFILED}>{UNFILED}</option>}
+                        {folderNames.filter((f) => f !== (list.folder || "").trim()).map((f) => <option key={f} value={f}>{f}</option>)}
+                        <option value={NEW_FOLDER}>＋ New folder…</option>
+                      </select>
+                    )}
+                    {newFolderFor === list.id && (
+                      <input autoFocus className="field" aria-label={`New folder name for ${list.name}`}
+                        placeholder="New folder name…" value={folderDraft}
+                        onChange={(e) => setFolderDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Escape") { setNewFolderFor(null); return; }
+                          if (e.key !== "Enter") return;
+                          const name = folderDraft.trim();
+                          setNewFolderFor(null);
+                          if (name && onUpdateMeta) onUpdateMeta(list.id, { folder: name });
+                        }}
+                        onBlur={() => {
+                          const name = folderDraft.trim();
+                          setNewFolderFor(null);
+                          if (name && onUpdateMeta) onUpdateMeta(list.id, { folder: name });
+                        }}
+                        style={{ width: 170 }} />
+                    )}
+                    <button onClick={() => startRename(list)} className="btn btn-sm btn-secondary">Rename</button>
                     {onUpdateMeta && <button onClick={() => setEditingId(editing ? null : list.id)} aria-label={`Campaign settings for ${list.name}`} style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 8, padding: "6px 12px" }}>🏷 Tags & cycle</button>}
                     {onCycle && isCampaignList(list) && list.status !== "cycled" && list.rows.length > 0 && <button onClick={() => onCycle(list.id)} style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 8, padding: "6px 12px" }}>↻ Cycle now</button>}
                     <button onClick={() => handleDelete(list)} style={{ background: "var(--surface)", color: "#B5443B", border: "1px solid #F0C6C1", borderRadius: 8, padding: "6px 12px" }}>Delete</button>
@@ -632,7 +690,30 @@ export default function ListsView({ lists, loading, error, onRename, onDelete, o
               </div>
             );
           })}
+            </div>
+            )}
+          </section>
+          );
+          })}
         </div>
+      )}
+      {/* 12/11, per Jack: "add a trash icon at the bottom right corner".
+          A drop target, not a button — drag a list onto it to delete it.
+          It only appears while something is being dragged, so it can never
+          be hit by accident, and it still confirms first. */}
+      {dragId && (
+        <div aria-label="Drop here to delete"
+          onDragOver={(e) => { e.preventDefault(); setOverFolder(TRASH); }}
+          onDragLeave={() => setOverFolder((c) => (c === TRASH ? null : c))}
+          onDrop={(e) => { e.preventDefault(); dropOn(TRASH); }}
+          title="Drop a list here to delete it"
+          style={{
+            position: "fixed", right: 24, bottom: 24, width: 72, height: 72, borderRadius: 16,
+            display: "flex", alignItems: "center", justifyContent: "center", fontSize: 30, zIndex: 60,
+            border: `2px dashed ${overFolder === TRASH ? "#B5443B" : "var(--border-strong, #c4d2d6)"}`,
+            background: overFolder === TRASH ? "#FBEAE8" : "var(--surface)",
+            boxShadow: "0 2px 10px rgba(0,0,0,0.08)",
+          }}>🗑</div>
       )}
     </div>
   );
@@ -646,7 +727,13 @@ function ApolloSummary({ rows, st }: { rows: ListedLeadRow[]; st?: Map<string, R
   const parts: string[] = [];
   if (ready) parts.push(`${ready} ready for a sequence`);
   for (const k of STATUS_ORDER) if (!NEEDS.has(k) && n.get(k)) parts.push(`${n.get(k)} ${STATUS_META[k].short.toLowerCase()}`);
-  if (n.get("notStored")) parts.push(`${n.get("notStored")} not in All leads`);
-  if (!parts.length) return null;
+  // 12/11: "not in All leads" on its own is not an Apollo standing, it is the
+  // absence of one — and with the look-up buttons gone from this page there is
+  // nothing to do about it here. Printing it on every card was the leftover
+  // noise Jack meant by "re fix the ui to make it cleaner". It still shows
+  // beside a real standing, where it says what the rest of the list is.
+  const real = parts.length;
+  if (n.get("notStored") && real) parts.push(`${n.get("notStored")} not in All leads`);
+  if (!real) return null;
   return <div aria-label="Apollo summary" style={{ fontSize: 11.5, marginTop: 2 }}><b style={{ color: "#0E7A72" }}>Apollo:</b> {parts.join(" · ")}</div>;
 }

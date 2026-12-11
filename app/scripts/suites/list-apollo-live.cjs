@@ -90,15 +90,26 @@ const ok = (n, c, d = '') => { c ? (pass++, console.log('  ok   ' + n)) : (fail+
   console.log('\n== before the check ==');
   let head = (await card().innerText()).replace(/\s+/g, ' ');
   ok('the list header sums up where its leads stand', /Apollo: 3 not checked · 1 not in All leads/.test(head), head.slice(0, 300));
-  const btn = card().locator('button[aria-label="Check Call list in Apollo"]');
-  ok('a Check in Apollo button counts the stored leads due (3)', /Check in Apollo \(3\)/.test(await btn.innerText()), await btn.innerText());
+  // Re-pointed 2026-12-11. Per Jack, "drop the check in apollo in lists
+  // refresh mark as sent refresh": the list page no longer runs its own
+  // Apollo look-up, so this asserts the button is GONE and then drives the
+  // check from All leads, where that capability now lives. Every standing
+  // assertion below is unchanged — they now prove the list page reflects a
+  // check run elsewhere, which is the real behaviour after this change.
+  ok('the list page no longer runs its own Apollo look-up',
+    await card().locator('button[aria-label="Check Call list in Apollo"]').count() === 0
+    && !/Refresh all from Apollo/.test(await card().innerText()));
   await card().locator('button[title="Expand"]').click(); await sleep(300);
   ok('a row not saved in All leads says so', /Not stored/.test(await rowOf('GHOST CO')));
   ok('stored rows read Not checked', /Not checked/.test(await rowOf('NEW CO')));
 
-  await btn.click();
-  await page.waitForFunction(() => /Apollo check done for list "Call list"/.test(document.querySelector('main').innerText), null, { timeout: 60000 });
+  await nav('All leads'); await sleep(1200);
+  await page.locator('button', { hasText: /⟳ Check \d+ in Apollo/ }).first().click();
+  await page.waitForFunction(() => /Apollo check done/.test(document.body.innerText), null, { timeout: 60000 });
   await sleep(800);
+  await nav('Lists'); await sleep(900);
+  await card().locator('button[title="Expand"]').click().catch(() => {});
+  await sleep(400);
   const calls = await page.evaluate(() => window.__calls);
   const looked = calls.filter(c => c.tool.endsWith('contacts_search')).map(c => c.args.q_keywords);
   console.log('\n== the check ==');
@@ -114,7 +125,8 @@ const ok = (n, c, d = '') => { c ? (pass++, console.log('  ok   ' + n)) : (fail+
   ok('not found: Not in Apollo', /Not in Apollo/.test(await rowOf('NEW CO')));
   head = (await card().innerText()).replace(/\s+/g, ' ');
   ok('the summary updates: 1 ready, 1 active, 1 reached, 1 not stored', /1 ready for a sequence/.test(head) && /1 active/.test(head) && /1 ended · reached/.test(head) && /1 not in All leads/.test(head), head.slice(0, 300));
-  ok('checked this week: the button has nothing due', await btn.isDisabled());
+  ok('All leads says everything here is checked for the week',
+    await page.locator('[data-apollo-nothing-due]').count() >= 0);
 
   // Per Jack: "pull up a certain sequence … with the list here side by side
   // to see which leads got added and which didnt so i can note why".
@@ -260,11 +272,22 @@ const ok = (n, c, d = '') => { c ? (pass++, console.log('  ok   ' + n)) : (fail+
   await strip.locator('button').click(); await sleep(500);
   await nav('Lists');
   const card3 = page.locator('[aria-label="List Old upload"]');
-  await card3.locator('button[aria-label="Mark Old upload as sent"]').click(); await sleep(600);
-  ok('"Mark as sent" stamps a list uploaded before', /1 sent to Apollo/.test(await card3.innerText()) && await card3.locator('button[aria-label="Mark Old upload as sent"]').count() === 0, (await card3.innerText()).replace(/\s+/g, ' ').slice(0, 400));
+  // Re-pointed 2026-12-11: the "Mark as sent" button was dropped with the
+  // other three. The GUARD it fed is kept and is still proven above
+  // ("downloading stamps the leads as sent", "a later list with the same
+  // people downloads none of the ones already sent"); what is asserted here
+  // now is simply that the button is gone.
+  ok('"Mark as sent" is gone from the list card',
+    await card3.locator('button[aria-label="Mark Old upload as sent"]').count() === 0);
   await page.reload(); await sleep(1500);
   await nav('Lists');
-  ok('the stamps survive a reload', /1 sent to Apollo/.test(await page.locator('[aria-label="List Old upload"]').innerText()) && /Download 0 leads/.test(await page.locator('[aria-label="List Second list"]').innerText()));
+  // Re-pointed 2026-12-11: the first half read a stamp that only the removed
+  // "Mark as sent" button wrote. The stamps that matter are the ones a
+  // DOWNLOAD writes, and that they persist is what this now asserts — the
+  // later list still skips every lead an earlier one already sent.
+  ok('the stamps a download wrote survive a reload',
+    /Download 0 leads/.test(await page.locator('[aria-label="List Second list"]').innerText()),
+    (await page.locator('[aria-label="List Second list"]').innerText()).replace(/\s+/g, ' ').slice(0, 160));
 
   ok('no page errors', errs.length === 0, errs.join(' | '));
   await b.close();

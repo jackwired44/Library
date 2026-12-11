@@ -44,9 +44,17 @@ export interface LeadList {
   status?: "active" | "cycled";
   /** The list this one was cycled from, if any. */
   cycledFrom?: string;
-  /** A smart list: the saved rule its rows are re-run from. Per Jack,
-   *  "saved rules that refresh" — see lib/smartRules.ts. A list without
-   *  one is a plain list whose rows only change by hand. */
+  /** 12/11, per Jack: "folder storage for lists and be able to group them
+   *  together and drop and drag". Free text — the folder this list sits in.
+   *  Absent / empty means Unfiled. A month or year list is foldered by its
+   *  own period when it is built, so the list page opens already organised;
+   *  dragging a list onto another folder just rewrites this. */
+  folder?: string | null;
+  /** The saved rule a month/year list's rows are re-run from — see
+   *  lib/smartRules.ts. It keeps the list current as later uploads land.
+   *  Deliberately NOT surfaced as a "smart list" any more (Jack, 12/11:
+   *  "drop the smart lists"): it is how the list stays right, not a kind
+   *  of list to sort by. A list without one only changes by hand. */
   rule?: SmartRule;
   /** The words the rule was read from, kept so the list says what it is. */
   ruleText?: string;
@@ -210,7 +218,7 @@ export function onPickedList(idx: ListMatchIndex, lead: { contact?: string; comp
   return pick === "any" ? on.length > 0 : on.some((l) => l.id === pick);
 }
 
-export function updateLeadListMeta(lists: LeadList[], id: string, patch: Partial<Pick<LeadList, "tags" | "campaign" | "cycleDays" | "status" | "includeActive" | "includeRowKeys" | "sentAt" | "includeSent" | "targetSequence" | "targetSequenceId" | "targetSequenceOwner" | "targetSequenceCreatedAt" | "rowNotes">>): LeadList[] {
+export function updateLeadListMeta(lists: LeadList[], id: string, patch: Partial<Pick<LeadList, "tags" | "campaign" | "cycleDays" | "status" | "includeActive" | "includeRowKeys" | "sentAt" | "includeSent" | "targetSequence" | "targetSequenceId" | "targetSequenceOwner" | "targetSequenceCreatedAt" | "rowNotes" | "folder">>): LeadList[] {
   return lists.map((l) => (l.id === id ? { ...l, ...patch } : l));
 }
 /** "a, b ,c" -> ["a","b","c"], deduped, case kept from first sight. */
@@ -272,7 +280,7 @@ export function createLeadList(lists: LeadList[], name: string): { lists: LeadLi
 export function makeSmartList(
   opts: {
     name: string; rows: ListedLeadRow[]; rule: SmartRule; ruleText: string;
-    tags?: string[]; campaign?: string; monthListSlug?: string;
+    tags?: string[]; campaign?: string; monthListSlug?: string; folder?: string | null;
   },
   at = new Date().toISOString(),
 ): LeadList {
@@ -287,7 +295,45 @@ export function makeSmartList(
     ...(opts.tags?.length ? { tags: opts.tags } : {}),
     ...(opts.campaign ? { campaign: opts.campaign } : {}),
     ...(opts.monthListSlug ? { monthListSlug: opts.monthListSlug } : {}),
+    ...(opts.folder ? { folder: opts.folder } : {}),
   };
+}
+
+/** 12/11. The label a list with no folder is filed under on screen. Never
+ *  stored: an unfiled list carries no `folder` at all, so clearing one is
+ *  removing a value rather than writing this string. */
+export const UNFILED = "Unfiled";
+
+export interface ListFolder {
+  name: string;
+  /** True for the catch-all. It cannot be renamed and is always last. */
+  unfiled: boolean;
+  lists: LeadList[];
+}
+
+/** Lists grouped into their folders.
+ *
+ *  Order: named folders by their newest list, newest first, so the month you
+ *  are working sits on top without anyone naming an order; Unfiled last. A
+ *  folder with every list filtered out of view is dropped — `folders` is for
+ *  rendering what is on screen, and `allFolderNames` below is what the move
+ *  menus offer, so narrowing a search never makes a folder unreachable. */
+export function listFolders(lists: LeadList[]): ListFolder[] {
+  const by = new Map<string, LeadList[]>();
+  for (const l of lists) {
+    const k = (l.folder || "").trim() || UNFILED;
+    const cur = by.get(k);
+    if (cur) cur.push(l); else by.set(k, [l]);
+  }
+  const newest = (ls: LeadList[]) => ls.reduce((m, l) => (l.createdAt > m ? l.createdAt : m), "");
+  return [...by.entries()]
+    .map(([name, ls]) => ({ name, unfiled: name === UNFILED, lists: ls }))
+    .sort((a, b) => (a.unfiled !== b.unfiled ? (a.unfiled ? 1 : -1) : newest(b.lists).localeCompare(newest(a.lists))));
+}
+
+/** Every folder name in use, for the move menu. Sorted the same way. */
+export function allFolderNames(lists: LeadList[]): string[] {
+  return listFolders(lists).filter((f) => !f.unfiled).map((f) => f.name);
 }
 
 export function renameLeadList(lists: LeadList[], id: string, name: string): LeadList[] {

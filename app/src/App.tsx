@@ -1175,6 +1175,7 @@ export default function App() {
       tags: p.tags,
       campaign: p.campaign,
       monthListSlug: p.slug,
+      folder: p.folder,
     }, at));
     const next = [...made, ...leadListsRef.current];
     setLeadLists(next);
@@ -1787,12 +1788,18 @@ export default function App() {
               if (updated) persistLeadList(updated);
             }}
             onUpdateMeta={(id, patch) => {
-              const next = updateLeadListMeta(leadListsRef.current, id, patch);
-              setLeadLists(next);
-              const updated = next.find((l) => l.id === id);
-              if (updated) persistLeadList(updated);
+              // A functional updater, not leadListsRef.current: a ref only
+              // moves on a commit, so two calls in one tick both read the
+              // same array and the last write wins. Renaming a folder
+              // patches every list in it at once and lost all but one —
+              // the same defect fixed for onDelete on 2026-12-08.
+              setLeadLists((prev) => {
+                const next = updateLeadListMeta(prev, id, patch);
+                const updated = next.find((l) => l.id === id);
+                if (updated) persistLeadList(updated);
+                return next;
+              });
             }}
-            onRefreshSmart={(id) => refreshSmartLists(id)}
             onCycle={async (id) => {
               const src = leadListsRef.current.find((l) => l.id === id);
               if (!src) return;
