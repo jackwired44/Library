@@ -65,7 +65,7 @@ import { previousNoteForScan } from "../lib/leadStore";
 import { confirmAction } from "../lib/confirmBox";
 import { checkLeadsInApollo, APOLLO_LOOKUPS_PER_HOUR, type CheckProgress } from "../lib/apolloLive";
 import type { ApolloLeadState } from "../lib/leadStore";
-import { DYNAMICS_TAB_META } from "../lib/detection";
+import { DYNAMICS_TAB_META, type ExportRow } from "../lib/detection";
 
 // Raised from 5. The old cap is what forced Jack to upload 14 CSVs as
 // three separate batches — and splitting an upload is exactly what makes
@@ -237,6 +237,9 @@ interface ScannerProps {
   companyEnriching: boolean;
   onRunCompanyEnrichment: () => void;
   onAddSelectedToList: (rows: ResultRow[], opts: { existingId?: string; newName?: string }) => { listId: string; added: number } | null;
+  /** 12/11: the Non Relevant tab puts rows that were never scored onto a
+   *  list, so it needs the export-row path rather than the ResultRow one. */
+  onAddExportRowsToList?: Scanner2AddToList;
 }
 
 /** The post-scan "File Strong Signal leads into … Save to Lead Library" row. */
@@ -269,6 +272,7 @@ export default function Scanner({
   leadLists,
   storedLeads,
   onAddSelectedToList,
+  onAddExportRowsToList,
   dispositions,
   autoEnrichCompanies,
   onToggleAutoEnrichCompanies,
@@ -1821,7 +1825,7 @@ export default function Scanner({
       </div>
 
       {droppedView === "noSignal" ? (
-        <NonRelevantTable rows={noSignalRows} />
+        <NonRelevantTable rows={noSignalRows} lists={leadLists} onAddToList={onAddExportRowsToList ?? null} />
       ) : droppedView === "duplicates" ? (
         <MergedDuplicatesTable rows={duplicateRows} />
       ) : (
@@ -2184,16 +2188,112 @@ function MergedDuplicatesTable({ rows }: { rows: DuplicateRow[] }) {
   );
 }
 
-function NonRelevantTable({ rows }: { rows: NoSignalRow[] }) {
+/** Same shape App's addExportRowsToLists takes — the path the Custom and
+ *  CSP scanners already use to put finished export rows on a list. */
+type Scanner2AddToList = (
+  rows: { row: ExportRow; scanner: "main" | "smc" | "csp"; band?: string; score?: number }[],
+  opts: { existingId?: string; newName?: string },
+) => { listId: string; added: number; skipped: number } | null;
+
+/** The summary the scan already produced for a no-signal row, falling back
+ *  to the no-signal line when the row's own comments gave nothing to
+ *  summarize. Never the raw note. */
+function nonRelevantNote(r: NoSignalRow): string {
+  const s = (r.notesSummary || "").trim();
+  if (s) return s;
+  return r.notes ? noSignalNote(r.notes) : "";
+}
+
+/** A no-signal row as an export row, so it can go on a list with exactly
+ *  the same columns every other download uses. Tier/product line are blank
+ *  on purpose: this row was never scored, and saying otherwise would be a
+ *  claim the scan never made. */
+function exportRowFromNoSignal(r: NoSignalRow): ExportRow {
+  const [first, ...rest] = String(r.contact || "").trim().split(/\s+/);
+  return {
+    "First Name": first || "",
+    "Last Name": rest.join(" "),
+    "Company Name": r.company || "",
+    Title: r.title || "",
+    Email: r.email || "",
+    "Work Direct Phone": r.phone || "",
+    "Mobile Phone": "",
+    "Number of Employees": "",
+    "Product Area": "",
+    Notes: nonRelevantNote(r),
+  } as ExportRow;
+}
+
+function NonRelevantTable({ rows, lists, onAddToList }: {
+  rows: NoSignalRow[];
+  lists: LeadList[];
+  onAddToList: Scanner2AddToList | null;
+}) {
+  // 12/11, per Jack: "update non relevant to show the notes summarized
+  // still even if it isnt with dynamics m365 azure or licensing signal
+  // still want to see it also to be able to store it so i can push for
+  // email lists". These rows were already SAVED into All leads on upload
+  // (leadInputsFromNoSignal); what was missing was reading the summary and
+  // getting them onto a list from here.
+  const [sel, setSel] = useState<Set<string>>(new Set());
+  const [pick, setPick] = useState("");
+  const [newName, setNewName] = useState("");
+  const [note, setNote] = useState("");
+  const toggle = (id: string) => setSel((c) => { const n = new Set(c); if (!n.delete(id)) n.add(id); return n; });
+
+  function addToList() {
+    if (!onAddToList) return;
+    const isNew = pick === "__new__";
+    if (isNew && !newName.trim()) return;
+    if (!isNew && !pick) return;
+    const picked = sel.size ? rows.filter((r) => sel.has(r.id)) : rows;
+    if (!picked.length) return;
+    const res = onAddToList(
+      picked.map((r) => ({ row: exportRowFromNoSignal(r), scanner: "main" as const })),
+      isNew ? { newName: newName.trim() } : { existingId: pick },
+    );
+    if (!res) return;
+    setNote(`Added ${res.added.toLocaleString()} lead${res.added === 1 ? "" : "s"} to the list${res.skipped ? ` (${res.skipped.toLocaleString()} already there)` : ""}.`);
+    setSel(new Set()); setPick(""); setNewName("");
+  }
+
   return (
     <div>
       <div style={{ fontSize: 12.5, color: "var(--muted)", marginBottom: 12 }}>
-        {rows.length} row{rows.length === 1 ? "" : "s"} matched no Dynamics 365/M365/Azure/licensing signal at all — never scored, so there's no tier or product line to show. For manual review only; not downloaded, filed, or kept in History.
+        {rows.length} row{rows.length === 1 ? "" : "s"} matched no Dynamics 365/M365/Azure/licensing signal at all — never scored, so there's no tier or product line to show. They ARE saved in All leads with the summarized note below, so they can go on an email list.
       </div>
+      {onAddToList && rows.length > 0 && (
+        <div className="list-strip" role="group" aria-label="Add non relevant to list">
+          <span className="bulkbar-label">Add to list</span>
+          <select value={pick} onChange={(e) => setPick(e.target.value)} className="field"
+            aria-label="Choose a list for non relevant" style={{ maxWidth: 220 }}>
+            <option value="">Choose a list…</option>
+            {lists.map((l) => <option key={l.id} value={l.id}>{l.name} ({l.rows.length})</option>)}
+            <option value="__new__">+ New list…</option>
+          </select>
+          {pick === "__new__" && (
+            <input type="text" placeholder="List name" aria-label="New non relevant list name" className="field"
+              value={newName} onChange={(e) => setNewName(e.target.value)} style={{ width: 170 }} />
+          )}
+          <button onClick={addToList} className="btn btn-sm btn-primary"
+            disabled={!pick || (pick === "__new__" && !newName.trim())}
+            title={sel.size ? "Adds the ticked leads" : "Nothing ticked, so this adds every row here"}>
+            {sel.size ? `Add ${sel.size.toLocaleString()} selected` : `Add all ${rows.length.toLocaleString()}`}
+          </button>
+          {note && <span style={{ fontSize: 12, color: "var(--ink-2)" }}>{note}</span>}
+        </div>
+      )}
       <div className="table-card" style={{ maxHeight: 560 }}>
         <table className="data-table">
           <thead>
             <tr>
+              {onAddToList && (
+                <th style={{ width: 34 }}>
+                  <input type="checkbox" aria-label="Select every non relevant row"
+                    checked={rows.length > 0 && sel.size === rows.length}
+                    onChange={(e) => setSel(e.target.checked ? new Set(rows.map((r) => r.id)) : new Set())} />
+                </th>
+              )}
               <th>Company</th>
               <th>Contact</th>
               <th>Title</th>
@@ -2205,17 +2305,27 @@ function NonRelevantTable({ rows }: { rows: NoSignalRow[] }) {
           </thead>
           <tbody>
             {rows.map((r) => (
-              <tr key={r.id}>
+              <tr key={r.id} style={sel.has(r.id) ? { background: "var(--accent-soft, #E3F3F1)" } : undefined}>
+                {onAddToList && (
+                  <td style={{ padding: "9px 12px" }}>
+                    <input type="checkbox" aria-label={`Select ${r.company || r.contact || r.id}`}
+                      checked={sel.has(r.id)} onChange={() => toggle(r.id)} />
+                  </td>
+                )}
                 <td style={{ padding: "9px 12px", fontWeight: 600 }}>{r.company || "—"}</td>
                 <td style={{ padding: "9px 12px" }}>{r.contact || "—"}</td>
                 <td style={{ padding: "9px 12px", color: "var(--muted)" }}>{r.title || "—"}</td>
                 <td style={{ padding: "9px 12px" }}>{r.email || "—"}</td>
                 <td style={{ padding: "9px 12px" }}>{r.phone || "—"}</td>
-                {/* The scanned line only: the raw note stays behind the PIN. */}
-                <td style={{ padding: "9px 12px", maxWidth: 340, color: "var(--muted)", fontSize: 12 }} title={r.notes ? noSignalNote(r.notes) : undefined}>
-                  {r.notes ? (
-                    <span style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                      {noSignalNote(r.notes)}
+                {/* The SUMMARY the row already carries, not the no-signal
+                    boilerplate and never the raw note (that stays behind the
+                    PIN). Wrapped to three lines, like the main table, so it
+                    can actually be read instead of ellipsised to nothing. */}
+                <td data-nr-note style={{ padding: "9px 12px", maxWidth: 420, color: "var(--muted)", fontSize: 12 }}
+                    title={nonRelevantNote(r) || undefined}>
+                  {nonRelevantNote(r) ? (
+                    <span style={{ display: "-webkit-box", WebkitLineClamp: 3, WebkitBoxOrient: "vertical", overflow: "hidden" }}>
+                      {nonRelevantNote(r)}
                     </span>
                   ) : (
                     "—"

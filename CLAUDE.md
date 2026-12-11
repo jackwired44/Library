@@ -10096,3 +10096,78 @@ Verified: list-folders-live 35/35, list-delete-live 9/9,
 campaign-lists-live 11/11, list-apollo-live 56/56, prompts-live 29/29,
 apollo-rules-live 6/6, list-hide-live 20/20, add-to-list-live 9/9,
 month-lists-live 22/22, list-cutoff-live 19/19, all-leads 54/54.
+
+### 2026-12-11: push only the new leads; Non Relevant shows its summary and can be listed
+
+Two asks in one thread, neither needing a single Apollo write.
+
+**"Push new added leads … so i dont have to reupload a new csv with the
+same leads."** Per Jack, verbatim: *"once a csv is created and uploaded in
+apollo if i do it from a list download i can push new added leads from the
+list here to the list to csv import in apollo so i dont have to reupload a
+new csv with the same leads push to the exisitng csv just adding leads"*.
+
+**No API push was built, and that is the right answer rather than a
+shortcut.** Apollo's CSV import ADDS to a list of the same name, so "push
+to the existing csv" is a file holding only what has not gone out yet — and
+the stamps that answer "already sent" are the ones a download already
+writes (`sentAt`, 2026-10-29). Writing into an Apollo list through the API
+would need `contacts_bulk_create` + `labels_add_entity_ids_to_label_names`,
+two new writes on an account under a standing never-write rule, to do
+something a second CSV already does. Flagged below in case he wants it.
+
+- **`newSinceSent(list)`** (`Lists.tsx`) — the download rows this list has
+  not stamped. A second button, **"⬇ N new"**, appears beside the full
+  download ONLY once some of the list has actually gone out and something
+  has been added since; before that the two files would be identical and
+  two buttons would say the same thing.
+- **The full download is unchanged.** A list's own sent rows still
+  re-download — that is the 2026-10-29 rule and this is a second file, not
+  a change to the first.
+- **The delta is named apart** (`<list> — new.csv`). Two files called the
+  same thing is how the wrong one gets imported.
+- Sending it stamps those rows too, so the button disappears until more
+  leads are added. That is the loop: add leads → "N new" → import → gone.
+
+**Non Relevant shows the summary, and can be pushed to a list.** Per Jack:
+*"update non relevant to show the notes summarized still even if it isnt
+with dynamics m365 azure or licensing signal still want to see it also to
+be able to store it so i can push for email lists"*.
+
+- **The summary was already computed and simply not read.** `NoSignalRow`
+  has carried `notesSummary` — the same condensed summary every scored row
+  shows — while the table rendered `noSignalNote(r.notes)`, which leads
+  with the "▼ No Dynamics, M365, Azure or licensing signal." boilerplate.
+  `nonRelevantNote()` prefers the real summary and falls back to that line
+  only when the row's own comments gave nothing. The raw note still never
+  appears; it stays behind the PIN.
+- **It was also unreadable**: one line with `white-space: nowrap` and an
+  ellipsis, so anything past ~40 characters was invisible. Now a three-line
+  clamp, like the main table, with the full text on hover.
+- **"Be able to store it" was already true** — `leadInputsFromNoSignal`
+  (`App.tsx`) has saved these rows into All leads on every upload. What was
+  missing was getting them onto a list from this tab, so the tab gained row
+  checkboxes, a select-all, and its own Add-to-list strip. It uses
+  `addExportRowsToLists`, the path the Custom and CSP scanners already use
+  for rows that have no `ResultRow`, rather than faking one.
+- **The export row leaves Product Area and tier BLANK on purpose.** This
+  row was never scored; filling either in would be a claim the scan never
+  made. The Notes column carries the summary, which is what an email list
+  is worked from.
+- This supersedes the 2026-10-29 "read-only by design" scope on that tab,
+  at Jack's explicit request.
+
+Suite `list-delta-live` (22): a four-row upload where two rows carry no
+product language at all — the Non Relevant notes show what those rows are
+actually about, one is ticked onto a new list and lands there; then a list
+is downloaded in full, a later upload adds one lead to it, the "1 new"
+button appears, its file is named apart, and **it holds exactly the one new
+lead with neither already-sent lead in it**. Regression: list-folders-live
+35/35, scanner-add-to-list 9/9, list-hide-live 20/20, download-name-live
+9/9.
+
+**Flagged, needs Jack's word:** a real API push into an Apollo list
+(create the contacts, add them to the label) is possible but is two new
+writes against the 2026-12-02 "do not edit anything in apollo at all ever
+/ unless i say so" rule, and would need the published page's grant widened.
+The CSV route needs neither.

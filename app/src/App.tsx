@@ -1706,6 +1706,7 @@ export default function App() {
               companyEnriching={companyEnriching}
               onRunCompanyEnrichment={runPendingCompanyEnrichment}
               onAddSelectedToList={addSelectedToList}
+              onAddExportRowsToList={addExportRowsToLists}
             />
           </>
         )}

@@ -122,6 +122,13 @@ export default function ListsView({ lists, loading, error, onRename, onDelete, o
   const sentHeld = (list: LeadList, r: ListedLeadRow) => !list.includeSent && !(list.includeRowKeys ?? []).includes(r.__rowKey) && !!sentElsewhere(list, r);
   const heldBack = (list: LeadList, r: ListedLeadRow) => activeHeld(list, r) || sentHeld(list, r);
   const downloadRows = (list: LeadList) => shownRows(list).filter((r) => !heldBack(list, r));
+  /** 12/11, per Jack: "push new added leads from the list here to the list
+   *  to csv import in apollo so i dont have to reupload a new csv with the
+   *  same leads". Apollo's CSV import ADDS to a list of the same name, so
+   *  the whole job is a file holding only what this list has not sent yet.
+   *  A list's own sent rows deliberately stay in the FULL download (the
+   *  2026-10-29 rule) — this is a second file, not a change to that one. */
+  const newSinceSent = (list: LeadList) => downloadRows(list).filter((r) => !list.sentAt?.[r.__rowKey]);
   function toggleRowOverride(list: LeadList, rowKey: string) {
     if (!onUpdateMeta) return;
     const cur = new Set(list.includeRowKeys ?? []);
@@ -213,9 +220,14 @@ export default function ListsView({ lists, loading, error, onRename, onDelete, o
     onRename(id, renameValue);
     setRenamingId(null);
   }
-  async function download(list: LeadList) {
-    const fileName = /\.csv$/i.test(list.name) ? list.name : `${list.name}.csv`;
-    const rows = downloadRows(list);
+  async function download(list: LeadList, only?: ListedLeadRow[]) {
+    const base = /\.csv$/i.test(list.name) ? list.name.replace(/\.csv$/i, "") : list.name;
+    // A distinct name, because this file is imported into the SAME Apollo
+    // list as the first one — two files called the same thing is how you
+    // import the wrong one.
+    const fileName = only ? `${base} — new.csv` : `${base}.csv`;
+    const rows = only ?? downloadRows(list);
+    if (!rows.length) return;
     // Stamp who went out, so the next list knows they were already sent.
     if (await downloadBlob(toCSV(rows, EXPORT_LABELS), fileName)) onUpdateMeta?.(list.id, { sentAt: stampSent(list, rows.map((r) => r.__rowKey)) });
   }
@@ -468,8 +480,23 @@ export default function ListsView({ lists, loading, error, onRename, onDelete, o
                               skips {[active ? `${active.toLocaleString()} already in a sequence` : "", sentOther ? `${sentOther.toLocaleString()} sent from another list` : ""].filter(Boolean).join(" · ")}
                             </span>
                           )}
+                          {(() => {
+                            const fresh = newSinceSent(list);
+                            const sentAlready = n - fresh.length;
+                            // Only once some of this list has actually gone
+                            // out: before that, "new" and "all" are the same
+                            // file and two buttons would say the same thing.
+                            if (!sentAlready || !fresh.length) return null;
+                            return (
+                              <button onClick={() => download(list, fresh)} aria-label={`Download new leads on ${list.name}`}
+                                title={`Only the ${fresh.length.toLocaleString()} lead${fresh.length === 1 ? "" : "s"} added since this list was last downloaded. Import it into the SAME list in Apollo and it adds them to it — you do not re-upload the ${sentAlready.toLocaleString()} already there.`}
+                                className="btn btn-sm btn-secondary">
+                                ⬇ {fresh.length.toLocaleString()} new
+                              </button>
+                            );
+                          })()}
                           <button onClick={() => download(list)} disabled={!n} aria-label={`Download ${list.name}`}
-                            title="Downloading marks these leads as sent to Apollo, so later lists skip them."
+                            title="Everyone on the list who is not held back. Downloading marks them as sent, so later lists skip them."
                             style={{ background: "#2CC295", color: "#081E22", border: "none", borderRadius: 8, padding: "6px 12px", fontWeight: 700, opacity: n ? 1 : 0.5 }}>
                             ⬇ Download {n.toLocaleString()} lead{n === 1 ? "" : "s"}
                           </button>
