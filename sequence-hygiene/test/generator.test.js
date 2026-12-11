@@ -188,3 +188,13 @@ test("From swaps the starting prompt's own sender name and pronouns", () => {
   assert.equal(none.senderSwapped, 0);
   assert.equal(G.generate(base, a, { sender: "carly" }).senderSwapped, 0);
 });
+
+test("custom length: a word range of your own", () => {
+  const a = G.DEFAULT_ANGLES[0];
+  assert.match(G.generate({}, a, { length: "custom:60-80" }).systemPrompt, /between 60 and 80 words\. This replaces/);
+  assert.deepEqual(G.lengthRange("custom:45-55"), [45, 55]);
+  assert.equal(G.lengthRange("custom:90-40"), null);
+  assert.equal(G.lengthLine("custom:5-8"), "");
+  assert.equal(G.lengthLine(""), "");
+  assert.equal(G.lengthLine("short"), G.LENGTHS.short);
+});

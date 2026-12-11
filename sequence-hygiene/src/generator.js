@@ -39,11 +39,15 @@
       outcomes: "One view across entities and locations; planning that matches demand",
       proof: "Wired CIO scopes Finance & Operations projects in phases so the business keeps running during the move",
       cta: "Ask which part of operations takes the most manual work" },
-    { id: "lic", line: "m365Tenant", name: "M365 licensing / CSP", audience: "IT managers and finance leads paying for Microsoft 365 direct or through a reseller",
-      pains: "Paying for licenses nobody uses; the wrong plan mix; no one reviewing the bill",
-      outcomes: "The right plans for each role, billing through one partner, a regular license review",
+    { id: "lic", line: "m365Tenant", name: "M365 licensing review", audience: "IT managers, office managers and finance leads at companies paying for Microsoft 365, direct from Microsoft or through a reseller",
+      pains: "Licenses still assigned to people who left; everyone on the same plan whatever their role; add-ons bought once and never checked; a renewal that arrives with no one reviewing it first",
+      outcomes: "Each person on the plan their role needs, unused licenses taken off the bill, and a review before every renewal",
       proof: "Wired CIO is a Microsoft partner and reviews licensing against how people actually work",
       cta: "Offer a no-cost license review of their current Microsoft 365 setup" },
+    { id: "csp", line: "m365Tenant", name: "CSP transfer & billing", audience: "Companies buying Microsoft 365 or Azure direct from Microsoft, or through a reseller that only sends the invoice",
+      pains: "A credit card on file with Microsoft; a monthly invoice with nobody to call when something changes; adding or removing a user turns into a support ticket with Microsoft",
+      outcomes: "Microsoft licensing billed through Wired CIO as their partner, with one contact for license changes, questions and support",
+      proof: "Wired CIO is a Microsoft partner, so licensing, billing and day to day support sit with one team" },
     { id: "azure", line: "m365Tenant", name: "Azure migration & billing", audience: "IT leaders with servers on-site or in a data center, or with a large Azure bill",
       pains: "Aging servers; a data center lease or VMware renewal coming up; an Azure bill that keeps growing",
       outcomes: "A planned move to Azure in stages; a bill that matches what is actually used",
@@ -92,6 +96,20 @@
     short: "Keep the email between 50 and 70 words, in two short paragraphs. This replaces any word count set above.",
     standard: "Keep the email between 70 and 90 words, in three short paragraphs. This replaces any word count set above.",
   };
+  /** A length setting as [min, max] words: "short", "standard", or a custom "custom:60-80". Null for As is or anything invalid. */
+  function lengthRange(len) {
+    if (LENGTH_RANGES[len]) return LENGTH_RANGES[len];
+    const m = String(len || "").match(/^custom:(\d{1,3})-(\d{1,3})$/);
+    if (!m) return null;
+    const a = +m[1], b = +m[2];
+    return a >= 10 && b >= a && b <= 400 ? [a, b] : null;
+  }
+  /** The instruction a length setting adds to the focus block, or "" for As is. */
+  function lengthLine(len) {
+    if (LENGTHS[len]) return LENGTHS[len];
+    const r = lengthRange(len);
+    return r ? `Keep the email between ${r[0]} and ${r[1]} words. This replaces any word count set above.` : "";
+  }
   /** The word count a prompt sets for itself, read from its own text: { min, max } or null. */
   function wordLimitOf(text) {
     const t = String(text || "");
@@ -205,7 +223,7 @@
       angle.proof && `Credibility, in one line at most: ${clean(angle.proof)}.`,
       ONE_AREA,
       isDynamicsAngle(angle) ? "" : NO_DYNAMICS,
-      LENGTHS[o.length] || "",
+      lengthLine(o.length),
       CTAS[o.cta] || CLOSE_DEFAULT,
       HUMAN,
       clean(o.extra) && `Also: ${clean(o.extra)}`,
@@ -225,7 +243,7 @@
       proof && `Credibility, in one line at most: ${proof}.`,
       MANY_AREAS,
       as.some(isDynamicsAngle) ? "" : NO_DYNAMICS,
-      LENGTHS[o.length] || "",
+      lengthLine(o.length),
       CTAS[o.cta] || CLOSE_DEFAULT,
       HUMAN,
       clean(o.extra) && `Also: ${clean(o.extra)}`,
@@ -306,7 +324,7 @@
     return [...byId.values()];
   }
 
-  const api = { swapSender, scrubDynamics, NO_DYNAMICS, isDynamicsAngle, TOUCHES, TOUCH_LABELS, LINES, DEFAULT_ANGLES, LENGTHS, LENGTH_RANGES, wordLimitOf, CTAS, CTA_LABELS, SENDERS, HUMAN, CLOSE_DEFAULT, BANNED, FEAR, ONE_AREA, MANY_AREAS, FOCUS_START, FOCUS_END, focusBlock, generate, nameOf, copyCheck, splitParts, newAngle, mergeAngles };
+  const api = { swapSender, scrubDynamics, NO_DYNAMICS, isDynamicsAngle, TOUCHES, TOUCH_LABELS, LINES, DEFAULT_ANGLES, LENGTHS, LENGTH_RANGES, lengthRange, lengthLine, wordLimitOf, CTAS, CTA_LABELS, SENDERS, HUMAN, CLOSE_DEFAULT, BANNED, FEAR, ONE_AREA, MANY_AREAS, FOCUS_START, FOCUS_END, focusBlock, generate, nameOf, copyCheck, splitParts, newAngle, mergeAngles };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.SH_GEN = api;
 })(typeof window !== "undefined" ? window : globalThis);

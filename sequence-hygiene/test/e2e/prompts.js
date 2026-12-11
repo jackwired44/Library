@@ -162,7 +162,7 @@ const mock = () => {
   if (!(await pg.isVisible(".prm-step.open"))) await pg.click(".prm-row:has-text('Step 2')");
   // Generator.
   await pg.click(".prm-step.open .prm-live button[data-act='gen-from']");
-  await pg.waitForSelector(".gen-shell");
+  await pg.waitForSelector(".gen-shell", { timeout: 8000 }).catch((e) => { console.log("PAGEERRORS", errors.join(" | ")); throw e; });
   await pg.click("button.gen-angle:has-text('Business Central / ERP')");
   ok(await pg.isVisible(".gen-out pre:has-text('Focus for this version (Wired CIO: Business Central / ERP)')"), "generator adds the service focus to the system prompt");
   ok(await pg.isVisible(".gen-out pre:has-text('System A NEW line')"), "generator keeps the starting prompt's own rules");
@@ -171,9 +171,11 @@ const mock = () => {
   ok(await pg.isVisible(".info-tip:has-text('50 to 70 words, in two short paragraphs.')") && await pg.isVisible(".info-tip:has-text('70 to 90 words')") && await pg.isVisible(".info-tip:has-text(\"The starting prompt's own limit\")"), "the i next to Length explains Short, Standard and As is in words");
   ok(await pg.isVisible(".gen-out pre:has-text('between 50 and 70 words')"), "length option lands in the prompt");
   ok(await pg.isVisible(".gen-line:has-text('Broad (generic)') button.gen-angle:has-text('Microsoft partner (whole ecosystem)')"), "broad angles are offered");
+  ok(!(await pg.isVisible(".gen-rules-b")), "rules panel starts collapsed");
+  await pg.click("button[data-act='gen-rules']");
   ok(await pg.isVisible(".gen-rules-sec:has-text('Business Central / ERP') li:has-text(\"Who it's for: Owners, CFOs\")"), "rules panel lists the picked angle's audience");
-  ok(await pg.locator(".gen-build").first().locator("li").count() === 11 && await pg.isVisible(".gen-build li:has-text('2. ### Focus for this version')") && await pg.isVisible(".gen-build li:has-text('1. Angle line')"), "rules panel shows the prompt structure block by block");
-  ok(await pg.locator(".gen-build li.off:has-text('10. Also')").count() === 1, "a skipped block is greyed with its reason");
+  ok(await pg.locator(".gen-build").first().locator("li").count() === 10 && await pg.isVisible(".gen-build li:has-text('2. ### Focus for this version')") && await pg.isVisible(".gen-build li:has-text('1. Angle line')"), "rules panel shows the prompt structure block by block");
+  ok(await pg.locator(".gen-build li.off:has-text('4. Touchpoint')").count() === 1, "a skipped block is greyed with its reason");
   ok(await pg.isVisible(".gen-rules-sec:has-text('Focus') li:has-text('Tie the email to this area only')"), "rules panel shows the single-area focus rule");
   ok(await pg.isVisible(".gen-rules-sec:has-text('Writing rules') li:has-text('No dashes of any kind')"), "rules panel shows the always-on writing rules");
   await pg.click("button.gen-angle:has-text('M365 ongoing support')");

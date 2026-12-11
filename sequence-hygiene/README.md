@@ -88,6 +88,13 @@ Artifact's database under the viewer's private path.
   compact angle cards with the full audience on hover); the generated version on the wider right, with a
   header that stays put while you scroll: what it's aimed at, From, Touch, Length and Close as chips, then
   Edit / Copy all / Push to Apollo / Save as draft. Prompts read in normal type, wrapped.
+- **Generator (v51)**: Refresh from Apollo beside Start from (read only, 0 credits). Length takes a custom
+  word range. Subject sits folded in one line until opened. "Anything else for the AI" is gone: press Edit and
+  change the prompt whole, or section by section (each part of the starting prompt and each line of the focus
+  block is its own box). **A/B pair**: B copies A and changes exactly one setting (angle, From, Touchpoint,
+  Length, close or subject); the output shows A, B, or A vs B (diff plus a copy check on both); Save makes two
+  linked drafts (`abPair`, `abVariant`, `abTesting`) shown together in Drafts; the audit logs both. The left
+  menu collapses to an icon rail (`«`), remembered per browser.
 - **Generator**: 1) start from any live prompt, a draft, or blank; 2) aim it at one or more angles (Broad:
   Dynamics 365 any module, Microsoft partner whole ecosystem, M365 ongoing support; Dynamics 365:
   Business Central/ERP, Sales/CRM, F&O; M365/Azure: licensing/CSP, Azure migration, Google to Microsoft,

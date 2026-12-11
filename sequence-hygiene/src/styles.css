@@ -759,3 +759,33 @@ h2 .info, h3 .info { font-size: 10px; }
 .gen-out.empty { padding: 48px 20px; }
 .gen-out.empty > * { margin: 0; }
 @media (max-width: 1100px) { .gen-shell { grid-template-columns: 1fr; } .gen-out { position: static; max-height: none; } }
+
+/* Generator: custom length, collapsed subject, A/B pair, section editing (v50) */
+.gen-len-custom { display: flex; align-items: center; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+.gen-len-custom .input { width: 76px; }
+.gen-subj-d { border: 1px solid var(--line); border-radius: 8px; padding: 0 10px; background: var(--surface); }
+.gen-subj-d > summary { cursor: pointer; padding: 8px 0; list-style-position: inside; }
+.gen-subj-d[open] > summary { border-bottom: 1px solid var(--line); margin-bottom: 8px; }
+.gen-subj-d .field { padding-bottom: 10px; }
+.gen-ab-test { padding: 7px 10px; border-radius: 8px; background: var(--sunken); }
+.gen-ab-test:not(.muted) { background: var(--brand-soft); }
+.gen-ab-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.gen-sec { border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px 8px; margin-top: 6px; display: flex; flex-direction: column; gap: 4px; background: var(--surface); }
+.gen-sec.focus { border-left: 3px solid var(--brand); }
+.gen-sec-ta { width: 100%; resize: vertical; font: 13px/1.5 var(--sans); }
+.gen-field-h .seg { text-transform: none; letter-spacing: 0; font-weight: 500; }
+.tag.ab { background: var(--live-soft); color: var(--live); }
+
+/* Collapsible sidebar: a narrow icon rail that gives the page more width */
+.brand-t { flex: 1; min-width: 0; }
+.side-mini-btn { all: unset; cursor: pointer; color: var(--side-muted); font-size: 16px; line-height: 1; padding: 4px 6px; border-radius: 6px; }
+.side-mini-btn:hover { background: var(--side-2); color: var(--side-ink); }
+.side-mini-btn:focus-visible { outline: 2px solid var(--side-accent); }
+.shell.mini { grid-template-columns: 64px minmax(0, 1fr); }
+.shell.mini .side { padding-left: 8px; padding-right: 8px; align-items: center; }
+.shell.mini .brand { flex-direction: column; padding: 0; gap: 8px; }
+.shell.mini .brand-t, .shell.mini .nav-item span, .shell.mini .nav-item .badge, .shell.mini .side-run, .shell.mini .side-conn, .shell.mini .side-actor > div, .shell.mini .side-actor .link { display: none; }
+.shell.mini .nav-group { font-size: 0; height: 1px; background: var(--side-line); margin: 8px 4px; padding: 0; }
+.shell.mini .nav { width: 100%; }
+.shell.mini .nav-item { justify-content: center; padding: 10px 0; }
+@media (max-width: 860px) { .shell.mini { grid-template-columns: minmax(0, 1fr); } .side-mini-btn { display: none; } }

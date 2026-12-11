@@ -46,13 +46,14 @@
     owners: {}, ownerView: (() => { try { return localStorage.getItem("ownerView") || "all"; } catch { return "all"; } })(), seqLoadedAt: 0,
     history: null, historyQ: "", historySeq: "", applyReason: "", actor: null, actorAsk: false, actorOther: "",
     sourcesOpen: (() => { try { return localStorage.getItem("sourcesOpen") !== "0"; } catch { return true; } })(),
+    sideMini: (() => { try { return localStorage.getItem("sideMini") === "1"; } catch { return false; } })(),
     pastOpen: (() => { try { return localStorage.getItem("pastOpen") !== "0"; } catch { return true; } })(), archivedOpen: false,
     newRun: { seqId: "", product: "", steps: [], batch: null, groupId: null }, batchPeek: null, multi: null, queue: [], applying: false, live: null, selAcross: false, saved: "", pendingDelete: null, ruleOpen: new Set(), readd: new Set(),
     bulk: { action: "remove", moveTo: "", note: "", mode: "finish", others: "leave", keepOnly: "" },
     // Skip steps screen: open tasks of one sequence, grouped by step.
     // Prompts screen: Apollo's email prompts per sequence, every wording they replaced, and drafts. Read only.
     prompts: null, prm: { sel: "", q: "", line: "", archived: false, syncing: null, open: new Set(), variant: {}, tab: "steps", editId: "", savedNote: "", meta: null, dismissed: new Set(), steps: {}, readAt: {}, last: null, pendingDel: "", seqFolder: {}, folders: [], newFolder: "" },
-    angles: null, anglesRemoved: [], gen: { baseId: "", angleIds: [], parts: null, partSrc: "", editPart: -1, swapPart: -1, sender: "", touch: "", length: "", cta: "question", extra: "", subject: "", editAngles: false, angleEdit: null, pendingDel: "", rulesOpen: true, auditQ: "", auditOpen: "", override: {}, editing: false }, gaudit: null, push: null,
+    angles: null, anglesRemoved: [], gen: { baseId: "", angleIds: [], parts: null, partSrc: "", editPart: -1, swapPart: -1, sender: "", touch: "", length: "", cta: "question", extra: "", subject: "", editAngles: false, angleEdit: null, pendingDel: "", rulesOpen: false, auditQ: "", auditOpen: "", override: {}, editing: false, sysSec: false, lenMin: 60, lenMax: 80, subjOpen: false, ab: false, abKey: "cta", abVal: "", abView: "A", abOverride: {} }, gaudit: null, push: null,
     skip: { seqId: "", loading: false, loaded: null, err: "", progress: "", overdueOnly: false, open: new Set(), sel: new Set(), note: "", mode: "finish", running: null, log: [], takenOut: new Set() },
   };
 
@@ -1285,7 +1286,7 @@
     if (!el) return;
     const tw = el.querySelector(".table-wrap"), scroll = tw ? tw.scrollTop : 0;
     const db = el.querySelector(".drawer-body"), dscroll = db ? db.scrollTop : 0;
-    el.innerHTML = `<div class="shell">${sidebar()}<div class="main">${pagebar()}<div class="content">${S.demo ? demoBanner() : ""}${S.toast ? `<div class="toast" role="status">${icon("check")}<span>${esc(S.toast)}</span><button class="icon-btn" data-act="toast-x" aria-label="Dismiss">${icon("x")}</button></div>` : ""}${
+    el.innerHTML = `<div class="shell ${S.sideMini ? "mini" : ""}">${sidebar()}<div class="main">${pagebar()}<div class="content">${S.demo ? demoBanner() : ""}${S.toast ? `<div class="toast" role="status">${icon("check")}<span>${esc(S.toast)}</span><button class="icon-btn" data-act="toast-x" aria-label="Dismiss">${icon("x")}</button></div>` : ""}${
       S.view === "check" ? viewCheck() : S.view === "review" ? viewReview() : S.view === "apply" ? viewApply() : S.view === "skip" ? viewSkip() : S.view === "rules" ? viewRules() : S.view === "history" ? viewHistory() : S.view === "prompts" ? viewPrompts() : S.view === "generator" ? viewGenerator() : S.view === "docs" ? viewDocs() : viewSettings()}</div></div></div>${S.detail ? drawer() : ""}${S.confirm ? confirmBox() : ""}${S.actorAsk && !S.demo ? actorPicker() : ""}${S.push ? pushPanel() : ""}`;
     const tw2 = el.querySelector(".table-wrap"); if (tw2) tw2.scrollTop = scroll;
     const db2 = el.querySelector(".drawer-body"); if (db2) db2.scrollTop = dscroll;
@@ -1316,8 +1317,8 @@
     const conns = C.MANIFEST.map((m) => { const st = connState(m.server); return `<li><span class="dot d-${st.key}"></span>${esc(CONNECTOR_INFO[m.server].short)}<span class="conn-st">${esc(st.label)}</span></li>`; }).join("")
       + (() => { const st = trellusState(); return `<li title="${esc(st.title)}"><span class="dot d-${st.key}"></span>Trellus<span class="conn-st">${esc(st.label)}</span></li>`; })();
     const needAllow = !S.demo && C.MANIFEST.some((m) => connState(m.server).key === "ask");
-    return `<aside class="side"><div class="brand"><span class="mark" aria-hidden="true">${icon("check")}</span><div><div class="title">Sequence Hygiene</div><div class="by">Wired CIO</div></div></div>
-      <nav class="nav" aria-label="Main">${items.map((it) => it.group ? `<div class="nav-group">${esc(it.group)}</div>` : (([v, ic, label, badge, off]) => `<button class="nav-item ${S.view === v ? "on" : ""}" data-act="view" data-v="${v}" ${off ? "disabled" : ""}>${icon(ic)}<span>${label}</span>${badge}</button>`)(it)).join("")}</nav>
+    return `<aside class="side"><div class="brand"><span class="mark" aria-hidden="true">${icon("check")}</span><div class="brand-t"><div class="title">Sequence Hygiene</div><div class="by">Wired CIO</div></div><button class="side-mini-btn" data-act="side-mini" aria-label="${S.sideMini ? "Expand the menu" : "Collapse the menu"}" title="${S.sideMini ? "Expand the menu" : "Collapse the menu to make the page wider"}" aria-expanded="${!S.sideMini}">${S.sideMini ? "»" : "«"}</button></div>
+      <nav class="nav" aria-label="Main">${items.map((it) => it.group ? `<div class="nav-group">${esc(it.group)}</div>` : (([v, ic, label, badge, off]) => `<button class="nav-item ${S.view === v ? "on" : ""}" data-act="view" data-v="${v}" ${off ? "disabled" : ""} title="${esc(label)}">${icon(ic)}<span>${label}</span>${badge}</button>`)(it)).join("")}</nav>
       ${meta ? `<div class="side-run"><div class="eyebrow">Open check</div><div class="run-name">${esc(meta.targetName)}</div><div class="run-meta">${esc(runStatusText(meta))}</div></div>` : ""}
       <div class="side-conn"><button class="eyebrow src-toggle" data-act="toggle-sources" aria-expanded="${S.sourcesOpen}">Sources <span class="src-sum">${S.sourcesOpen ? "▾" : `▸ ${C.MANIFEST.filter((m) => connState(m.server).key === "ok").length}/${C.MANIFEST.length} on`}</span></button>${S.sourcesOpen ? `<ul>${conns}</ul>` : ""}${needAllow ? `<button class="btn sm block" data-act="allow-all">${icon("plug")}Allow all sources</button>` : ""}</div>
       ${S.demo ? "" : `<div class="side-actor"><span class="avatar sm">${esc(initials(S.actor ? S.actor.name : "?"))}</span><div><div class="eyebrow">Using as</div><div class="actor-name">${esc(S.actor ? S.actor.name : "Not chosen")}</div></div><button class="link" data-act="actor-change">Change</button></div>`}</aside>`;
@@ -2280,6 +2281,11 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
     if (!drafts.length) return `<div class="prm-empty"><p><strong>No drafts yet.</strong></p><p class="muted">Open a step under Live prompts and press <b>Edit a copy</b>, or use the Generator to make a version for a Wired CIO service.</p></div>`;
     const groups = new Map();
     for (const d of drafts) { const k = d.step ? stepTitle(P.splitStepLabel(d.step).base) : "Not tied to a step"; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(d); }
+    for (const ds of groups.values()) {
+      const first = new Map(); ds.forEach((d, i) => { if (d.abPair && !first.has(d.abPair)) first.set(d.abPair, i); });
+      const pos = (d) => (d.abPair ? first.get(d.abPair) : ds.indexOf(d));
+      ds.sort((a, b) => pos(a) - pos(b) || String(a.abVariant || "").localeCompare(String(b.abVariant || "")));
+    }
     return [...groups.entries()].map(([k, ds]) => `<div class="prm-dgroup"><div class="prm-dgroup-h">${esc(k)}</div>${ds.map((d) => draftCard(d)).join("")}</div>`).join("");
   }
 
@@ -2290,9 +2296,9 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
     const dAngles = (d.angleIds || (d.angleId ? [d.angleId] : [])).map(angleById).filter(Boolean);
     const angle = dAngles.length ? { name: G.nameOf(dAngles) } : null;
     const st = d.status === "ready" ? "ready" : "working";
-    return `<div class="prm-dcard"><div class="prm-dcard-h"><strong>${esc(d.title || d.subject || "Untitled draft")}</strong>${d.archivedAt ? `<span class="tag">Archived ${esc(shortDate(d.archivedAt))}</span>` : `<span class="tag ${st === "ready" ? "ok" : "draft"}">${DRAFT_STATUS[st]}</span>`}${angle ? `<span class="tag">${esc(angle.name)}</span>` : ""}
+    return `<div class="prm-dcard"><div class="prm-dcard-h"><strong>${esc(d.title || d.subject || "Untitled draft")}</strong>${d.archivedAt ? `<span class="tag">Archived ${esc(shortDate(d.archivedAt))}</span>` : `<span class="tag ${st === "ready" ? "ok" : "draft"}">${DRAFT_STATUS[st]}</span>`}${angle ? `<span class="tag">${esc(angle.name)}</span>` : ""}${d.abVariant ? `<span class="tag ab">A/B · ${esc(d.abVariant)}</span>` : ""}
         <span class="row-gap"><button class="btn sm" data-act="prm-edit" data-id="${esc(d.id)}">Open</button>${compact ? "" : `<button class="btn sm ghost" data-act="prm-dup" data-id="${esc(d.id)}">Duplicate</button><button class="btn sm ghost" data-act="prm-darch" data-id="${esc(d.id)}" data-v="${d.archivedAt ? "0" : "1"}">${d.archivedAt ? "Restore" : "Archive"}</button>`}<button class="btn sm ghost" data-act="prm-del" data-id="${esc(d.id)}">${S.prm.pendingDel === d.id ? "Confirm delete" : "Delete"}</button></span></div>
-      <div class="prm-dcard-m muted small">${from}${base ? ` · ${changed.length ? `changed: ${esc(changed.join(", "))}` : "no changes yet"}` : ""} · edited ${esc(fmtDate(d.updatedAt))}</div></div>`;
+      <div class="prm-dcard-m muted small">${d.abTesting ? `Testing ${esc(d.abTesting)} · ` : ""}${from}${base ? ` · ${changed.length ? `changed: ${esc(changed.join(", "))}` : "no changes yet"}` : ""} · edited ${esc(fmtDate(d.updatedAt))}</div></div>`;
   }
 
   function promptBlock(p, field, label) {
@@ -2383,6 +2389,91 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
   const angleById = (id) => (S.angles || G.DEFAULT_ANGLES).find((a) => a.id === id);
   // Picked angles, in the order they were picked; ones deleted since drop out.
   const pickedAngles = () => S.gen.angleIds.map(angleById).filter(Boolean);
+  // ----- A/B pair: version B is version A with exactly one setting changed -----
+  const AB_KEYS = { angle: "Angle", sender: "From", touch: "Touchpoint", length: "Length", cta: "How it closes", subject: "Subject" };
+  const SENDER_LBL = { jack: "Jack", carly: "Carly", both: "Both (Jack + Carly)" };
+  function lenLabel(v) {
+    const r = G.lengthRange(v);
+    if (!r) return "As is";
+    return `${({ short: "Short", standard: "Standard" })[v] || "Custom"} · ${r.join("–")} words`;
+  }
+  function abValLabel(k, v) {
+    if (k === "angle") { const a = angleById(v); return a ? a.name : "none"; }
+    if (k === "sender") return v ? SENDER_LBL[v] || v : "As is";
+    if (k === "touch") return v ? G.TOUCH_LABELS[v] || v : "As is";
+    if (k === "length") return lenLabel(v);
+    if (k === "cta") return G.CTA_LABELS[v] || v || "Question";
+    if (k === "subject") return v ? `"${v}"` : "kept";
+    return String(v || "");
+  }
+  function abReady() {
+    const g = S.gen;
+    if (!g.ab || !AB_KEYS[g.abKey]) return false;
+    if (g.abKey === "angle") return !!angleById(g.abVal) && !(g.angleIds.length === 1 && g.angleIds[0] === g.abVal);
+    if (g.abKey === "subject") return !!String(g.abVal || "").trim() && String(g.abVal).trim() !== String(g.subject || "").trim();
+    if (g.abKey === "length") return (G.lengthRange(g.abVal) ? g.abVal : "") !== (G.lengthRange(g.length) ? g.length : "");
+    return (g.abVal || "") !== (g[g.abKey] || "");
+  }
+  function abTesting() {
+    const g = S.gen, k = g.abKey;
+    const a = k === "angle" ? G.nameOf(pickedAngles()) : k === "subject" ? (g.subject ? `"${g.subject}"` : "kept") : abValLabel(k, g[k]);
+    return `${AB_KEYS[k]}: ${a} vs ${abValLabel(k, g.abVal)}`;
+  }
+  /** The settings one version is built from. B is A with its one test setting swapped in. */
+  function genSettings(which) {
+    const g = S.gen;
+    if (which !== "B" || !abReady()) return g;
+    return g.abKey === "angle" ? { ...g, angleIds: [g.abVal] } : { ...g, [g.abKey]: g.abVal };
+  }
+  /** Everything about one version: picked angles, starting prompt, the built prompt and the prompt after hand edits. */
+  function genOut(which = "A") {
+    const st = genSettings(which);
+    const picked = st.angleIds.map(angleById).filter(Boolean);
+    const base = S.gen.baseId ? promptById(S.gen.baseId) : null;
+    if (!picked.length) return { picked, base, built: null, out: null, settings: st };
+    const built = G.generate(base || {}, picked, { ...st, extra: "", userBody: userBodyOf(S.gen) });
+    const ov = (which === "B" ? S.gen.abOverride : S.gen.override) || {};
+    return { picked, base, built, out: { ...built, ...ov }, settings: st, ov };
+  }
+  const curView = () => (S.gen.ab && abReady() ? S.gen.abView : "A");
+  function defaultAbVal(k) {
+    const g = S.gen, firstOther = (keys, cur) => keys.find((x) => x !== (cur || "")) || "";
+    if (k === "angle") { const a = (S.angles || []).find((x) => !g.angleIds.includes(x.id)); return a ? a.id : ""; }
+    if (k === "sender") return firstOther(["jack", "carly", "both"], g.sender);
+    if (k === "touch") return firstOther(Object.keys(G.TOUCHES), g.touch);
+    if (k === "length") return firstOther(["short", "standard"], g.length);
+    if (k === "cta") return firstOther(Object.keys(G.CTAS), g.cta);
+    return "";
+  }
+  /** A new draft's fields from one generated version. */
+  function draftPatchFor(x, extra) {
+    const base = x.base, picked = x.picked, name = G.nameOf(picked);
+    const fromLive = base && !P.isDraft(base);
+    const seqName = base ? base.sequence : (S.prm.sel || ((S.cfg.promptSequences || [])[0] || ""));
+    return { sequence: seqName, step: base ? base.step : "", ...x.out, angleId: picked[0].id, angleIds: picked.map((a) => a.id), sender: x.settings.sender || "",
+      title: `${name}${base ? ` · ${stepTitle(P.splitStepLabel(base.step || "").base)}` : ""}${extra ? ` · ${extra.abVariant}` : ""}`,
+      basedOn: fromLive ? P.baseSnapshot(base, P.splitStepLabel(base.step || "").variant) : (base && base.basedOn) || null, ...(extra || {}) };
+  }
+  const ovKey = () => (S.gen.ab && abReady() && S.gen.abView === "B" ? "abOverride" : "override");
+  // Section by section: each paragraph of the system prompt is a section, and inside the focus block every line is one.
+  function sysSections(text) {
+    const out = [];
+    String(text || "").split(/\n\s*\n/).forEach((p, pi) => {
+      if (p.startsWith(G.FOCUS_START)) p.split("\n").forEach((l, li) => out.push({ text: l, focus: true, sep: li ? "\n" : "\n\n" }));
+      else out.push({ text: p, focus: false, sep: "\n\n" });
+    });
+    return out;
+  }
+  function joinSections(ss) {
+    return ss.filter((x) => x.text.trim()).map((x, i) => (i ? x.sep : "") + x.text).join("");
+  }
+  function sectionLabel(x, i) {
+    if (!x.focus) return `Section ${i + 1}`;
+    if (x.text.startsWith(G.FOCUS_START)) return "Focus heading";
+    if (x.text.startsWith(G.FOCUS_END)) return "End of focus";
+    const m = x.text.match(/^([^:.]{2,40}):/);
+    return m ? `Focus · ${m[1]}` : `Focus · ${x.text.split(/\s+/).slice(0, 4).join(" ")}…`;
+  }
 
   /** A small i that explains a control on hover or tap. rows: [label, text]; a row labelled "e.g." is an example. */
   const info = (label, rows) => `<span class="info" tabindex="0" role="button" aria-label="What ${esc(label)} means">i<span class="info-tip" role="tooltip">${rows.map(([k, v]) => `<span class="info-row${k === "e.g." ? " ex" : ""}">${k ? `<strong>${esc(k)}</strong> ` : ""}${esc(v)}</span>`).join("")}</span></span>`;
@@ -2415,10 +2506,14 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
     const baseP = g.baseId ? promptById(g.baseId) : null;
     const picked = pickedAngles();
     const angle = picked.length ? { name: G.nameOf(picked) } : null;
-    const opts = { sender: g.sender, touch: g.touch, length: g.length, cta: g.cta, extra: g.extra, subject: g.subject, userBody: userBodyOf(g) };
-    const built = picked.length ? G.generate(baseP || {}, picked, opts) : null;
-    const ovr = g.override || {}, edited = Object.keys(ovr).length > 0;
-    const out = built ? { ...built, ...ovr } : null;
+    const opts = { sender: g.sender, touch: g.touch, length: g.length, cta: g.cta, subject: g.subject, userBody: userBodyOf(g) };
+    const A = genOut("A");
+    const abOn = g.ab && abReady();
+    const B = abOn ? genOut("B") : null;
+    const view = abOn ? g.abView : "A";
+    const shown = view === "B" ? B : A;
+    const built = shown.built, out = shown.out;
+    const ovr = (view === "B" ? g.abOverride : g.override) || {}, edited = Object.keys(ovr).length > 0;
     const baseSel = `<select class="input" data-act="gen-base" aria-label="Start from"><option value="">Blank prompt</option>
       ${[...new Set(choices.map((c) => c.seq))].map((s) => `<optgroup label="${esc(s)} · live">${choices.filter((c) => c.seq === s).map((c) => `<option value="${esc(c.p.id)}" ${g.baseId === c.p.id ? "selected" : ""}>${esc(c.label)}${c.p.subject ? ` — ${esc(c.p.subject.slice(0, 40))}` : ""}</option>`).join("")}</optgroup>`).join("")}
       ${drafts.length ? `<optgroup label="Your drafts">${drafts.map((d) => `<option value="${esc(d.id)}" ${g.baseId === d.id ? "selected" : ""}>${esc(d.title || d.subject || "Untitled draft")}${d.sequence ? ` (${esc(d.sequence)})` : ""}</option>`).join("")}</optgroup>` : ""}</select>`;
@@ -2428,45 +2523,82 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
       return `<div class="gen-line"><div class="gen-line-h">${esc(label)}</div><div class="gen-angles">${as.map((a) => `<button class="gen-angle ${g.angleIds.includes(a.id) ? "on" : ""}" data-act="gen-angle" data-id="${esc(a.id)}" aria-pressed="${g.angleIds.includes(a.id)}" title="${esc(a.audience || "")}"><strong>${esc(a.name)}</strong><span>${esc(a.audience || "")}</span></button>`).join("")}</div></div>`;
     }).join("");
     const asIs = baseP ? (G.wordLimitOf(baseP.userPrompt) || G.wordLimitOf(baseP.systemPrompt)) : null;
-    const asIsText = asIs ? (asIs.min ? `${asIs.min}–${asIs.max} words` : `up to ${asIs.max} words`) : (baseP ? "no limit set" : "no limit set");
-    const segLabel = (key, k) => key === "touch" ? G.TOUCH_LABELS[k] : key === "length" ? `${{ short: "Short", standard: "Standard" }[k]} · ${G.LENGTH_RANGES[k].join("–")}` : ({ ...G.CTA_LABELS, jack: "Jack", carly: "Carly", both: "Both (Jack + Carly)" }[k]);
-    const seg = (key, map) => `<div class="seg sm">${Object.keys(map).map((k) => `<button class="seg-btn ${g[key] === k ? "on" : ""}" data-act="gen-opt" data-k="${key}" data-v="${k}" aria-pressed="${g[key] === k}" title="${esc(key === "sender" ? "" : map[k])}">${esc(segLabel(key, k))}</button>`).join("")}${key === "cta" ? "" : `<button class="seg-btn ${!g[key] ? "on" : ""}" data-act="gen-opt" data-k="${key}" data-v="" aria-pressed="${!g[key]}">${key === "length" ? `As is · ${esc(asIsText)}` : "As is"}</button>`}</div>`;
+    const asIsText = asIs ? (asIs.min ? `${asIs.min}–${asIs.max} words` : `up to ${asIs.max} words`) : "no limit set";
+    const isCustom = (v) => String(v || "").startsWith("custom");
+    const segLabel = (key, k) => key === "touch" ? G.TOUCH_LABELS[k] : key === "length" ? (k === "custom" ? "Custom" : `${{ short: "Short", standard: "Standard" }[k]} · ${G.LENGTH_RANGES[k].join("–")}`) : ({ ...G.CTA_LABELS, ...SENDER_LBL }[k]);
+    const lengthMap = { short: 1, standard: 1, custom: 1 };
+    // One segmented control. act/cur let the A/B step reuse it for version B's value.
+    const seg = (key, map, act = "gen-opt", cur = g[key], skip = null) => `<div class="seg sm">${Object.keys(map).filter((k) => k !== skip).map((k) => { const on = k === "custom" ? isCustom(cur) : cur === k; return `<button class="seg-btn ${on ? "on" : ""}" data-act="${act}" data-k="${key}" data-v="${k}" aria-pressed="${on}" title="${esc(key === "sender" || key === "length" ? "" : map[k])}">${esc(segLabel(key, k))}</button>`; }).join("")}${key === "cta" || skip === "" ? "" : `<button class="seg-btn ${!cur ? "on" : ""}" data-act="${act}" data-k="${key}" data-v="" aria-pressed="${!cur}">${key === "length" ? `As is · ${esc(asIsText)}` : "As is"}</button>`}</div>`;
+    const lenRange = G.lengthRange(g.length);
+    const customLen = isCustom(g.length) ? `<div class="gen-len-custom"><input id="gen-len-min" class="input" type="number" min="10" max="400" step="5" data-act="gen-len" data-k="lenMin" value="${esc(String(g.lenMin))}" aria-label="Fewest words"><span class="muted small">to</span><input id="gen-len-max" class="input" type="number" min="10" max="400" step="5" data-act="gen-len" data-k="lenMax" value="${esc(String(g.lenMax))}" aria-label="Most words"><span class="muted small">words${lenRange ? "" : " · the second number must be at least the first"}</span></div>` : "";
+    const subjKept = baseP && baseP.subject ? `keeps "${baseP.subject}"` : "none set";
+    const subjRow = `<details class="gen-subj-d" data-act="gen-subj-toggle" ${g.subjOpen ? "open" : ""}><summary><span class="muted small">Subject</span> <span class="small">${g.subject ? esc(`"${g.subject}"`) : `<span class="muted">${esc(subjKept)}</span>`}</span></summary>
+        <label class="field"><span class="muted small">Your subject. Leave blank to keep the starting prompt's.${info("Subject", GEN_HELP.subject)}</span><input id="gen-subject" class="input" type="text" data-act="gen-text" data-k="subject" value="${esc(g.subject)}" placeholder="${esc(baseP && baseP.subject ? `Keeps "${baseP.subject}"` : "No subject")}"></label></details>`;
+    // Step: A/B pair. B changes exactly one setting from A, so whatever wins, you know why.
+    const abVals = () => {
+      const k = g.abKey;
+      if (k === "angle") return `<select class="input" data-act="gen-ab-angle" aria-label="Version B's angle"><option value="">Pick B's angle…</option>${Object.entries(G.LINES).map(([line, label]) => { const as = S.angles.filter((a) => a.line === line); return as.length ? `<optgroup label="${esc(label)}">${as.map((a) => `<option value="${esc(a.id)}" ${g.abVal === a.id ? "selected" : ""}>${esc(a.name)}</option>`).join("")}</optgroup>` : ""; }).join("")}</select>`;
+      if (k === "subject") return `<input id="gen-ab-subject" class="input" type="text" data-act="gen-ab-text" value="${esc(g.abVal || "")}" placeholder="B's subject">`;
+      if (k === "length") return `${seg("length", lengthMap, "gen-ab-val", g.abVal)}${isCustom(g.abVal) ? `<div class="gen-len-custom"><input id="gen-ab-len-min" class="input" type="number" min="10" max="400" step="5" data-act="gen-ab-len" data-k="0" value="${esc(String((G.lengthRange(g.abVal) || [g.lenMin])[0]))}" aria-label="B fewest words"><span class="muted small">to</span><input id="gen-ab-len-max" class="input" type="number" min="10" max="400" step="5" data-act="gen-ab-len" data-k="1" value="${esc(String((G.lengthRange(g.abVal) || [0, g.lenMax])[1]))}" aria-label="B most words"><span class="muted small">words</span></div>` : ""}`;
+      return seg(k, { sender: G.SENDERS, touch: G.TOUCHES, cta: G.CTAS }[k], "gen-ab-val", g.abVal);
+    };
+    const abStep = !g.ab
+      ? `<div class="gen-step-h"><h3>A/B pair</h3></div><p class="muted small">Make a second version that changes one thing from this one, to run as variant B.</p><div><button class="btn sm" data-act="gen-ab-on">Make an A/B pair</button></div>`
+      : `<div class="gen-step-h"><h3>A/B pair</h3><button class="link small" data-act="gen-ab-off">Turn off</button></div>
+        <p class="muted small">B is a copy of A with one setting changed. Everything else in B follows A.</p>
+        <div class="gen-opts"><div class="gen-opt-row"><span class="gen-opt-lbl"><span class="muted small">B changes</span></span><div class="seg sm">${Object.entries(AB_KEYS).map(([k, l]) => `<button class="seg-btn ${g.abKey === k ? "on" : ""}" data-act="gen-ab-key" data-v="${k}" aria-pressed="${g.abKey === k}">${esc(l)}</button>`).join("")}</div></div>
+        <div class="gen-opt-row"><span class="gen-opt-lbl"><span class="muted small">B uses</span></span><div>${abVals()}</div></div></div>
+        <p class="gen-ab-test small ${abOn ? "" : "muted"}">${abOn ? `<strong>Testing</strong> ${esc(abTesting())}` : `Pick what B uses for ${esc(AB_KEYS[g.abKey])}. It has to differ from A.`}</p>`;
     const left = `<section class="card gen-setup">
-        <div class="gen-step"><span class="gen-n">1</span><div class="grow"><h3>Start from${info("Start from", GEN_HELP.start)}</h3>${baseSel}<p class="muted small">${baseP ? `${esc(baseP.sequence || "")} · ${esc(stepLabelNice(baseP.step))}` : "Starts with only the service focus. Pick a live prompt to keep its voice and rules."}</p></div></div>
+        <div class="gen-step"><span class="gen-n">1</span><div class="grow"><div class="gen-step-h"><h3>Start from${info("Start from", GEN_HELP.start)}</h3>${S.demo ? "" : `<button class="link small" data-act="prm-sync" ${S.prm.syncing || !S.mcp ? "disabled" : ""} title="Re-reads your sequences and their live prompts from Apollo, so new, edited, removed or archived ones are up to date here. Read only, 0 credits.">${S.prm.syncing ? `Refreshing… ${S.prm.syncing.done}/${S.prm.syncing.total}` : "↻ Refresh from Apollo"}</button>`}</div>${baseSel}<p class="muted small">${baseP ? `${esc(baseP.sequence || "")} · ${esc(stepLabelNice(baseP.step))}` : "Starts with only the service focus. Pick a live prompt to keep its voice and rules."}</p></div></div>
         <div class="gen-step"><span class="gen-n">2</span><div class="grow"><div class="gen-step-h"><h3>Aim it at${info("Aim it at", GEN_HELP.aim)}</h3><span class="row-gap">${g.angleIds.length ? `<span class="muted small">${g.angleIds.length} picked</span><button class="link small" data-act="gen-angles-clear">Clear</button>` : ""}<button class="link small" data-act="gen-angles-edit">${S.gen.editAngles ? "Done editing" : "Edit angles"}</button></span></div>${S.gen.editAngles ? "" : `<p class="muted small">Pick one, or several to let the AI lead with whichever fits each person best. Broad keeps it generic.</p>`}${S.gen.editAngles ? anglesEditor() : angleCards}${S.gen.editAngles ? "" : rulesPanel(picked, opts, baseP)}</div></div>
         <div class="gen-step"><span class="gen-n">3</span><div class="grow"><h3>Tune${info("Tune", GEN_HELP.tune)}</h3>
           <div class="gen-opts"><div class="gen-opt-row"><span class="gen-opt-lbl"><span class="muted small">From</span>${info("From", [["Jack", "Written as Jack from Wired CIO, in his plain, direct voice."], ["Carly", "Written as Carly from Wired CIO, in her warm, softer voice."], ["Both (Jack + Carly)", "For a sequence that sends from both mailboxes. Uses {{sender_first_name}} and writes in whoever is sending."], ["As is", "Adds no sender. The starting prompt's own sender stands."]])}</span>${seg("sender", G.SENDERS)}</div>
           <div class="gen-opt-row"><span class="gen-opt-lbl"><span class="muted small">Touchpoint</span>${info("Touchpoint", [["", "Where this email sits in the sequence. Apollo's AI can't see the earlier emails, so this tells it."], ["First", "Their first email from us. No \"following up\". e.g. opens with who we are and why them."], ["Second", "One earlier email, no reply. A light nod to it, then a new angle. e.g. \"Reached out last week about...\""], ["Third", "Two earlier emails. Shorter, a different angle, earlier outreach mentioned once at most."], ["Final", "The last email. Brief and gracious, door left open, never called a last email. e.g. \"Feel free to reach out whenever the timing makes sense.\""], ["As is", "Adds nothing. The starting prompt's own wording about earlier outreach stands."]])}</span>${seg("touch", G.TOUCHES)}</div>
-          <div class="gen-opt-row"><span class="gen-opt-lbl"><span class="muted small">Length</span>${info("Length", [["Short", "50 to 70 words, in two short paragraphs. About four or five sentences."], ["Standard", "70 to 90 words, in three short paragraphs. About six or seven sentences."], ["As is", baseP ? `The starting prompt's own limit: ${asIsText}.` : "No limit added. A blank prompt sets none."], ["", "Short and Standard replace any word count the starting prompt sets."]])}</span>${seg("length", G.LENGTHS)}</div>
+          <div class="gen-opt-row"><span class="gen-opt-lbl"><span class="muted small">Length</span>${info("Length", [["Short", "50 to 70 words, in two short paragraphs. About four or five sentences."], ["Standard", "70 to 90 words, in three short paragraphs. About six or seven sentences."], ["Custom", "Your own word range, e.g. 40 to 60."], ["As is", baseP ? `The starting prompt's own limit: ${asIsText}.` : "No limit added. A blank prompt sets none."], ["", "Short, Standard and Custom replace any word count the starting prompt sets."]])}</span><div>${seg("length", lengthMap)}${customLen}</div></div>
           <div class="gen-opt-row"><span class="gen-opt-lbl"><span class="muted small">How it closes</span>${info("How it closes", [["Open statement", "Ends on a statement that leaves the door open. No question, no meeting ask. e.g. \"Feel free to reach out whenever the timing makes sense.\""], ["Statement + question", "A short open statement, then one open question. e.g. \"Happy to share what we see with teams like yours. What does support look like on your side today?\""], ["Question", "One short open question that grows out of the email. The default. e.g. \"Who handles Microsoft for you today?\""], ["Soft offer", "Offers to share more. No meeting ask. e.g. \"Happy to send over a short overview if useful.\""], ["Propose a call", "Suggests a short call when it suits them. No set day or time, no link. e.g. \"If it's worth a look, open to a quick call sometime?\""], ["", "These are examples. The AI writes its own line for each person."]])}</span>${seg("cta", G.CTAS)}</div></div>
-          <label class="field"><span>Subject (optional)${info("Subject", GEN_HELP.subject)}</span><input id="gen-subject" class="input" type="text" data-act="gen-text" data-k="subject" value="${esc(g.subject)}" placeholder="${esc(baseP && baseP.subject ? `Keeps "${baseP.subject}"` : "Leave blank to keep the subject")}"></label>
-          <label class="field"><span>Anything else for the AI (optional)${info("Anything else for the AI", GEN_HELP.extra)}</span><input id="gen-extra" class="input" type="text" data-act="gen-text" data-k="extra" value="${esc(g.extra)}" placeholder="e.g. mention they're hiring for an IT role"></label></div></div>
-        <div class="gen-step"><span class="gen-n">4</span><div class="grow">${partsBuilder(baseP, choices, drafts)}</div></div>
+          ${subjRow}</div></div>
+        <div class="gen-step"><span class="gen-n">4</span><div class="grow">${abStep}</div></div>
+        <div class="gen-step"><span class="gen-n">5</span><div class="grow">${partsBuilder(baseP, choices, drafts)}</div></div>
       </section>`;
-    const asIsLbl = "As is";
+    // ----- right: the generated version (A, B, or A vs B) -----
     const sumChips = [
-      ["Aimed at", angle && angle.name],
-      ["From", g.sender ? ({ jack: "Jack", carly: "Carly", both: "Both" }[g.sender]) : asIsLbl],
-      ["Touch", g.touch ? G.TOUCH_LABELS[g.touch] : asIsLbl],
-      ["Length", g.length ? `${G.LENGTH_RANGES[g.length].join("–")} words` : asIsText],
-      ["Close", g.cta ? G.CTA_LABELS[g.cta] : asIsLbl],
+      ["Aimed at", G.nameOf(shown.picked)],
+      ["From", shown.settings.sender ? SENDER_LBL[shown.settings.sender] : "As is"],
+      ["Touch", shown.settings.touch ? G.TOUCH_LABELS[shown.settings.touch] : "As is"],
+      ["Length", G.lengthRange(shown.settings.length) ? `${G.lengthRange(shown.settings.length).join("–")} words` : asIsText],
+      ["Close", G.CTA_LABELS[shown.settings.cta] || "Question"],
     ].map(([k, v]) => `<span class="gen-chip"><span>${esc(k)}</span>${esc(v || "")}</span>`).join("");
-    const right = out ? `<section class="card gen-out"><div class="gen-out-head">
-        <div class="gen-out-title"><h2>Generated version${info("Generated version", GEN_HELP.out)}</h2><span class="muted small">Built from ${baseP ? esc(`${baseP.sequence || "a draft"} · ${stepLabelNice(baseP.step)}`) : "a blank prompt"}. Apollo's AI writes the email from this.</span></div>
-        <div class="gen-chips">${sumChips}</div>
-        <div class="gen-toolbar">${g.editing ? `<button class="btn sm" data-act="gen-edit-done">Done editing</button>` : `<button class="btn sm ghost" data-act="gen-edit">Edit</button>`}<button class="btn sm ghost" data-act="gen-copy">Copy all</button><span class="gen-tb-sep"></span><button class="btn sm ghost" data-act="push-open">Push to Apollo…</button><button class="btn primary sm" data-act="gen-save">Save as draft</button></div></div>
-        ${edited ? `<div class="gen-ov-note small">Edited by hand. Changing the angle or Tune won't overwrite your edits. <button class="link small" data-act="gen-rebuild">Rebuild from settings</button></div>` : ""}
+    const abTabs = abOn ? `<div class="gen-ab-row"><div class="seg sm" role="tablist">${[["A", "Version A"], ["B", "Version B"], ["diff", "A vs B"]].map(([v, l]) => `<button class="seg-btn ${view === v ? "on" : ""}" data-act="gen-ab-view" data-v="${v}" aria-pressed="${view === v}">${l}</button>`).join("")}</div><span class="small"><span class="muted">Testing</span> ${esc(abTesting())}</span></div>` : "";
+    const sysEdit = () => {
+      const head = `<div class="gen-field-h">System prompt <span class="seg sm"><button class="seg-btn ${g.sysSec ? "" : "on"}" data-act="gen-sys-mode" data-v="whole" aria-pressed="${!g.sysSec}">Whole prompt</button><button class="seg-btn ${g.sysSec ? "on" : ""}" data-act="gen-sys-mode" data-v="sec" aria-pressed="${g.sysSec}">Section by section</button></span></div>`;
+      if (!g.sysSec) return `<div class="gen-field">${head}<textarea id="gen-ov-system" class="input gen-ov-ta" data-act="gen-ov" data-k="systemPrompt" rows="16">${esc(out.systemPrompt)}</textarea></div>`;
+      const ss = sysSections(out.systemPrompt);
+      return `<div class="gen-field">${head}<p class="muted small">Each part of the starting prompt is one section, and each line of the focus block is its own. Edit any of them, or remove one.</p>
+        ${ss.map((x, i) => `<div class="gen-sec ${x.focus ? "focus" : ""}"><div class="gen-part-h"><span class="muted small">${esc(sectionLabel(x, i))}</span><button class="btn sm ghost" data-act="gen-sec-del" data-i="${i}">Remove</button></div><textarea id="gen-sec-${i}" class="input gen-sec-ta" data-act="gen-sec" data-i="${i}" rows="${Math.min(12, Math.max(1, Math.ceil(x.text.length / 80) + x.text.split("\n").length - 1))}">${esc(x.text)}</textarea></div>`).join("")}</div>`;
+    };
+    const userEdit = () => view === "B" || "userPrompt" in ovr
+      ? `<div class="gen-field"><div class="gen-field-h">User prompt ${view === "B" ? "" : `<button class="link small" data-act="gen-ov-paras">Back to paragraphs</button>`}</div><textarea id="gen-ov-user" class="input gen-ov-ta" data-act="gen-ov" data-k="userPrompt" rows="12">${esc(out.userPrompt)}</textarea></div>`
+      : `<div class="gen-field"><div class="gen-field-h">User prompt <span><button class="link small" data-act="gen-ov-block">Edit as one block</button> <span class="muted small">· or edit, swap or remove a paragraph</span></span></div>${outUserParts(out, baseP, choices, drafts)}</div>`;
+    const readOnly = (o) => `<div class="gen-field gen-read"><div class="gen-field-h">Subject</div><div class="gen-subj">${o.subject ? esc(o.subject) : `<span class="muted">none</span>`}</div></div>
+        <div class="gen-field gen-read"><div class="gen-field-h">System prompt <button class="link small" data-act="gen-copy-part" data-k="systemPrompt">Copy system prompt</button></div><pre class="prm-pre">${esc(o.systemPrompt)}</pre></div>
+        <div class="gen-field gen-read"><div class="gen-field-h">User prompt <button class="link small" data-act="gen-copy-part" data-k="userPrompt">Copy full user prompt</button></div><pre class="prm-pre">${esc(o.userPrompt)}</pre></div>`;
+    const editing = g.editing && view !== "diff";
+    const body = !out ? "" : view === "diff"
+      ? `<div class="gen-field gen-read"><div class="gen-field-h">What's different in B</div><p class="muted small">− only in A · + only in B</p>${diffHtml(A.out, B.out)}</div>${checkHtml(A.out).replace("Copy check:", "Copy check, A:")}${checkHtml(B.out).replace("Copy check:", "Copy check, B:")}`
+      : `${edited ? `<div class="gen-ov-note small">${view === "B" ? "Version B edited" : "Edited"} by hand. Changing the angle or Tune won't overwrite your edits. <button class="link small" data-act="gen-rebuild">Rebuild from settings</button></div>` : ""}
         ${built && built.dynamicsRemoved ? `<div class="gen-ov-note small">Dynamics wording taken out of the starting prompt in ${built.dynamicsRemoved} place${built.dynamicsRemoved === 1 ? "" : "s"}, since no Dynamics angle is picked. It says systems and platforms instead. Pick a Dynamics angle to keep it.</div>` : ""}
-        ${built && built.senderSwapped ? `<div class="gen-ov-note small">From is ${esc({ jack: "Jack", carly: "Carly", both: "Both" }[g.sender] || "")}: the starting prompt's own name and pronouns were changed to match in ${built.senderSwapped} place${built.senderSwapped === 1 ? "" : "s"}${g.sender === "both" ? " ({{sender_first_name}})" : ""}.</div>` : ""}
+        ${built && built.senderSwapped ? `<div class="gen-ov-note small">From is ${esc(SENDER_LBL[shown.settings.sender] || "")}: the starting prompt's own name and pronouns were changed to match in ${built.senderSwapped} place${built.senderSwapped === 1 ? "" : "s"}${shown.settings.sender === "both" ? " ({{sender_first_name}})" : ""}.</div>` : ""}
         ${checkHtml(out)}
-        ${g.editing ? `<label class="field"><span>Subject</span><input id="gen-ov-subject" class="input" type="text" data-act="gen-ov" data-k="subject" value="${esc(out.subject)}"></label>
-        <div class="gen-field"><div class="gen-field-h">System prompt</div><textarea id="gen-ov-system" class="input gen-ov-ta" data-act="gen-ov" data-k="systemPrompt" rows="16">${esc(out.systemPrompt)}</textarea></div>
-        <div class="gen-field"><div class="gen-field-h">User prompt ${"userPrompt" in ovr ? `<button class="link small" data-act="gen-ov-paras">Back to paragraphs</button>` : `<button class="link small" data-act="gen-ov-block">Edit as one block</button> <span class="muted small">· or edit, swap or remove a paragraph</span>`}</div>
-          ${"userPrompt" in ovr ? `<textarea id="gen-ov-user" class="input gen-ov-ta" data-act="gen-ov" data-k="userPrompt" rows="16">${esc(out.userPrompt)}</textarea>` : outUserParts(out, baseP, choices, drafts)}</div>`
-        : `<div class="gen-field gen-read"><div class="gen-field-h">Subject</div><div class="gen-subj">${out.subject ? esc(out.subject) : `<span class="muted">none</span>`}</div></div>
-        <div class="gen-field gen-read"><div class="gen-field-h">System prompt <button class="link small" data-act="gen-copy-part" data-k="systemPrompt">Copy system prompt</button></div><pre class="prm-pre">${esc(out.systemPrompt)}</pre></div>
-        <div class="gen-field gen-read"><div class="gen-field-h">User prompt <button class="link small" data-act="gen-copy-part" data-k="userPrompt">Copy full user prompt</button></div><pre class="prm-pre">${esc(out.userPrompt)}</pre></div>`}
-        ${baseP ? `<details class="prm-diff"><summary class="small">What changed from the starting prompt</summary><p class="muted small">− removed · + added</p>${diffHtml(baseP, out)}</details>` : ""}</section>`
+        ${editing ? `<label class="field"><span>Subject</span><input id="gen-ov-subject" class="input" type="text" data-act="gen-ov" data-k="subject" value="${esc(out.subject)}"></label>${sysEdit()}${userEdit()}` : readOnly(out)}
+        ${baseP ? `<details class="prm-diff"><summary class="small">What changed from the starting prompt</summary><p class="muted small">− removed · + added</p>${diffHtml(baseP, out)}</details>` : ""}`;
+    const editBtn = view === "diff" ? "" : g.editing ? `<button class="btn sm" data-act="gen-edit-done">Done editing</button>` : `<button class="btn sm ghost" data-act="gen-edit">Edit${abOn ? ` ${view}` : ""}</button>`;
+    const right = out ? `<section class="card gen-out"><div class="gen-out-head">
+        <div class="gen-out-title"><h2>Generated version${abOn ? (view === "diff" ? "s · A vs B" : ` ${view}`) : ""}${info("Generated version", GEN_HELP.out)}</h2><span class="muted small">Built from ${baseP ? esc(`${baseP.sequence || "a draft"} · ${stepLabelNice(baseP.step)}`) : "a blank prompt"}. Apollo's AI writes the email from this.</span></div>
+        ${abTabs}
+        ${view === "diff" ? "" : `<div class="gen-chips">${sumChips}</div>`}
+        <div class="gen-toolbar">${editBtn}<button class="btn sm ghost" data-act="gen-copy">${view === "diff" ? "Copy A and B" : "Copy all"}</button><span class="gen-tb-sep"></span><button class="btn sm ghost" data-act="push-open">Push to Apollo…</button><button class="btn primary sm" data-act="gen-save">${abOn ? "Save A and B as drafts" : "Save as draft"}</button></div></div>
+        ${body}</section>`
       : `<section class="card gen-out empty"><p><strong>Pick an angle</strong></p><p class="muted">Choose one or more product areas or services on the left, or a broad angle to keep it generic. The version shows here, ready to save as a draft or copy.</p></section>`;
     if (!S.gaudit) loadAudit().then(render);
     return `<div class="prm-status"><span class="muted">Builds a prompt version aimed at the product areas or services you pick. Nothing is sent to Apollo and no AI runs here.</span>${creditsNote()}</div><div class="gen-shell">${left}${right}</div>${auditPanel()}`;
@@ -2476,9 +2608,8 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
   const PUSH_ENABLED = false;
   const VARIANT_MAX = 3; // Apollo allows up to three variants (touches) per email step.
   function currentGenOut() {
-    const picked = pickedAngles(); if (!picked.length) return null;
-    const base = S.gen.baseId ? promptById(S.gen.baseId) : null;
-    return { picked, base, out: { ...G.generate(base || {}, picked, { ...S.gen, userBody: userBodyOf(S.gen) }), ...(S.gen.override || {}) } };
+    const x = genOut(curView() === "B" ? "B" : "A");
+    return x.out ? { picked: x.picked, base: x.base, out: x.out } : null;
   }
   /** The email steps of one sequence, each with its live variants, from the synced prompt library. */
   function pushSteps(seq) {
@@ -2540,17 +2671,18 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
     try { S.gaudit = S.store && S.store.listKind ? await S.store.listKind("gaudit") : []; } catch { S.gaudit = []; }
     S.gaudit.sort((a, b) => String(b.at).localeCompare(String(a.at)));
   }
-  async function logGeneration(action, picked, base, out, push) {
+  async function logGeneration(action, picked, base, out, push, ab = null, st = S.gen) {
     await loadAudit();
     const by = S.actor ? S.actor.name : "Unknown";
     const last = S.gaudit[0];
     // The same prompt handed out again the same way by the same person is one entry, not two.
-    if (!push && last && last.action === action && last.by === by && last.systemPrompt === out.systemPrompt && last.userPrompt === out.userPrompt && last.subject === out.subject) return;
+    if (!push && !ab && last && last.action === action && last.by === by && last.systemPrompt === out.systemPrompt && last.userPrompt === out.userPrompt && last.subject === out.subject) return;
     const e = {
       kind: "gaudit", id: `g${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, at: new Date().toISOString(), by, byId: S.actor ? S.actor.id : null, account: S.uid || null, action,
       aimedAt: G.nameOf(picked),
       angles: picked.map((a) => ({ id: a.id, name: a.name, line: a.line, group: G.LINES[a.line] || "", audience: a.audience || "", pains: a.pains || "", outcomes: a.outcomes || "", proof: a.proof || "" })),
-      sender: S.gen.sender || "", touch: S.gen.touch || "", length: S.gen.length || "", close: S.gen.cta || "", extra: S.gen.extra || "",
+      sender: st.sender || "", touch: st.touch || "", length: st.length || "", close: st.cta || "", extra: st.extra || "",
+      ab: ab || null,
       startedFrom: base ? { id: base.id, sequence: base.sequence || "", step: base.step || "", title: base.title || "", draft: P.isDraft(base) } : null,
       subject: out.subject || "", systemPrompt: out.systemPrompt, userPrompt: out.userPrompt,
       push: push || null,
@@ -2569,14 +2701,14 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
     const row = (e) => {
       const open = S.gen.auditOpen === e.id;
       const from = e.startedFrom ? `${e.startedFrom.sequence || "Draft"} · ${stepLabelNice(e.startedFrom.step) || e.startedFrom.title}` : "Blank prompt";
-      const tune = [e.sender && `From ${sender[e.sender] || e.sender}`, e.touch && `${G.TOUCH_LABELS[e.touch] || e.touch} touchpoint`, e.length && `Length ${e.length}`, e.close && `Close ${G.CTA_LABELS[e.close] || e.close}`].filter(Boolean).join(" · ");
+      const tune = [e.sender && `From ${sender[e.sender] || e.sender}`, e.touch && `${G.TOUCH_LABELS[e.touch] || e.touch} touchpoint`, e.length && `Length ${lenLabel(e.length)}`, e.close && `Close ${G.CTA_LABELS[e.close] || e.close}`].filter(Boolean).join(" · ");
       return `<div class="gaud-row ${open ? "on" : ""}"><button class="gaud-h" data-act="gaud-open" data-id="${esc(e.id)}" aria-expanded="${open}">
           <span class="gaud-when">${esc(when(e.at))}</span>
           <span class="gaud-aim">${(e.angles || []).map((a) => `<span class="status-pill">${esc(a.name)}</span>`).join(" ")}</span>
-          <span class="gaud-by">${esc(e.by)} · ${({ saved: "Saved as draft", copied: "Copied", push: "Push prepared, not sent" })[e.action] || e.action}</span></button>
+          ${e.ab ? `<span class="status-pill">A/B · ${esc(e.ab.variant)}</span>` : ""}<span class="gaud-by">${esc(e.by)} · ${({ saved: "Saved as draft", copied: "Copied", push: "Push prepared, not sent" })[e.action] || e.action}</span></button>
         ${open ? `<div class="gaud-b">
           ${e.push ? `<p class="small gaud-push"><strong>Push target</strong> ${esc(e.push.sequence)} · ${esc(stepTitle(e.push.step))} · ${e.push.mode === "replace" ? `replace variant ${esc(e.push.variant || "A")}` : `add as new variant ${esc(e.push.variant)}${e.push.hold ? ", held as To be reviewed" : ""}`}. ${e.push.sent ? "Sent to Apollo." : "Not sent: pushing to Apollo is switched off."}</p>` : ""}
-          <p class="small"><span class="muted">Aimed at</span> ${esc(e.aimedAt)} · <span class="muted">Started from</span> ${esc(from)}${tune ? ` · ${esc(tune)}` : ""}${e.extra ? ` · <span class="muted">Note</span> ${esc(e.extra)}` : ""}</p>
+          <p class="small"><span class="muted">Aimed at</span> ${esc(e.aimedAt)} · <span class="muted">Started from</span> ${esc(from)}${tune ? ` · ${esc(tune)}` : ""}${e.ab ? ` · <span class="muted">A/B test</span> ${esc(e.ab.testing)}, version ${esc(e.ab.variant)}` : ""}${e.extra ? ` · <span class="muted">Note</span> ${esc(e.extra)}` : ""}</p>
           <div class="prm-subject"><span class="muted">Subject</span> ${e.subject ? esc(e.subject) : `<span class="muted">none</span>`}</div>
           <div class="gen-field"><div class="gen-field-h">System prompt <button class="link small" data-act="gaud-copy" data-id="${esc(e.id)}" data-k="systemPrompt">Copy</button></div><pre class="prm-pre">${esc(e.systemPrompt)}</pre></div>
           <div class="gen-field"><div class="gen-field-h">User prompt <button class="link small" data-act="gaud-copy" data-id="${esc(e.id)}" data-k="userPrompt">Copy</button></div><pre class="prm-pre">${esc(e.userPrompt)}</pre></div>
@@ -2616,28 +2748,26 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
         ${blk(!!o.touch, `4. Touchpoint${o.touch ? ` · ${G.TOUCH_LABELS[o.touch]}` : ""}`, o.touch ? G.TOUCHES[o.touch].replace("Touchpoint: ", "") : "Skipped: Touchpoint is As is, so the starting prompt's wording about earlier outreach stands.")}
         ${blk(n > 0, `5. ${n > 1 ? "The angles" : "The angle"}`, n > 1 ? `A numbered list of the ${n} picked areas, each with who it's for, what they deal with and where Wired CIO gets them.` : n ? "Who it's for, what they deal with, where Wired CIO gets them, one credibility line." : "Pick an angle to fill this.")}
         ${blk(n > 0, "6. Focus rule", (n > 1 ? "Lead with the one area that fits this person best, one other at most." : "Stay on this one area, list no other services.") + (n && !picked.some(G.isDynamicsAngle) ? " No Dynamics by name, since no Dynamics angle is picked; it says systems and platforms instead." : ""))}
-        ${blk(!!o.length, "7. Length", o.length ? G.LENGTHS[o.length] : `Skipped: Length is As is, so the starting prompt's own limit stands (${baseP ? ((l) => l ? (l.min ? `${l.min} to ${l.max} words` : `up to ${l.max} words`) : "it sets none") (G.wordLimitOf(baseP.userPrompt) || G.wordLimitOf(baseP.systemPrompt)) : "blank prompt, none set"}).`)}
+        ${blk(!!G.lengthLine(o.length), "7. Length", G.lengthLine(o.length) ? G.lengthLine(o.length) : `Skipped: Length is As is, so the starting prompt's own limit stands (${baseP ? ((l) => l ? (l.min ? `${l.min} to ${l.max} words` : `up to ${l.max} words`) : "it sets none") (G.wordLimitOf(baseP.userPrompt) || G.wordLimitOf(baseP.systemPrompt)) : "blank prompt, none set"}).`)}
         ${blk(true, `8. Close · ${G.CTA_LABELS[o.cta] || "Question"}`, G.CTAS[o.cta] || G.CLOSE_DEFAULT)}
         ${blk(true, "9. Writing rules", "The always-on human writing rules listed below.")}
-        ${blk(!!o.extra, "10. Also", o.extra ? `Your note: ${o.extra}` : "Skipped: nothing in Anything else for the AI.")}
-        ${blk(true, "11. ### End of focus", "Closes the block, so a later version can swap it out cleanly.")}
+        ${blk(true, "10. ### End of focus", "Closes the block, so a later version can swap it out cleanly.")}
       </ol>
       <div class="gen-build-h">User prompt</div><ol class="gen-build">
         ${blk(n > 0, "1. Angle line", n ? `"Angle for this email: ${G.nameOf(picked)}." Rebuilt every time.` : "Appears once an angle is picked.")}
         ${blk(userParts > 0, "2. Paragraphs", g.parts ? `${userParts} paragraph${userParts === 1 ? "" : "s"} you built in step 4, in your order.` : baseP ? `The starting prompt's user prompt as is (${userParts} paragraph${userParts === 1 ? "" : "s"}), including its merge fields like {{contact.first_name}}.` : "None: a blank prompt has only the angle line. Use step 4 to build one.")}
       </ol>
       <div class="gen-build-h">Subject</div><ol class="gen-build">${blk(true, "Subject line", g.subject ? `Yours: "${g.subject}".` : baseP && baseP.subject ? `Kept from the starting prompt: "${baseP.subject}".` : "None set.")}</ol>
-      <p class="muted small">Every paragraph of the generated user prompt can still be edited, swapped or removed on the right.</p></div>`;
+      <p class="muted small">Press Edit on the right to change the whole prompt, or go section by section.</p></div>`;
     const body = [
       build,
       picked.length ? angleSecs : `<p class="muted small">Pick an angle to see what it tells the AI about who the email is for. The rules below apply to every version.</p>`,
       picked.length ? sec("Focus", [picked.length > 1 ? G.MANY_AREAS : G.ONE_AREA, !picked.some(G.isDynamicsAngle) && G.NO_DYNAMICS].filter(Boolean)) : "",
       sec("From", senderName ? sentences(G.SENDERS[o.sender]) : [], senderName ? `· ${senderName}` : ""),
       sec("Touchpoint", o.touch ? [G.TOUCHES[o.touch].replace("Touchpoint: ", "")] : [], o.touch ? `· ${G.TOUCH_LABELS[o.touch]}` : ""),
-      sec("Length", [G.LENGTHS[o.length] || "As is: keeps the word count the starting prompt sets."], o.length ? `· ${G.LENGTH_RANGES[o.length].join(" to ")} words` : "· As is"),
+      sec("Length", [G.lengthLine(o.length) || "As is: keeps the word count the starting prompt sets."], G.lengthRange(o.length) ? `· ${G.lengthRange(o.length).join(" to ")} words` : "· As is"),
       sec("Close", [G.CTAS[o.cta] || G.CLOSE_DEFAULT], `· ${G.CTA_LABELS[o.cta] || "Question"}`),
       sec("Writing rules", sentences(G.HUMAN), "· always on"),
-      o.extra ? sec("Also", [o.extra]) : "",
       `<div class="gen-rules-sec"><div class="gen-rules-t">Copy check flags <span class="muted small">· in the generated version</span></div><p class="small gen-rules-words">${[...G.BANNED, ...G.FEAR].map(esc).join(" · ")}</p></div>`,
       `<p class="muted small">Change an angle's wording with Edit angles. Length, close and sender are under Tune.</p>`,
     ].join("");
@@ -2766,6 +2896,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
     ["v37", "Dec 8, 2026", ["Generator: How it closes is a choice under Tune: Open statement, Statement + question, Question (the default), Soft offer, or Propose a call. The rules panel shows the exact wording each one adds.", "Generator: Length is defined in words. Short is 50 to 70 words in two short paragraphs, Standard is 70 to 90 words in three, and both replace any word count the starting prompt sets. As is keeps the starting prompt's own limit and shows it, read from the prompt itself."]],
     ["v36", "Dec 8, 2026", ["Generator: Copy system prompt and Copy full user prompt buttons on the generated version, alongside Copy all.", "Generator: the generated version now shows read only. Edit opens edit mode: the subject and system prompt as text, and the user prompt by paragraph (edit, swap, remove, add) or as one block. Hand edits are what Copy and Save as draft use, and what the Generation audit records. Changing the angle or Tune doesn't overwrite them; Rebuild from settings drops them."]],
     ["v35", "Dec 8, 2026", ["Generator: a Generation audit under the Generator. Every time a version is saved as a draft or copied, an entry is kept with the date and time, who made it, what it was aimed at (each angle and its wording at the time), the starting prompt, the Tune settings, the subject, and the exact system and user prompts. Filter by what it was aimed at. Entries can't be edited or deleted."]],
+    ["v51", "Dec 11, 2026", ["Generator A/B pair: make a version B that changes one setting from A (angle, From, Touchpoint, Length, close or subject). See A, B, or A vs B, copy-check both, and save them as two linked drafts. The audit keeps both.", "Edit the generated prompt whole or section by section: every part of the starting prompt and every line of the focus block is its own box, editable or removable. Works on A and on B.", "Length takes a custom word range, e.g. 40 to 60 words.", "Subject is folded into one line until you open it. Anything else for the AI is gone; edit the prompt itself instead.", "How it's built and the rules starts collapsed.", "Refresh from Apollo beside Start from re-reads your sequences and their prompts (read only, 0 credits).", "The left menu collapses to icons («) for a wider page, and remembers it.", "Licensing angles: M365 licensing review is filled out, and CSP transfer & billing is new."]],
     ["v50", "Dec 11, 2026", ["Generator easier to read and work from: the generated version gets more of the width, and its header stays at the top while you scroll, with what it's aimed at, From, Touch, Length and Close as chips and the actions in one row.", "System and user prompts read in normal type, wrapped, instead of code type.", "Setup steps are split into clear sections, angle cards are tighter (hover one for the full audience), and Tune lines each option up as a labelled row.", "Layout only: every option, button and rule works as before."]],
     ["v49", "Dec 10, 2026", ["Faster between sequences: a check opens with all its saved parts read at once, stays in memory once opened (switching back is instant), and the other checks in a group load quietly in the background. Opening shows \"Opening…\" right away instead of the old check.", "The next sequence (queued, or picked together) now checks in the background as soon as the current one finishes, while you review. Review shows its progress, then a Next sequence button when it's done. It never replaces the check you're on.", "A check that read Apollo before you applied changes in another one says so, with Check live status (0 credits) to bring it up to date.", "Why shows the date of each finding and how long ago (the call, email, meeting or deal date, or when they were added to the other sequence). Undated findings, like an Apollo stage or email status, describe the person as of the check.", "Wrong number never finishes anyone: it counts as a touch, like a voicemail. The Remove / Review setting for it is gone.", "The take-out bucket is now called Finish, since finishing is what it does. Remove still means deleting the enrollment."]],
     ["v48", "Dec 10, 2026", ["Both products: each product's live call sequences are now worked out on their own (picked in Settings, else found automatically) and combined. Before, picking call sequences for one product in Settings hid the other product's automatic ones. Run a check lists the call sequences for each product when both are set."]],
@@ -2921,6 +3052,7 @@ ${["START-HERE.md", ...zipFiles(id).map((f) => f.name)].map((n) => `- ${n}`).joi
       case "hist-open": { const id = t.dataset.id; S.view = "review"; render(); await openRun(id); return; }
       case "toast-x": S.toast = ""; break;
       case "prm-sync": await syncPrompts(); return;
+      case "side-mini": S.sideMini = !S.sideMini; try { localStorage.setItem("sideMini", S.sideMini ? "1" : "0"); } catch { /* preference only */ } break;
       case "prm-sync-one": await syncPrompts(t.dataset.v); return;
       case "prm-addseq": {
         const name = t.dataset.v;
@@ -2992,33 +3124,57 @@ ${["START-HERE.md", ...zipFiles(id).map((f) => f.name)].map((n) => `- ${n}`).joi
         S.gen.parts.push({ text: txt, orig: txt, from: `${src.sequence || "Draft"} · ${stepLabelNice(src.step)}` });
         S.toast = "Part added."; break;
       }
-      case "gen-opt": S.gen[t.dataset.k] = t.dataset.v; break;
+      case "gen-opt": {
+        const k = t.dataset.k, v = t.dataset.v;
+        S.gen[k] = k === "length" && v === "custom" ? `custom:${S.gen.lenMin}-${S.gen.lenMax}` : v;
+        break;
+      }
+      case "gen-ab-on": S.gen.ab = true; S.gen.abView = "A"; if (!S.gen.abVal) S.gen.abVal = defaultAbVal(S.gen.abKey); break;
+      case "gen-ab-off": S.gen.ab = false; S.gen.abView = "A"; S.gen.editing = false; break;
+      case "gen-ab-key": S.gen.abKey = t.dataset.v; S.gen.abVal = defaultAbVal(t.dataset.v); S.gen.abOverride = {}; break;
+      case "gen-ab-val": {
+        const v = t.dataset.v;
+        S.gen.abVal = S.gen.abKey === "length" && v === "custom" ? `custom:${S.gen.lenMin}-${S.gen.lenMax + 20}` : v;
+        S.gen.abOverride = {}; break;
+      }
+      case "gen-ab-view": S.gen.abView = t.dataset.v; S.gen.editing = false; S.gen.editPart = -1; S.gen.swapPart = -1; break;
+      case "gen-sys-mode": S.gen.sysSec = t.dataset.v === "sec"; break;
+      case "gen-sec-del": {
+        const o = genOut(curView()).out; if (!o) break;
+        const ss = sysSections(o.systemPrompt); ss.splice(Number(t.dataset.i), 1);
+        const k = ovKey(); S.gen[k] = { ...(S.gen[k] || {}), systemPrompt: joinSections(ss) }; break;
+      }
       case "gen-copy": case "gen-save": {
-        const picked = pickedAngles(); if (!picked.length) break;
-        const angle = { id: picked[0].id, name: G.nameOf(picked) };
-        const base = S.gen.baseId ? promptById(S.gen.baseId) : null;
-        const out = { ...G.generate(base || {}, picked, { ...S.gen, userBody: userBodyOf(S.gen) }), ...(S.gen.override || {}) };
-        await logGeneration(act === "gen-copy" ? "copied" : "saved", picked, base, out);
-        if (act === "gen-copy") { S.toast = (await copyText(`Subject: ${out.subject}\n\nSystem prompt:\n${out.systemPrompt}\n\nUser prompt:\n${out.userPrompt}`)) ? "Copied." : "Couldn't copy here."; break; }
-        const fromLive = base && !P.isDraft(base);
-        const seqName = base ? base.sequence : (S.prm.sel || ((S.cfg.promptSequences || [])[0] || ""));
-        await openNewDraft({ sequence: seqName, step: base ? base.step : "", ...out, angleId: angle.id, angleIds: picked.map((a) => a.id), sender: S.gen.sender || "", title: `${angle.name}${base ? ` · ${stepTitle(P.splitStepLabel(base.step || "").base)}` : ""}`,
-          basedOn: fromLive ? P.baseSnapshot(base, P.splitStepLabel(base.step || "").variant) : (base && base.basedOn) || null });
-        S.toast = "Saved as a draft. Nothing was sent to Apollo.";
+        const pair = S.gen.ab && abReady();
+        const view = curView();
+        const which = pair && act === "gen-save" ? ["A", "B"] : pair && view === "diff" ? ["A", "B"] : [view === "B" ? "B" : "A"];
+        const outs = which.map((w) => ({ w, ...genOut(w) })).filter((x) => x.out);
+        if (!outs.length) break;
+        const pairId = pair ? `ab${Date.now().toString(36)}` : "";
+        const testing = pair ? abTesting() : "";
+        for (const x of outs) await logGeneration(act === "gen-copy" ? "copied" : "saved", x.picked, x.base, x.out, null, pair ? { pair: pairId, variant: x.w, testing } : null, x.settings);
+        if (act === "gen-copy") {
+          const txt = (o) => `Subject: ${o.subject}\n\nSystem prompt:\n${o.systemPrompt}\n\nUser prompt:\n${o.userPrompt}`;
+          const all = outs.length > 1 ? outs.map((x) => `===== Version ${x.w} =====\n${txt(x.out)}`).join("\n\n") : txt(outs[0].out);
+          S.toast = (await copyText(all)) ? "Copied." : "Couldn't copy here."; break;
+        }
+        const made = outs.map((x) => P.newDraft({ status: "working", ...draftPatchFor(x, pair ? { abPair: pairId, abVariant: x.w, abTesting: testing } : null) }));
+        S.prompts = S.prompts.concat(made);
+        S.prm.editId = made[0].id; S.prm.sel = made[0].sequence || S.prm.sel; S.prm.savedNote = "Saved"; S.view = "prompts";
+        await savePrompts();
+        S.toast = pair ? "Saved A and B as two drafts. Nothing was sent to Apollo." : "Saved as a draft. Nothing was sent to Apollo.";
         break;
       }
       case "gaud-open": S.gen.auditOpen = S.gen.auditOpen === t.dataset.id ? "" : t.dataset.id; break;
       case "gaud-copy": { const e = (S.gaudit || []).find((x) => x.id === t.dataset.id); if (e) S.toast = (await copyText(e[t.dataset.k] || "")) ? "Copied." : "Couldn't copy here."; break; }
-      case "gen-edit": if (pickedAngles().length) { S.gen.editing = true; S.gen.editPart = -1; S.gen.swapPart = -1; } break;
+      case "gen-edit": if (pickedAngles().length) { if (curView() === "diff") S.gen.abView = "A"; S.gen.editing = true; S.gen.editPart = -1; S.gen.swapPart = -1; } break;
       case "gen-edit-done": S.gen.editing = false; S.gen.editPart = -1; S.gen.swapPart = -1; break;
-      case "gen-ov-block": { const picked = pickedAngles(); const base = S.gen.baseId ? promptById(S.gen.baseId) : null; S.gen.override = { ...S.gen.override, userPrompt: G.generate(base || {}, picked, { ...S.gen, userBody: userBodyOf(S.gen) }).userPrompt }; break; }
+      case "gen-ov-block": { const b = genOut("A").built; if (b) S.gen.override = { ...S.gen.override, userPrompt: b.userPrompt }; break; }
       case "gen-ov-paras": { const o = { ...S.gen.override }; delete o.userPrompt; S.gen.override = o; break; }
-      case "gen-rebuild": S.gen.override = {}; S.gen.editing = false; S.toast = "Rebuilt from the current settings. Hand edits dropped."; break;
+      case "gen-rebuild": S.gen[ovKey()] = {}; S.gen.editing = false; S.toast = "Rebuilt from the current settings. Hand edits dropped."; break;
       case "gen-copy-part": {
-        const picked = pickedAngles(); if (!picked.length) break;
-        const base = S.gen.baseId ? promptById(S.gen.baseId) : null;
-        const out = { ...G.generate(base || {}, picked, { ...S.gen, userBody: userBodyOf(S.gen) }), ...(S.gen.override || {}) };
-        S.toast = (await copyText(out[t.dataset.k] || "")) ? (t.dataset.k === "userPrompt" ? "Full user prompt copied." : "System prompt copied.") : "Couldn't copy here.";
+        const o = genOut(curView() === "B" ? "B" : "A").out; if (!o) break;
+        S.toast = (await copyText(o[t.dataset.k] || "")) ? (t.dataset.k === "userPrompt" ? "Full user prompt copied." : "System prompt copied.") : "Couldn't copy here.";
         break;
       }
       case "push-open": openPush(); break;
@@ -3235,6 +3391,17 @@ ${["START-HERE.md", ...zipFiles(id).map((f) => f.name)].map((n) => `- ${n}`).joi
     if (act === "prm-folder") { S.prm.seqFolder = { ...S.prm.seqFolder, [t.dataset.seq.toLowerCase()]: t.value }; await savePrompts(); S.toast = `Moved to ${t.value}.`; render(); return; }
     if (act === "prm-df" && t.tagName === "SELECT") { const d = promptById(S.prm.editId); if (d) { d[t.dataset.k] = t.value; d.slot = d.step ? P.slotKeyOf(d.sequence, d.step) : ""; d.updatedAt = new Date().toISOString(); await savePrompts(); render(); } return; }
     if (act === "gen-base") { S.gen.baseId = t.value; render(); return; }
+    if (act === "gen-ab-angle") { S.gen.abVal = t.value; S.gen.abOverride = {}; render(); return; }
+    if (act === "gen-len") {
+      const n = Math.round(Number(t.value));
+      if (n >= 10 && n <= 400) { S.gen[t.dataset.k] = n; S.gen.length = `custom:${S.gen.lenMin}-${S.gen.lenMax}`; }
+      render(); return;
+    }
+    if (act === "gen-ab-len") {
+      const r = (G.lengthRange(S.gen.abVal) || [S.gen.lenMin, S.gen.lenMax]).slice(), n = Math.round(Number(t.value));
+      if (n >= 10 && n <= 400) { r[Number(t.dataset.k)] = n; S.gen.abVal = `custom:${r[0]}-${r[1]}`; S.gen.abOverride = {}; }
+      render(); return;
+    }
     if (act === "push-seq" && S.push) { S.push.seq = t.value; const s = pushSteps(t.value); S.push.step = s[0] ? s[0].base : ""; S.push.mode = "replace"; fixPushVariant(); render(); return; }
     if (act === "push-step" && S.push) { S.push.step = t.value; S.push.mode = "replace"; fixPushVariant(); render(); return; }
     if (act === "push-variant" && S.push) { S.push.variant = t.value; S.push.confirm = false; render(); return; }
@@ -3257,7 +3424,7 @@ ${["START-HERE.md", ...zipFiles(id).map((f) => f.name)].map((n) => `- ${n}`).joi
   });
   let histTimer = null;
   // Remember whether the "already out" list is open across re-renders. toggle doesn't bubble, so capture it.
-  document.addEventListener("toggle", (ev) => { if (ev.target && ev.target.dataset && ev.target.dataset.act === "out-toggle") S.outOpen = ev.target.open; }, true);
+  document.addEventListener("toggle", (ev) => { if (ev.target && ev.target.dataset && ev.target.dataset.act === "out-toggle") S.outOpen = ev.target.open; if (ev.target && ev.target.dataset && ev.target.dataset.act === "gen-subj-toggle") S.gen.subjOpen = ev.target.open; }, true);
   document.addEventListener("input", (ev) => {
     const pd = ev.target.closest("[data-act='prm-df']");
     if (pd && pd.tagName !== "SELECT") { const d = promptById(S.prm.editId); if (d) { d[pd.dataset.k] = pd.value; d.updatedAt = new Date().toISOString(); queueDraftSave(); } return; }
@@ -3276,8 +3443,26 @@ ${["START-HERE.md", ...zipFiles(id).map((f) => f.name)].map((n) => `- ${n}`).joi
       histTimer = setTimeout(() => { render(); const el = document.getElementById(id); if (el) { el.focus(); el.setSelectionRange(pos, pos); } }, 400);
       return;
     }
+    const abt = ev.target.closest("[data-act='gen-ab-text']");
+    if (abt) {
+      S.gen.abVal = abt.value; S.gen.abOverride = {}; clearTimeout(histTimer);
+      const id = abt.id;
+      histTimer = setTimeout(() => { render(); const el = document.getElementById(id); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }, 350);
+      return;
+    }
+    const sec = ev.target.closest("[data-act='gen-sec']");
+    if (sec) {
+      const o = genOut(curView() === "B" ? "B" : "A").out;
+      if (o) {
+        const ss = sysSections(o.systemPrompt), i = Number(sec.dataset.i);
+        if (ss[i]) { ss[i].text = sec.value; const k = ovKey(); S.gen[k] = { ...(S.gen[k] || {}), systemPrompt: joinSections(ss) }; }
+      }
+      const id = sec.id, pos = sec.selectionStart; clearTimeout(histTimer);
+      histTimer = setTimeout(() => { render(); const el = document.getElementById(id); if (el) { el.focus(); el.setSelectionRange(pos, pos); } }, 500);
+      return;
+    }
     const ov = ev.target.closest("[data-act='gen-ov']");
-    if (ov) { S.gen.override = { ...(S.gen.override || {}), [ov.dataset.k]: ov.value }; if (!document.querySelector('.gen-ov-note')) { const id = ov.id, pos = ov.selectionStart; clearTimeout(histTimer); histTimer = setTimeout(() => { render(); const el = document.getElementById(id); if (el) { el.focus(); el.setSelectionRange(pos, pos); } }, 400); } return; }
+    if (ov) { const ok_ = ovKey(); S.gen[ok_] = { ...(S.gen[ok_] || {}), [ov.dataset.k]: ov.value }; if (!document.querySelector('.gen-ov-note')) { const id = ov.id, pos = ov.selectionStart; clearTimeout(histTimer); histTimer = setTimeout(() => { render(); const el = document.getElementById(id); if (el) { el.focus(); el.setSelectionRange(pos, pos); } }, 400); } return; }
     const af = ev.target.closest("[data-act='angle-f']");
     if (af && S.gen.angleEdit) { S.gen.angleEdit[af.dataset.k] = af.value; return; }
     const pq = ev.target.closest("[data-act='prm-q']");
