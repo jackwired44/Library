@@ -84,6 +84,10 @@ Artifact's database under the viewer's private path.
   clicks). "↻ Sync from Apollo" reads every sequence in the Show view (`apollo_emailer_campaigns_show`,
   free, read only). A changed wording never overwrites the old one: it moves to "Used before" with the
   dates it ran, and Compare shows which lines changed.
+- **Generator layout (v50)**: setup on the left in four ruled sections (Tune options as labelled rows,
+  compact angle cards with the full audience on hover); the generated version on the wider right, with a
+  header that stays put while you scroll: what it's aimed at, From, Touch, Length and Close as chips, then
+  Edit / Copy all / Push to Apollo / Save as draft. Prompts read in normal type, wrapped.
 - **Generator**: 1) start from any live prompt, a draft, or blank; 2) aim it at one or more angles (Broad:
   Dynamics 365 any module, Microsoft partner whole ecosystem, M365 ongoing support; Dynamics 365:
   Business Central/ERP, Sales/CRM, F&O; M365/Azure: licensing/CSP, Azure migration, Google to Microsoft,

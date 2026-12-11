@@ -93,7 +93,7 @@ const mock = () => {
   const nav = (t) => pg.click(`button.nav-item:has-text("${t}")`);
   const T = "Target Emails (Dynamics)";
   const file = (n) => pg.locator(`button.prm-file:has-text("${n}")`);
-  const shot = (n) => process.env.SHOTS ? pg.screenshot({ path: `${process.env.SHOTS}/${n}.png`, fullPage: false }) : null;
+  const shot = (n) => process.env.SHOTS ? pg.screenshot({ path: `${process.env.SHOTS}/${n}.png`, fullPage: !!process.env.FULL }) : null;
   await pg.waitForSelector(".nav-item");
   ok(await pg.isVisible(".nav-group:has-text('Clean sequences')") && await pg.isVisible(".nav-group:has-text('Prompts')"), "sidebar groups the cleaner and the prompt tools");
   await nav("Prompt library");

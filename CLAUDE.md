@@ -84,6 +84,7 @@ every email step (A/B variants, dated older wordings), side-by-side draft editin
 and a Generator that aims any prompt at one or several angles (incl. broad Dynamics / Microsoft partner / M365 support) and can build the user prompt from paragraphs of other prompts, word for word or edited (also per paragraph in the generated version: Edit / Swap / Remove), with a From picker (Jack / Carly / Both, where Both uses `{{sender_first_name}}`). Zero
 Apollo credits. Push to Apollo (replace a variant, or add a new A/B variant to a step) is built in the Generator but SWITCHED OFF (`PUSH_ENABLED = false` in `src/app.js`): it plans the change, shows live vs new, needs a confirm tick, and logs "Push prepared, not sent" to the Generation audit. Nothing is written. Turning it on needs `apollo_sequences_update` in the manifest and Jack's explicit OK. It is READ ONLY toward Apollo, per
 Jack: "do not edit anything in apollo at all ever / unless i say so." Never add a write there.
+The Generator (v50) is laid out for reading: setup sections on the left, the generated version wider on the right with a header that stays at the top (summary chips plus actions) and prompts in normal wrapped type.
 Published as a private claude.ai Artifact, "Sequence Hygiene"
 (https://claude.ai/artifact/BJKUzohgPfJYEeA5XJRdJa). `sequence-hygiene/README.md`
 is the full description; read it before changing anything.
