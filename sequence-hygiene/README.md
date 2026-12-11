@@ -1,4 +1,4 @@
-# Sequence Hygiene
+# Sequence Control
 
 A standalone tool, separate from the Lead Scanner app in this repo. Pick an Apollo sequence (or queue
 several) and it checks every live contact in it, person and company, against Apollo, HubSpot, Echo,

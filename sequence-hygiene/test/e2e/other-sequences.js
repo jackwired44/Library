@@ -122,7 +122,7 @@ const mock = () => {
   ok(!(await pg.isVisible("tbody button.person:has-text('Delta Test')")), "Delta, taken out, leaves the buckets");
   await pg.click("summary:has-text('Finished or out of the sequence')");
   await pg.click(".out-list button.person:has-text('Delta Test')");
-  ok(await pg.isVisible(`${panel} tr:has-text('Nurture Seq') >> text=Removed by Sequence Hygiene`), "panel shows what was written");
+  ok(await pg.isVisible(`${panel} tr:has-text('Nurture Seq') >> text=Removed by Sequence Control`), "panel shows what was written");
   ok(errors.length === 0, "no page errors " + errors.join(" | "));
   await b.close(); server.close();
 })();

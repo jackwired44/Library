@@ -1,4 +1,4 @@
-// Sequence Hygiene: default settings. Every list here is editable in the Settings screen;
+// Sequence Control: default settings. Every list here is editable in the Settings screen;
 // these are only the starting values. No prospect data lives in this file.
 (function (root) {
   const DEFAULTS = {

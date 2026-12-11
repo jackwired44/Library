@@ -1,4 +1,4 @@
-// Sequence Hygiene: connector layer. Calls the viewer's own claude.ai connectors through the
+// Sequence Control: connector layer. Calls the viewer's own claude.ai connectors through the
 // Artifact `mcp` capability, keeps Apollo inside its rate limits, checkpoints progress so a run
 // can stop and resume, and hands normalized data to the rules engine.
 (function (root) {
@@ -704,7 +704,7 @@
 
   async function removeOrStop(col, contactIds, sequenceId, mode, reason) {
     const input = { contact_ids: contactIds, emailer_campaign_ids: [sequenceId], mode };
-    if (mode === "stop") input.stop_reason = reason || "Sequence Hygiene";
+    if (mode === "stop") input.stop_reason = reason || "Sequence Control";
     return col.call("apollo", "apollo_emailer_campaigns_remove_or_stop_contact_ids", input, { write: true });
   }
   async function addToSequence(col, contactIds, sequenceId, mailbox, status) {

@@ -1,4 +1,4 @@
-// Sequence Hygiene: the Prompts model. Pure functions only. No network, no DOM.
+// Sequence Control: the Prompts model. Pure functions only. No network, no DOM.
 //
 // One file per Apollo sequence: its email steps (A/B variants together), the prompt wording live in
 // Apollo now, every wording it replaced with the dates it ran, and drafts. Ported from the Wired CIO

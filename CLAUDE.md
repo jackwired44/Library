@@ -58,10 +58,10 @@ legacy/ — the CURRENT, WORKING app. Single-file vanilla JS. Fully featured,
 app/    — fresh Vite + React + TypeScript scaffold. Nothing ported yet. This
           is where the rebuild happens.
 sequence-hygiene/ — a separate standalone tool (not part of the Lead Scanner
-          rebuild). See "Sequence Hygiene" below.
+          rebuild). See "Sequence Control" below.
 ```
 
-### Sequence Hygiene (`sequence-hygiene/`)
+### Sequence Control (`sequence-hygiene/`)
 
 Jack's tool for cleaning live Apollo sequences: pick a sequence (or queue
 several), every live contact and their company is checked against Apollo,
@@ -85,7 +85,7 @@ and a Generator that aims any prompt at one or several angles (incl. broad Dynam
 Apollo credits. Push to Apollo (replace a variant, or add a new A/B variant to a step) is built in the Generator but SWITCHED OFF (`PUSH_ENABLED = false` in `src/app.js`): it plans the change, shows live vs new, needs a confirm tick, and logs "Push prepared, not sent" to the Generation audit. Nothing is written. Turning it on needs `apollo_sequences_update` in the manifest and Jack's explicit OK. It is READ ONLY toward Apollo, per
 Jack: "do not edit anything in apollo at all ever / unless i say so." Never add a write there.
 A Sequence builder (v54, beta, Prompts > Sequence builder, `src/seqbuild.js`) turns one or more angles (e.g. CSP + licensing) into a whole sequence: a step shape (preset or copied from a live sequence) with a generated prompt per email step for its touchpoint, saved as a local draft. Create in Apollo is built but SWITCHED OFF (`CREATE_ENABLED = false`): it builds and checks the exact `apollo_sequences_create` payload (always inactive, nobody enrolled) and logs "Sequence prepared, not sent". Turning it on needs `apollo_sequences_create` in the manifest and Jack's explicit OK. The Generator (v51) has an A/B pair (B = A with one setting changed, saved as two linked drafts), whole or section-by-section editing of the generated prompt, a custom word range, a folded Subject, Refresh from Apollo beside Start from, and no "Anything else for the AI". The left menu collapses to icons. The Generator (v50) is laid out for reading: setup sections on the left, the generated version wider on the right with a header that stays at the top (summary chips plus actions) and prompts in normal wrapped type.
-Published as a private claude.ai Artifact, "Sequence Hygiene"
+Published as a private claude.ai Artifact, "Sequence Control" (renamed from Sequence Hygiene in v56)
 (https://claude.ai/artifact/BJKUzohgPfJYEeA5XJRdJa). `sequence-hygiene/README.md`
 is the full description; read it before changing anything.
 

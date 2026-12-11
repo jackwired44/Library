@@ -1,4 +1,4 @@
-// Sequence Hygiene: page state, run orchestration and rendering.
+// Sequence Control: page state, run orchestration and rendering.
 (function () {
   const R = window.SH_RULES, C = window.SH_COLLECT, D = window.SH_CONFIG.DEFAULTS, P = window.SH_PROMPTS, G = window.SH_GEN, SB = window.SH_SEQBUILD;
   // If Apollo ever reports a credit spend from one of our calls, every collector stops Apollo reads and this banner says so.
@@ -250,7 +250,7 @@
   }
   function actorPicker() {
     const people = team();
-    return `<div class="scrim"></div><div class="confirm actor-pick" role="dialog" aria-modal="true" aria-label="Who is using Sequence Hygiene"><h2>Who's using Sequence Hygiene?</h2>
+    return `<div class="scrim"></div><div class="confirm actor-pick" role="dialog" aria-modal="true" aria-label="Who is using Sequence Control"><h2>Who's using Sequence Control?</h2>
       <p class="muted">Every check and every change to Apollo is saved to History under this name. You can switch at the bottom left.</p>
       <div class="actor-btns">${people.map((p) => `<button class="btn lg" data-act="set-actor" data-id="${esc(p.id)}" data-name="${esc(p.name)}">${esc(p.name)}</button>`).join("")}</div>
       ${S.actor ? `<div class="card-foot"><button class="btn ghost" data-act="actor-cancel">Cancel</button></div>` : ""}</div>`;
@@ -1065,8 +1065,8 @@
   const isOut = (p) => OUT_HERE(p.targetStatus) || isRemoved(p.uid);
   function outEntry(p) {
     const lg = S.actionLog.filter((l) => l.ok && l.uid === p.uid && l.action.startsWith("removed (")).pop();
-    if (lg && !OUT_HERE(p.targetStatus)) return { uid: p.uid, name: p.name, company: p.company, email: p.email, link: p.link, status: lg.action === "removed (remove)" ? "removed" : "finished", reason: `${lg.action === "removed (remove)" ? "Removed" : "Finished"} by Sequence Hygiene${lg.reason ? `: ${lg.reason}` : ""}`, at: lg.at, step: p.targetStep, here: true };
-    return { uid: p.uid, name: p.name, company: p.company, email: p.email, link: p.link, status: p.targetStatus || (lg ? "finished" : "out"), reason: p.targetReason || (lg ? "Finished by Sequence Hygiene" : ""), at: p.targetFinishedAt || (lg && lg.at) || null, step: p.targetStep, here: true };
+    if (lg && !OUT_HERE(p.targetStatus)) return { uid: p.uid, name: p.name, company: p.company, email: p.email, link: p.link, status: lg.action === "removed (remove)" ? "removed" : "finished", reason: `${lg.action === "removed (remove)" ? "Removed" : "Finished"} by Sequence Control${lg.reason ? `: ${lg.reason}` : ""}`, at: lg.at, step: p.targetStep, here: true };
+    return { uid: p.uid, name: p.name, company: p.company, email: p.email, link: p.link, status: p.targetStatus || (lg ? "finished" : "out"), reason: p.targetReason || (lg ? "Finished by Sequence Control" : ""), at: p.targetFinishedAt || (lg && lg.at) || null, step: p.targetStep, here: true };
   }
   function applyProgress(n) {
     S.applying.done += n;
@@ -1088,7 +1088,7 @@
       if (kind === "removeHere") {
         for (const mode of ["remove", "stop"]) {
           for (const b of batches(pl.removeHere.filter((x) => x.mode === mode), 50)) {
-            try { await C.removeOrStop(col, b.map((x) => x.contactId), meta.targetId, mode, typed || "Sequence Hygiene: contact already made or blocked"); record(b, `removed (${mode})`, true, ""); }
+            try { await C.removeOrStop(col, b.map((x) => x.contactId), meta.targetId, mode, typed || "Sequence Control: contact already made or blocked"); record(b, `removed (${mode})`, true, ""); }
             catch (e) { record(b, `removed (${mode})`, false, e.message); }
             applyProgress(b.length);
           }
@@ -1207,7 +1207,7 @@
     const seq = (S.sequences || {})[sk.seqId] || { name: sk.seqId };
     const col = new C.Collector({ mcp: S.mcp, store: S.store, cfg: S.cfg });
     const rules = skipRules();
-    const reasonFor = (it) => sk.note.trim() || ((rules && rules.by.get(it.contactId)) || {}).reason || (kind === "skipRemove" ? "Removed from Sequence Hygiene" : "");
+    const reasonFor = (it) => sk.note.trim() || ((rules && rules.by.get(it.contactId)) || {}).reason || (kind === "skipRemove" ? "Removed from Sequence Control" : "");
     const logStart = sk.log.length;
     const log = (it, action, ok, msg) => sk.log.push({ at: new Date().toISOString(), name: it.name, contactId: it.contactId, step: it.step, typeLabel: it.typeLabel, action, ok, msg: msg || "", reason: reasonFor(it) });
     const doneIds = new Set();
@@ -1238,7 +1238,7 @@
       for (let b = 0; b < people.length; b += 50) {
         const batch = people.slice(b, b + 50);
         try {
-          await C.removeOrStop(col, batch.map((x) => x.contactId), sk.seqId, mode, sk.note.trim() || "Removed from Sequence Hygiene");
+          await C.removeOrStop(col, batch.map((x) => x.contactId), sk.seqId, mode, sk.note.trim() || "Removed from Sequence Control");
           for (const it of batch) { log(it, mode === "stop" ? "Finished in sequence" : "Removed from sequence", true); for (const t of items) if (t.contactId === it.contactId) doneIds.add(t.id); }
         } catch (e) {
           if (e instanceof C.BudgetHit) { sk.err = `Stopped at Apollo's hourly limit. Run it again after ${new Date(e.resumeAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.`; break; }
@@ -1254,7 +1254,7 @@
       if (S.result && S.data && S.data.meta.targetId === sk.seqId) {
         for (const p of S.result.people) {
           const id = p.targetContactId || p.apolloId;
-          if (gone.has(id)) S.actionLog.push({ at: new Date().toISOString(), uid: p.uid, name: p.name, contactId: id, action: `removed (${mode})`, ok: true, msg: "From Skip steps", reason: sk.note.trim() || "Removed from Sequence Hygiene (Skip steps)", mailbox: p.targetMailbox });
+          if (gone.has(id)) S.actionLog.push({ at: new Date().toISOString(), uid: p.uid, name: p.name, contactId: id, action: `removed (${mode})`, ok: true, msg: "From Skip steps", reason: sk.note.trim() || "Removed from Sequence Control (Skip steps)", mailbox: p.targetMailbox });
         }
         await saveDecisions();
       }
@@ -1325,7 +1325,7 @@
     const conns = C.MANIFEST.map((m) => { const st = connState(m.server); return `<li><span class="dot d-${st.key}"></span>${esc(CONNECTOR_INFO[m.server].short)}<span class="conn-st">${esc(st.label)}</span></li>`; }).join("")
       + (() => { const st = trellusState(); return `<li title="${esc(st.title)}"><span class="dot d-${st.key}"></span>Trellus<span class="conn-st">${esc(st.label)}</span></li>`; })();
     const needAllow = !S.demo && C.MANIFEST.some((m) => connState(m.server).key === "ask");
-    return `<aside class="side"><div class="brand"><span class="mark" aria-hidden="true">${icon("check")}</span><div class="brand-t"><div class="title">Sequence Hygiene</div><div class="by">Wired CIO</div></div><button class="side-mini-btn" data-act="side-mini" aria-label="${S.sideMini ? "Expand the menu" : "Collapse the menu"}" title="${S.sideMini ? "Expand the menu" : "Collapse the menu to make the page wider"}" aria-expanded="${!S.sideMini}">${S.sideMini ? "»" : "«"}</button></div>
+    return `<aside class="side"><div class="brand"><span class="mark" aria-hidden="true">${icon("check")}</span><div class="brand-t"><div class="title">Sequence Control</div><div class="by">Wired CIO</div></div><button class="side-mini-btn" data-act="side-mini" aria-label="${S.sideMini ? "Expand the menu" : "Collapse the menu"}" title="${S.sideMini ? "Expand the menu" : "Collapse the menu to make the page wider"}" aria-expanded="${!S.sideMini}">${S.sideMini ? "»" : "«"}</button></div>
       <nav class="nav" aria-label="Main">${items.map((it) => it.group ? `<div class="nav-group">${esc(it.group)}</div>` : (([v, ic, label, badge, off]) => `<button class="nav-item ${S.view === v ? "on" : ""}" data-act="view" data-v="${v}" ${off ? "disabled" : ""} title="${esc(label)}">${icon(ic)}<span>${label}</span>${badge}</button>`)(it)).join("")}</nav>
       ${meta ? `<div class="side-run"><div class="eyebrow">Open check</div><div class="run-name">${esc(meta.targetName)}</div><div class="run-meta">${esc(runStatusText(meta))}</div></div>` : ""}
       <div class="side-conn"><button class="eyebrow src-toggle" data-act="toggle-sources" aria-expanded="${S.sourcesOpen}">Sources <span class="src-sum">${S.sourcesOpen ? "▾" : `▸ ${C.MANIFEST.filter((m) => connState(m.server).key === "ok").length}/${C.MANIFEST.length} on`}</span></button>${S.sourcesOpen ? `<ul>${conns}</ul>` : ""}${needAllow ? `<button class="btn sm block" data-act="allow-all">${icon("plug")}Allow all sources</button>` : ""}</div>
@@ -1811,7 +1811,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
     const past = (p.totals && p.totals.pastSequences) || [];
     const out = d.action === "remove" || d.action === "move";
     const seg = (sid, v) => `<div class="seg sm" role="group" aria-label="${esc(seqName(sid))}">${["keep", "finish", "remove"].map((c) => `<button class="seg-btn ${v === c ? "on" : ""} ${c === "remove" ? "seg-danger" : ""}" data-act="dother" data-uid="${esc(p.uid)}" data-sid="${esc(sid)}" data-v="${c}">${c === "keep" ? "Keep active" : c === "finish" ? "Finish" : "Remove"}</button>`).join("")}</div>`;
-    const done = (w) => `<span class="tag bad">${esc(w.label)} by Sequence Hygiene</span><div class="sub">${esc(fmtDate(w.at))}</div>`;
+    const done = (w) => `<span class="tag bad">${esc(w.label)} by Sequence Control</span><div class="sub">${esc(fmtDate(w.at))}</div>`;
     const wHere = writtenHere(p.uid);
     const hereChoice = wHere ? done(wHere) : out ? (d.mode === "remove" ? `<span class="tag bad">Will remove</span>` : `<span class="tag">Will finish</span>`) : `<span class="muted small">${esc(d.action ? ACTIONS[d.action] : "No decision yet")}</span>`;
     const here = `<tr class="here"><td><strong>${esc(S.data.meta.targetName)}</strong><div class="sub">This check</div></td><td>${enrollState(p.targetStatus, p.targetStep, p.targetReason ? esc(p.targetReason) : "")}</td><td>${hereChoice}</td><td>${others.length && !wHere ? `<button class="link" data-act="keep-only" data-uid="${esc(p.uid)}" data-sid="">Keep only here</button>` : ""}</td></tr>`;
@@ -3092,6 +3092,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
     ["v37", "Dec 8, 2026", ["Generator: How it closes is a choice under Tune: Open statement, Statement + question, Question (the default), Soft offer, or Propose a call. The rules panel shows the exact wording each one adds.", "Generator: Length is defined in words. Short is 50 to 70 words in two short paragraphs, Standard is 70 to 90 words in three, and both replace any word count the starting prompt sets. As is keeps the starting prompt's own limit and shows it, read from the prompt itself."]],
     ["v36", "Dec 8, 2026", ["Generator: Copy system prompt and Copy full user prompt buttons on the generated version, alongside Copy all.", "Generator: the generated version now shows read only. Edit opens edit mode: the subject and system prompt as text, and the user prompt by paragraph (edit, swap, remove, add) or as one block. Hand edits are what Copy and Save as draft use, and what the Generation audit records. Changing the angle or Tune doesn't overwrite them; Rebuild from settings drops them."]],
     ["v35", "Dec 8, 2026", ["Generator: a Generation audit under the Generator. Every time a version is saved as a draft or copied, an entry is kept with the date and time, who made it, what it was aimed at (each angle and its wording at the time), the starting prompt, the Tune settings, the subject, and the exact system and user prompts. Filter by what it was aimed at. Entries can't be edited or deleted."]],
+    ["v56", "Dec 11, 2026", ["Renamed Sequence Control (was Sequence Hygiene). Same link, same data; new Apollo stop reasons say Sequence Control."]],
     ["v55", "Dec 11, 2026", ["Sequence builder is simpler: one column in three numbered stages (What it's about, Steps, Check & prepare). Each step is one line (day, type, touchpoint and subject or note, wait). Click a step to edit it; only one opens at a time. From, Length, Close and the starting prompt fold under one line, saved drafts open from a dropdown, and ready-made shapes and copying a live sequence share one Start steps from menu."]],
     ["v54", "Dec 11, 2026", ["Sequence builder (beta), under Prompts: pick one or more areas (for example CSP transfer & billing plus M365 licensing review), a step shape (emails, calls and LinkedIn; email only; call led; or copy the steps and waits of a live sequence), and every email step gets its own prompt for its place in the sequence (first, second, third or final touchpoint). Edit any step's prompt by hand, add, move or remove steps with undo, and save it as a sequence draft.", "Create in Apollo is built but switched off in this beta. Prepare for Apollo checks the exact sequence Apollo would get (always switched off, nobody enrolled, LinkedIn notes within 300 characters), asks for a confirm tick and logs it to the Generation audit as Sequence prepared, not sent. Nothing reaches Apollo."]],
     ["v53", "Dec 11, 2026", ["Apollo credits: a second lock. Besides refusing every known credit tool, Apollo calls are now limited to the free tools this page lists, so a new credit tool can't slip through. If Apollo ever reports a credit spent anyway, every Apollo read stops for that check and a banner says which tool.", "Fewer Apollo calls: the duplicate-record lookup (same email, second Apollo record) is skipped when that person had none in the last 7 days. Anyone who has ever had a duplicate is looked up every time.", "Measured: a first check uses one Apollo call per person, one more per person with activity, and about 20 shared reads. Checking the same sequence again within the hour uses about 4."]],
@@ -3143,9 +3144,9 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
   }
   function startHere(id) {
     const set = ZIP_SETS.find((z) => z.id === id);
-    return `# Sequence Hygiene: start here
+    return `# Sequence Control: start here
 
-This zip is the source of Sequence Hygiene (${set.label.toLowerCase()}), downloaded from its Documentation tab on ${new Date().toISOString().slice(0, 10)}.
+This zip is the source of Sequence Control (${set.label.toLowerCase()}), downloaded from its Documentation tab on ${new Date().toISOString().slice(0, 10)}.
 It is Jack's private tool for checking live Apollo sequences against Apollo, HubSpot, Echo, Switchboard and Outlook before outreach.
 ${id === "whole" ? "" : `\nThis is a partial zip, for reading and editing one area. It will not build on its own: build.js needs every file in src/. Download "Whole build" to rebuild.\n`}
 ## For the new Claude Code session
@@ -3189,7 +3190,7 @@ ${["START-HERE.md", ...zipFiles(id).map((f) => f.name)].map((n) => `- ${n}`).joi
     return `<div class="docs">
       <nav class="card doc-toc" aria-label="On this page"><div class="eyebrow">On this page</div>${toc.map(([id, l]) => `<a href="#doc-${id}" data-act="doc-jump" data-id="doc-${id}">${esc(l)}</a>`).join("")}</nav>
       <div class="doc-body">
-      ${sec("what", "What it is", `<p>Sequence Hygiene cleans live Apollo sequences. Pick a sequence and every live contact in it, and their company, is checked against Apollo, HubSpot, Echo, Switchboard and Outlook. Each person lands in a bucket with the reason, you decide Finish or Keep, and nothing is written to Apollo until you confirm a list naming every person affected.</p>
+      ${sec("what", "What it is", `<p>Sequence Control cleans live Apollo sequences. Pick a sequence and every live contact in it, and their company, is checked against Apollo, HubSpot, Echo, Switchboard and Outlook. Each person lands in a bucket with the reason, you decide Finish or Keep, and nothing is written to Apollo until you confirm a list naming every person affected.</p>
         <p>It also holds the prompt library for your sequences' AI emails and a generator to aim those prompts at a product line or Wired CIO service.</p>
         <ul class="doc-facts"><li><strong>0</strong><span>Apollo credits used</span></li><li><strong>${R.RULES.length}</strong><span>rules (${R.RULES.length - disabled.size} on)</span></li><li><strong>${C.MANIFEST.length}</strong><span>connected sources</span></li><li><strong>Private</strong><span>to your claude.ai account</span></li></ul>`)}
       ${sec("screens", "Screens", `<dl class="doc-dl">${screens.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>`)}
