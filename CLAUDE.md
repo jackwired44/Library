@@ -10053,3 +10053,46 @@ Regression: list-match 17/17, month-lists 40/40, list-cutoff 21/21,
 apollo-read-only 59/59, apollo-push 33/33, vendor-dq 50/50, isolation
 26/26, qualification 72/72, grade-fixes 27/27, audit-rules 43/43,
 smart-rules 53/53, refresher 49/49.
+
+### 2026-12-11: Lists, second pass — one primary action per row; Prompts hidden
+
+Per Jack: **"Clean up lists still"**, then **"get rid of prompts tab here"**
+with the reason — **"this is just the scanner and vault basiclly going
+forward"**.
+
+**Six buttons a card was the remaining noise.** Every row now carries ONE
+primary action, the download, and a **⋯ menu** holding Rename, Move to
+folder, Pick sequence, Compare with sequence, Push names & notes, Tags &
+cycle, Cycle now and Delete — the row-actions pattern HubSpot and Apollo
+use. **Nothing was removed; it is one click further away.** The menu reuses
+`.filter-wrap`/`.filter-pop`/`.filter-pop-backdrop` rather than inventing a
+second popover pattern, with one new `.menu-item` rule.
+
+The "skips N already in a sequence" note moved to the LEFT of the download
+button, so the button itself is the last thing on the row and the count you
+get is never separated from the button you press. The Month & year panel's
+three-line explanation became one line with the rest on hover.
+
+**Prompts is hidden, not deleted** — Archive's own "▸ Retired tabs" toggle,
+the same shape Leads already uses for Reps and Sequence Scanner, and the
+same rule Jack set on 2026-10-29 ("do not delete them, but instead just
+hide them"). The view, its store, its seeds and its 29-check suite are all
+untouched; bringing it back is one line in `NAV_GROUPS`. `prompts-live`
+opens the toggle first and still passes in full.
+
+**Flagged, not done:** "just the scanner and vault going forward" would
+also put **Apollo rules** behind that toggle, but Jack named only Prompts,
+so only Prompts moved. Say the word.
+
+Seven locators updated across five suites — all of them "the control moved
+behind ⋯", none of them a changed assertion: `campaign-lists-live` (Tags &
+cycle ×2, Cycle now), `list-apollo-live` (Pick sequence, Compare ×4, via
+one shared `openMenu()` helper), `list-delete-live` (Delete ×2 — and its
+menu lookup had to be scoped to the sandboxed FRAME, not the page, since
+that suite runs the app inside an iframe on purpose), `list-folders-live`
+(the move menu), `prompts-live` (the retired toggle).
+
+Verified: list-folders-live 35/35, list-delete-live 9/9,
+campaign-lists-live 11/11, list-apollo-live 56/56, prompts-live 29/29,
+apollo-rules-live 6/6, list-hide-live 20/20, add-to-list-live 9/9,
+month-lists-live 22/22, list-cutoff-live 19/19, all-leads 54/54.

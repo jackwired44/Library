@@ -146,6 +146,8 @@ export default function ListsView({ lists, loading, error, onRename, onDelete, o
   const [newFolderFor, setNewFolderFor] = useState<string | null>(null);
   const [folderDraft, setFolderDraft] = useState("");
   const [renamingFolder, setRenamingFolder] = useState<string | null>(null);
+  /** Which list's ⋯ menu is open. */
+  const [menuFor, setMenuFor] = useState<string | null>(null);
   // Every folder in use, for the move menus. Built from ALL lists, not the
   // filtered view, so a search never hides a folder you want to move into.
   const folderNames = useMemo(() => allFolderNames(lists), [lists]);
@@ -267,10 +269,9 @@ export default function ListsView({ lists, loading, error, onRename, onDelete, o
         <div className="panel" aria-label="Month and year lists" style={{ padding: "10px 14px", marginBottom: 12 }}>
           <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
             <b>Month &amp; year lists</b>
-            <span className="muted" style={{ fontSize: 12.5 }}>
-              {monthListCount > 0 ? `${monthListCount} on file · ` : ""}
-              one per product line for each month AND each year, plus a Bad Leads list for each.
-              They keep building by themselves as later uploads land.
+            <span className="muted" style={{ fontSize: 12.5 }}
+              title="One list per product line for each month and each year, plus a Bad Leads list for each. They keep building by themselves as later uploads land, and a rebuild never duplicates or overwrites one.">
+              {monthListCount > 0 ? `${monthListCount} on file · ` : ""}one per product line, per month and year · they keep building themselves
             </span>
             <button className="btn btn-sm btn-secondary" style={{ marginLeft: "auto" }}
               onClick={() => {
@@ -445,29 +446,11 @@ export default function ListsView({ lists, loading, error, onRename, onDelete, o
                         and Mark-as-sent are gone from this page; the Apollo
                         standing still shows, and a download still stamps
                         sentAt so later lists skip those leads. */}
-                    {list.rows.length > 0 && storedLeadsOf(list).length > 0 && (
-                      <button onClick={() => setPushOpen((cur) => (cur === list.id ? null : list.id))}
-                        aria-label={`Push ${list.name} names and notes to Apollo`}
-                        title="Fix contacts whose last name never came over, and overwrite their Apollo Note with the scanned one. Shows what would change before anything is written."
-                        className="btn btn-sm btn-secondary">
-                        ⬆ Push names &amp; notes{pushOpen === list.id ? " ▾" : ""}
-                      </button>
-                    )}
-                    {onUpdateMeta && (
-                      <button onClick={() => setPickingId(pickingId === list.id ? null : list.id)} aria-label={`Pick sequence for ${list.name}`}
-                        title="Pick the Apollo sequence this list is for (search by name). Also sets the campaign name."
-                        style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 8, padding: "6px 12px" }}>
-                        🔗 {list.targetSequence ? "Change sequence" : "Pick sequence"}
-                      </button>
-                    )}
-                    {list.targetSequence && (
-                      <button onClick={() => setComparingId(comparingId === list.id ? null : list.id)} aria-label={`Compare ${list.name} with its sequence`}
-                        aria-pressed={comparingId === list.id}
-                        title={`Side by side with ${list.targetSequence}: who got added, who didn't, and why`}
-                        style={{ background: comparingId === list.id ? "var(--brand-subtle, #E3F3F1)" : "var(--surface)", border: "1px solid var(--border)", borderRadius: 8, padding: "6px 12px" }}>
-                        ⇄ Compare with sequence
-                      </button>
-                    )}
+                    {/* 12/11, per Jack ("clean up lists still"): ONE primary
+                        action on the row — the download — and everything else
+                        behind ⋯, the row-actions pattern HubSpot and Apollo
+                        use. Six buttons a card was the remaining noise; none
+                        of them is gone, they are one click further away. */}
                     {(() => {
                       const rows = downloadRows(list);
                       const n = rows.length;
@@ -479,30 +462,20 @@ export default function ListsView({ lists, loading, error, onRename, onDelete, o
                       // anything skipped is a separate plain note.
                       return (
                         <span style={{ display: "inline-flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                          <button onClick={() => download(list)} disabled={!n} aria-label={`Download ${list.name}`}
-                            title="Downloading marks these leads as sent to Apollo, so later lists skip them."
-                            style={{ background: "#2CC295", color: "#081E22", border: "none", borderRadius: 8, padding: "6px 12px", fontWeight: 700, opacity: n ? 1 : 0.5 }}>
-                            ⬇ Download {n.toLocaleString()} lead{n === 1 ? "" : "s"}
-                          </button>
                           {(active > 0 || sentOther > 0) && (
                             <span className="muted" data-download-skipped style={{ fontSize: 12 }}
                               title="Not in the file but still on the list. Change it in the list's settings below, or tick Include on a row.">
                               skips {[active ? `${active.toLocaleString()} already in a sequence` : "", sentOther ? `${sentOther.toLocaleString()} sent from another list` : ""].filter(Boolean).join(" · ")}
                             </span>
                           )}
+                          <button onClick={() => download(list)} disabled={!n} aria-label={`Download ${list.name}`}
+                            title="Downloading marks these leads as sent to Apollo, so later lists skip them."
+                            style={{ background: "#2CC295", color: "#081E22", border: "none", borderRadius: 8, padding: "6px 12px", fontWeight: 700, opacity: n ? 1 : 0.5 }}>
+                            ⬇ Download {n.toLocaleString()} lead{n === 1 ? "" : "s"}
+                          </button>
                         </span>
                       );
                     })()}
-                    {onUpdateMeta && (
-                      <select className="field" aria-label={`Move ${list.name} to a folder`} value=""
-                        title="Move this list into a folder. You can also drag the card onto a folder, or onto the bin to delete it."
-                        onChange={(e) => { moveTo(list, e.target.value); e.currentTarget.value = ""; }}>
-                        <option value="">📁 Move to…</option>
-                        {(list.folder || "").trim() && <option value={UNFILED}>{UNFILED}</option>}
-                        {folderNames.filter((f) => f !== (list.folder || "").trim()).map((f) => <option key={f} value={f}>{f}</option>)}
-                        <option value={NEW_FOLDER}>＋ New folder…</option>
-                      </select>
-                    )}
                     {newFolderFor === list.id && (
                       <input autoFocus className="field" aria-label={`New folder name for ${list.name}`}
                         placeholder="New folder name…" value={folderDraft}
@@ -521,10 +494,57 @@ export default function ListsView({ lists, loading, error, onRename, onDelete, o
                         }}
                         style={{ width: 170 }} />
                     )}
-                    <button onClick={() => startRename(list)} className="btn btn-sm btn-secondary">Rename</button>
-                    {onUpdateMeta && <button onClick={() => setEditingId(editing ? null : list.id)} aria-label={`Campaign settings for ${list.name}`} style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 8, padding: "6px 12px" }}>🏷 Tags & cycle</button>}
-                    {onCycle && isCampaignList(list) && list.status !== "cycled" && list.rows.length > 0 && <button onClick={() => onCycle(list.id)} style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 8, padding: "6px 12px" }}>↻ Cycle now</button>}
-                    <button onClick={() => handleDelete(list)} style={{ background: "var(--surface)", color: "#B5443B", border: "1px solid #F0C6C1", borderRadius: 8, padding: "6px 12px" }}>Delete</button>
+                    <span className="filter-wrap">
+                      <button className="filter-btn" aria-label={`Actions for ${list.name}`}
+                        aria-expanded={menuFor === list.id}
+                        onClick={() => setMenuFor(menuFor === list.id ? null : list.id)}
+                        title="Rename, move, sequence, tags and delete">⋯</button>
+                      {menuFor === list.id && (<>
+                        <div className="filter-pop-backdrop" onClick={() => setMenuFor(null)} />
+                        <div className="filter-pop" role="menu" aria-label={`Actions for ${list.name}`}
+                          style={{ right: 0, minWidth: 210, padding: 6 }}>
+                          <button className="menu-item" onClick={() => { setMenuFor(null); startRename(list); }}>Rename list</button>
+                          {onUpdateMeta && (
+                            <label className="menu-item" style={{ display: "block" }}>
+                              <span style={{ display: "block", fontSize: 11, color: "var(--muted)", marginBottom: 2 }}>Move to folder</span>
+                              <select className="field" aria-label={`Move ${list.name} to a folder`} value="" style={{ width: "100%" }}
+                                onChange={(e) => { const v = e.target.value; e.currentTarget.value = ""; setMenuFor(null); moveTo(list, v); }}>
+                                <option value="">Choose…</option>
+                                {(list.folder || "").trim() && <option value={UNFILED}>{UNFILED}</option>}
+                                {folderNames.filter((f) => f !== (list.folder || "").trim()).map((f) => <option key={f} value={f}>{f}</option>)}
+                                <option value={NEW_FOLDER}>＋ New folder…</option>
+                              </select>
+                            </label>
+                          )}
+                          {onUpdateMeta && (
+                            <button className="menu-item" aria-label={`Pick sequence for ${list.name}`}
+                              onClick={() => { setMenuFor(null); setPickingId(pickingId === list.id ? null : list.id); }}>
+                              🔗 {list.targetSequence ? "Change sequence" : "Pick sequence"}
+                            </button>
+                          )}
+                          {list.targetSequence && (
+                            <button className="menu-item" aria-label={`Compare ${list.name} with its sequence`}
+                              onClick={() => { setMenuFor(null); setComparingId(comparingId === list.id ? null : list.id); }}>
+                              ⇄ Compare with sequence
+                            </button>
+                          )}
+                          {list.rows.length > 0 && storedLeadsOf(list).length > 0 && (
+                            <button className="menu-item" aria-label={`Push ${list.name} names and notes to Apollo`}
+                              onClick={() => { setMenuFor(null); setPushOpen((cur) => (cur === list.id ? null : list.id)); }}>
+                              ⬆ Push names &amp; notes
+                            </button>
+                          )}
+                          {onUpdateMeta && (
+                            <button className="menu-item" aria-label={`Campaign settings for ${list.name}`}
+                              onClick={() => { setMenuFor(null); setEditingId(editing ? null : list.id); }}>🏷 Tags &amp; cycle</button>
+                          )}
+                          {onCycle && isCampaignList(list) && list.status !== "cycled" && list.rows.length > 0 && (
+                            <button className="menu-item" onClick={() => { setMenuFor(null); onCycle(list.id); }}>↻ Cycle now</button>
+                          )}
+                          <button className="menu-item danger" onClick={() => { setMenuFor(null); handleDelete(list); }}>Delete list</button>
+                        </div>
+                      </>)}
+                    </span>
                   </div>
                 </div>
 

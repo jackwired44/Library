@@ -154,12 +154,22 @@ const NAV_GROUPS: {
       { key: "cleaner", label: "Sequence Scanner" },
     ],
   } },
+  // 12/11, per Jack: "get rid of prompts tab here", with the reason —
+  // "this is just the scanner and vault basiclly going forward". Hidden,
+  // not deleted, his own rule from 2026-10-29 ("do not delete them, but
+  // instead just hide them"): the view, its store and its suite are all
+  // untouched, so bringing it back is moving one line.
   { title: "Archive", items: [
     { key: "lists", label: "Lists" },
     { key: "history", label: "History" },
-    { key: "prompts", label: "Prompts" },
     { key: "rules", label: "Apollo rules" },
-  ] },
+  ], retired: {
+    label: "Retired tabs",
+    title: "Prompts: kept but hidden.",
+    items: [
+      { key: "prompts", label: "Prompts" },
+    ],
+  } },
 ];
 
 

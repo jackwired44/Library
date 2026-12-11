@@ -54,13 +54,15 @@ const ok = (n, c, d = '') => { c ? (pass++, console.log('  ok   ' + n)) : (fail+
   const card = f.locator('[aria-label="List Doomed list"]');
   ok('two lists exist', await card.count() === 1 && await f.locator('[aria-label="List Kept list"]').count() === 1);
 
-  await card.locator('button', { hasText: 'Delete' }).click(); await sleep(300);
+  await card.locator('button[aria-label^="Actions for"]').click(); await sleep(250);
+  await f.locator('.menu-item', { hasText: 'Delete list' }).click(); await sleep(300);
   const box = f.locator('[role=alertdialog][aria-label="Confirm"]');
   ok('Delete asks in the page instead of the blocked popup', await box.count() === 1 && /Delete the list "Doomed list"/.test(await box.innerText()));
   await box.locator('[data-act="cancel"]').click(); await sleep(300);
   ok('Cancel keeps the list', await card.count() === 1 && await box.count() === 0);
 
-  await card.locator('button', { hasText: 'Delete' }).click(); await sleep(300);
+  await card.locator('button[aria-label^="Actions for"]').click(); await sleep(250);
+  await f.locator('.menu-item', { hasText: 'Delete list' }).click(); await sleep(300);
   await box.locator('[data-act="ok"]').click(); await sleep(600);
   ok('confirming deletes the list', await card.count() === 0);
   ok('the other list is untouched', await f.locator('[aria-label="List Kept list"]').count() === 1);

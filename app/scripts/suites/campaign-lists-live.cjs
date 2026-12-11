@@ -48,7 +48,8 @@ const ok = (n, c, d = '') => { c ? (pass++, console.log('  ok   ' + n)) : (fail+
   ok('each list shows its created date', /created \d/.test(await card('October push').innerText()));
 
   // Tags, campaign and a 45-day cycle on the first list.
-  await card('October push').locator('button', { hasText: 'Tags & cycle' }).click(); await sleep(200);
+  await card('October push').locator('button[aria-label="Actions for October push"]').click(); await sleep(250);
+  await page.locator('button[aria-label="Campaign settings for October push"]').click(); await sleep(250);
   await card('October push').locator('input[aria-label="Campaign"]').fill('Q4 M365');
   await card('October push').locator('input[aria-label="Tags"]').fill('m365, q4, M365');
   await card('October push').locator('select[aria-label="Cycle after"]').selectOption('45'); await sleep(300);
@@ -58,7 +59,8 @@ const ok = (n, c, d = '') => { c ? (pass++, console.log('  ok   ' + n)) : (fail+
   ok('campaign, tags (deduped) and the cycle date show', /campaign Q4 M365/.test(t) && /cycles in 45d/.test(t) && (t.match(/\bm365\b/gi) || []).length >= 1 && !/M365\s*\n\s*M365/.test(t), t.slice(0, 300));
 
   // Second list becomes a campaign too, so both leads are on two live campaigns.
-  await card('Licensing follow-up').locator('button', { hasText: 'Tags & cycle' }).click(); await sleep(200);
+  await card('Licensing follow-up').locator('button[aria-label="Actions for Licensing follow-up"]').click(); await sleep(250);
+  await page.locator('button[aria-label="Campaign settings for Licensing follow-up"]').click(); await sleep(250);
   await card('Licensing follow-up').locator('select[aria-label="Cycle after"]').selectOption('60'); await sleep(400);
   await card('October push').locator('button[title="Expand"]').click(); await sleep(400);
   t = await card('October push').innerText();
@@ -72,7 +74,8 @@ const ok = (n, c, d = '') => { c ? (pass++, console.log('  ok   ' + n)) : (fail+
   await page.locator('select[aria-label="Filter by tag"]').selectOption(''); await sleep(300);
 
   // Cycle now.
-  await card('October push').locator('button', { hasText: 'Cycle now' }).click(); await sleep(800);
+  await card('October push').locator('button[aria-label="Actions for October push"]').click(); await sleep(250);
+  await page.locator('.menu-item', { hasText: 'Cycle now' }).click(); await sleep(800);
   t = await page.locator('main').innerText();
   ok('cycling makes a new dated list for the campaign', /Q4 M365 — \d{4}-\d{2}-\d{2}/.test(t), t.slice(0, 400));
   ok('  the old list is kept, marked cycled', /October push[\s\S]{0,200}cycled/.test(t));

@@ -2708,3 +2708,16 @@ details.panel.fold[open] > summary.fold-head::before { content: "▾"; }
   display: inline-block; font-weight: 600; font-size: 12.5px; border: 1px solid var(--border);
   border-radius: 7px; padding: 5px 9px; white-space: nowrap;
 }
+
+
+/* Row-actions menu (Lists ⋯), 2026-12-11. Sits inside .filter-wrap and
+   reuses .filter-pop's positioning and backdrop, so a new popover pattern
+   is not invented for it. */
+.menu-item {
+  display: block; width: 100%; text-align: left;
+  background: transparent; border: none; border-radius: 8px;
+  padding: 7px 10px; font-size: 13px; color: var(--ink); cursor: pointer;
+}
+.menu-item:hover { background: var(--bg-hover, var(--surface-sunken)); }
+.menu-item.danger { color: #B5443B; }
+.menu-item.danger:hover { background: #FBEAE8; }

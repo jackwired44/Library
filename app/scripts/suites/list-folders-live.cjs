@@ -107,6 +107,7 @@ const SEED = [
   ok('opening it brings them back', (await nov.innerText()).includes('Nov 2026 — M365 / Azure'));
 
   /* ---- the move menu creates a folder (and is the keyboard path) ---- */
+  await p.locator('button[aria-label="Actions for Hand-built campaign"]').click(); await p.waitForTimeout(250);
   await p.selectOption('select[aria-label="Move Hand-built campaign to a folder"]', '\u0000new');
   await p.waitForTimeout(400);
   const field = p.locator('input[aria-label="New folder name for Hand-built campaign"]');

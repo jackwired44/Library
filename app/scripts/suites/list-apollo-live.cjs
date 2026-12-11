@@ -87,6 +87,12 @@ const ok = (n, c, d = '') => { c ? (pass++, console.log('  ok   ' + n)) : (fail+
   await strip.locator('button').click(); await sleep(500);
 
   await nav('Lists');
+  // 2026-12-11: the per-list controls sit behind the row ⋯ menu now
+  // ("clean up lists still"). One click further away; nothing else changed.
+  const openMenu = async () => {
+    await card().locator('button[aria-label="Actions for Call list"]').click();
+    await sleep(250);
+  };
   console.log('\n== before the check ==');
   let head = (await card().innerText()).replace(/\s+/g, ' ');
   ok('the list header sums up where its leads stand', /Apollo: 3 not checked · 1 not in All leads/.test(head), head.slice(0, 300));
@@ -131,7 +137,8 @@ const ok = (n, c, d = '') => { c ? (pass++, console.log('  ok   ' + n)) : (fail+
   // Per Jack: "pull up a certain sequence … with the list here side by side
   // to see which leads got added and which didnt so i can note why".
   console.log('\n== the list beside its Apollo sequence ==');
-  await card().locator('button[aria-label="Pick sequence for Call list"]').click(); await sleep(300);
+  await openMenu();
+  await page.locator('button[aria-label="Pick sequence for Call list"]').first().click(); await sleep(300);
   const picker = page.locator('[aria-label="Pick sequence for Call list"]').last();
   await picker.locator('input[aria-label="Sequence name"]').fill('Jack Main');
   await picker.locator('button', { hasText: 'Search Apollo' }).click(); await sleep(800);
@@ -177,7 +184,7 @@ const ok = (n, c, d = '') => { c ? (pass++, console.log('  ok   ' + n)) : (fail+
   ok('the comparison downloads with the reason and your note', /Why Not Added/.test(ctext) && /Not in Apollo as a contact/.test(ctext) && /domain bounced in Apollo/.test(ctext), ctext.slice(0, 400));
   await page.reload(); await sleep(1500);
   await nav('Lists');
-  await card().locator('button[aria-label="Compare Call list with its sequence"]').click(); await sleep(400);
+  await openMenu(); await page.locator('button[aria-label="Compare Call list with its sequence"]').first().click(); await sleep(400);
   ok('the sequence and your note survive a reload', await page.locator('input[aria-label="Note for NEW CO"]').inputValue() === 'domain bounced in Apollo');
   await page.fill('input[aria-label="Search lists"]', 'jack main'); await sleep(300);
   ok('lists can be searched by sequence / campaign name', await card().count() === 1);
@@ -187,7 +194,7 @@ const ok = (n, c, d = '') => { c ? (pass++, console.log('  ok   ' + n)) : (fail+
   ok('only read tools were ever called', calls2.every(c => /contacts_search|emailer_campaigns_search/.test(c.tool)));
 
   await page.fill('input[aria-label="Search lists"]', ''); await sleep(300);
-  await card().locator('button[aria-label="Compare Call list with its sequence"]').click(); await sleep(300);
+  await openMenu(); await page.locator('button[aria-label="Compare Call list with its sequence"]').first().click(); await sleep(300);
   await card().locator('button[title="Expand"]').click(); await sleep(300);
 
   console.log('\n== ready for a sequence only ==');
@@ -227,7 +234,7 @@ const ok = (n, c, d = '') => { c ? (pass++, console.log('  ok   ' + n)) : (fail+
   // need to it catch the already added ones for the future".
   console.log('\n== sent to Apollo: remembered for the future ==');
   ok('downloading stamps the leads as sent', /\d+ sent to Apollo/.test(await card().locator('[data-sent-summary]').innerText()));
-  await card().locator('button[aria-label="Compare Call list with its sequence"]').click(); await sleep(500);
+  await openMenu(); await page.locator('button[aria-label="Compare Call list with its sequence"]').first().click(); await sleep(500);
   const cmp2 = page.locator('[aria-label="Compare Call list with Jack Main Sequence"]');
   const sum2 = (await cmp2.innerText()).replace(/\s+/g, ' ');
   ok('the compare counts a sent lead as added', /4 of 4 added · 0 not added/.test(sum2) && /2 sent, not seen in the sequence/.test(sum2), sum2.slice(0, 200));
@@ -242,7 +249,7 @@ const ok = (n, c, d = '') => { c ? (pass++, console.log('  ok   ' + n)) : (fail+
   const re2 = (await page.evaluate(() => window.__calls)).filter(c => c.tool.endsWith('contacts_search')).map(c => c.args.q_keywords);
   ok('  re-check looks up just that lead', re2.length === 1 && re2[0] === 'nia@new.com', JSON.stringify(re2));
   ok('  and once re-checked the flag clears', await card().locator('[data-stale-chip]').count() === 0 && await cmp2.locator('[data-stale-banner]').count() === 0);
-  await card().locator('button[aria-label="Compare Call list with its sequence"]').click(); await sleep(300);
+  await openMenu(); await page.locator('button[aria-label="Compare Call list with its sequence"]').first().click(); await sleep(300);
   // A second list with the same people: its download skips anyone already sent.
   await nav('Main Scanner');
   await page.locator('button:has-text("Start over")').first().click().catch(() => {}); await sleep(800);

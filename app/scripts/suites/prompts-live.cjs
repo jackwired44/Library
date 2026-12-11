@@ -23,6 +23,13 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await page.goto(BASE);
   await page.fill('input[aria-label="Email"]', 'jack@wiredcio.com'); await page.fill('input[type=password]', 'changeme');
   await page.click('button:has-text("Unlock")'); await sleep(900);
+  // 2026-12-11: Prompts moved behind Archive's "Retired tabs" toggle, per
+  // Jack ("get rid of prompts tab here" / "this is just the scanner and
+  // vault basiclly going forward"). Kept, not deleted, so this suite still
+  // covers it in full — it just has to open the toggle first, the same way
+  // the retired-scanner suites do.
+  await page.locator('button[aria-label="Retired tabs in Archive"][aria-expanded="false"]').click().catch(() => {});
+  await sleep(300);
   await page.locator('aside button:has-text("Prompts")').first().click(); await sleep(500);
 
   ok('prompts tab opens', await page.locator('h2:has-text("Prompts")').count() === 1);
