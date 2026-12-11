@@ -100,45 +100,56 @@ const mock = () => {
   await pg.click("button[data-act='prm-sync']"); await pg.waitForSelector(".toast:has-text('Read')", { timeout: 10000 });
   await nav("Sequence builder"); await pg.waitForSelector(".sb-shell");
   ok(await pg.isVisible(".nav-item:has-text('Sequence builder') .badge:has-text('beta')"), "Sequence builder sits under Prompts, marked beta");
+  const edit = async (n) => pg.click(`.sb-step:nth-child(${n}) .sb-step-head`);
+  const attr = (sel, a) => pg.$$eval(sel, (els, a) => els.map((e) => e.getAttribute(a)), a);
+  const draftOpts = () => pg.$$eval("select[data-act='sb-open-draft'] option", (os) => os.map((o) => ({ v: o.value, t: o.textContent })));
   ok(await pg.locator(".sb-step").count() === 6, "starts from the 6 step mixed shape");
+  ok(await pg.locator(".sb-edit").count() === 0, "steps start as one line each, nothing open");
   ok(await pg.isVisible(".sb-errs li:has-text('name')") && await pg.isDisabled("button[data-act='sb-create']"), "can't prepare without a name and prompts");
   await pg.click("button.gen-angle:has-text('CSP transfer & billing')");
   await pg.click("button.gen-angle:has-text('M365 licensing review')");
   await pg.fill("#sb-name", "CSP & Licensing Outbound"); await pg.press("#sb-name", "Tab");
-  const firstSubj = await pg.locator(".sb-step.email input[data-k='subject']").first().getAttribute("id");
-  await pg.fill(`#${firstSubj}`, "microsoft licensing"); await pg.press(`#${firstSubj}`, "Tab");
+  ok(await pg.isVisible(".sb-step:nth-child(1) .sb-missing:has-text('no subject')"), "the step line shows a missing subject");
+  await edit(1);
+  await pg.fill(".sb-step.editing input[data-k='subject']", "microsoft licensing"); await pg.press(".sb-step.editing input[data-k='subject']", "Tab");
   await pg.waitForSelector(".sb-shell p.ok:has-text('Ready')");
   ok(await pg.isEnabled("button[data-act='sb-create']"), "name, areas and a subject make it ready");
-  const touches = await pg.$$eval(".sb-step.email select[data-k='touch']", (ss) => ss.map((s) => s.value));
-  ok(JSON.stringify(touches) === JSON.stringify(["first", "second", "final"]), "email steps get first, second and final touchpoints");
+  ok(await pg.isVisible(".sb-step:nth-child(1) .sb-detail:has-text('microsoft licensing')"), "the subject shows on the step line");
+  ok(JSON.stringify(await attr(".sb-step.email", "data-touch")) === JSON.stringify(["first", "second", "final"]), "email steps get first, second and final touchpoints");
   ok(await pg.isVisible(".sb-step:nth-child(5) .sb-day-n:has-text('Day 9')"), "the day timeline adds up the waits");
-  // Each email step's prompt is built for its own touchpoint.
-  await pg.locator(".sb-step.email button[data-act='sb-step-open']").last().click();
-  const sysLast = await pg.locator(".sb-step.email textarea[data-k='systemPrompt']").last().inputValue();
+  // Only one step open at a time; each email step's prompt is built for its own touchpoint.
+  await edit(6);
+  ok(await pg.locator(".sb-edit").count() === 1 && await pg.isVisible(".sb-step:nth-child(6).editing"), "opening a step closes the other");
+  await pg.click(".sb-step.editing button[data-act='sb-step-open']");
+  const sysLast = await pg.inputValue(".sb-step.editing textarea[data-k='systemPrompt']");
   ok(sysLast.includes("last email in the sequence") && sysLast.includes("CSP transfer & billing"), "the last email's prompt is the final touchpoint, aimed at CSP");
-  // Hand edit one step, then rebuild it.
-  const ta = await pg.locator(".sb-step.email textarea[data-k='userPrompt']").last().getAttribute("id");
-  await pg.fill(`#${ta}`, "Edited user prompt."); await pg.press(`#${ta}`, "Tab");
+  await pg.fill(".sb-step.editing textarea[data-k='userPrompt']", "Edited user prompt."); await pg.press(".sb-step.editing textarea[data-k='userPrompt']", "Tab");
   ok(await pg.isVisible(".sb-step.email .tag:has-text('Edited by hand')"), "a hand edit is marked");
+  await pg.click(".sb-step.editing button.sb-done");
+  ok(await pg.locator(".sb-edit").count() === 0, "Done closes the step");
   // Add, move and remove steps, with undo.
   await pg.selectOption("select[data-act='sb-add']", "auto_email");
-  ok(await pg.locator(".sb-step").count() === 7, "a step can be added");
-  const t2 = await pg.$$eval(".sb-step.email select[data-k='touch']", (ss) => ss.map((s) => s.value));
-  ok(JSON.stringify(t2) === JSON.stringify(["first", "second", "third", "final"]), "touchpoints renumber when an email is added");
-  await pg.locator(".sb-step button[data-act='sb-step-del']").last().click();
+  ok(await pg.locator(".sb-step").count() === 7 && await pg.isVisible(".sb-step:nth-child(7).editing"), "a step can be added, and opens for editing");
+  ok(JSON.stringify(await attr(".sb-step.email", "data-touch")) === JSON.stringify(["first", "second", "third", "final"]), "touchpoints renumber when an email is added");
+  await pg.click(".sb-step.editing button[data-act='sb-step-del']");
   ok(await pg.locator(".sb-step").count() === 6 && await pg.isVisible("button[data-act='sb-undo']"), "a step can be removed, with undo");
   await pg.click("button[data-act='sb-undo']");
   ok(await pg.locator(".sb-step").count() === 7, "undo brings it back");
-  await pg.locator(".sb-step button[data-act='sb-step-del']").last().click();
-  await pg.click(".sb-step:nth-child(2) button[data-act='sb-step-move'][data-dir='-1']");
-  ok(await pg.$eval(".sb-step:nth-child(1) select[data-k='type']", (s) => s.value) === "call", "a step can move up");
-  ok(await pg.$eval(".sb-step:nth-child(2) select[data-k='touch']", (s) => s.value) === "first", "the moved email stays the first touchpoint");
-  await pg.click(".sb-step:nth-child(1) button[data-act='sb-step-move'][data-dir='1']");
+  await edit(7); await pg.click(".sb-step.editing button[data-act='sb-step-del']");
+  await edit(2); await pg.click(".sb-step.editing button[data-act='sb-step-move'][data-dir='-1']");
+  ok(await pg.getAttribute(".sb-step:nth-child(1)", "data-type") === "call", "a step can move up");
+  ok(await pg.getAttribute(".sb-step:nth-child(2)", "data-touch") === "first", "the moved email stays the first touchpoint");
+  await pg.click(".sb-step.editing button[data-act='sb-step-move'][data-dir='1']");
   // LinkedIn note limit.
-  const note = await pg.locator(".sb-step textarea[data-k='note']").last().getAttribute("id");
-  await pg.fill(`#${note}`, "x".repeat(320)); await pg.press(`#${note}`, "Tab");
-  ok(await pg.isVisible(".sb-errs li:has-text('300 characters')") && await pg.isDisabled("button[data-act='sb-create']"), "a LinkedIn note over 300 characters blocks it");
-  await pg.fill(`#${note}`, "Hi {{first_name}}, glad to connect."); await pg.press(`#${note}`, "Tab");
+  await edit(5);
+  await pg.fill(".sb-step.editing textarea[data-k='note']", "x".repeat(320)); await pg.press(".sb-step.editing textarea[data-k='note']", "Tab");
+  ok(await pg.isVisible(".sb-errs li:has-text('300 characters')") && await pg.isDisabled("button[data-act='sb-create']") && await pg.isVisible(".sb-step:nth-child(5) .tag:has-text('Note too long')"), "a LinkedIn note over 300 characters blocks it");
+  await pg.fill(".sb-step.editing textarea[data-k='note']", "Hi {{first_name}}, glad to connect."); await pg.press(".sb-step.editing textarea[data-k='note']", "Tab");
+  // Options fold away but stay reachable.
+  await pg.click(".sb-more summary");
+  await pg.click("button[data-act='sb-opt'][data-k='sender'][data-v='carly']");
+  ok(await pg.isVisible(".sb-more[open] .sb-opt") && await pg.isVisible(".sb-more summary:has-text('From Carly')"), "More options stay open while changing them");
+  await pg.click("button[data-act='sb-opt'][data-k='sender'][data-v='jack']");
   // The payload Apollo would get.
   await pg.click(".sb-json summary");
   const payload = JSON.parse(await pg.textContent(".sb-json pre"));
@@ -146,6 +157,7 @@ const mock = () => {
   const e = payload.emailer_steps.filter((s) => s.type === "auto_email");
   ok(e[0].emailer_touches[0].emailer_template.prompt_template.system_instructions.includes("first email in the sequence") && e[1].emailer_touches[0].type === "reply_to_thread", "each email carries its prompt and thread");
   ok(e[2].emailer_touches[0].emailer_template.prompt_template.instructions === "Edited user prompt.", "the hand edit is what Apollo would get");
+  await pg.click(".sb-json summary");
   await shot("builder");
   // Prepare: confirm tick, then logged, not sent.
   await pg.click("button[data-act='sb-create']");
@@ -156,25 +168,24 @@ const mock = () => {
   ok(await pg.isVisible(".sb-shell p:has-text('Last prepared')"), "prepared, and says so");
   // Copy the shape of a live sequence.
   await pg.click("button[data-act='sb-new']");
-  ok(await pg.isVisible(".sb-saved li:has-text('CSP & Licensing Outbound')"), "the draft is saved in the list");
-  await pg.selectOption("select[data-act='sb-copy']", "Target Emails (Dynamics)");
-  const types = await pg.$$eval(".sb-step select[data-k='type']", (ss) => ss.map((s) => s.value));
-  ok(JSON.stringify(types) === JSON.stringify(["call", "auto_email", "auto_email"]), "copy keeps the live sequence's steps");
-  ok(await pg.$eval(".sb-step:nth-child(2) select[data-k='waitMode']", (s) => s.value) === "hour", "and its waits");
+  ok((await draftOpts()).some((o) => o.t.includes("CSP & Licensing Outbound")), "the draft is saved in the list");
+  await pg.selectOption("select[data-act='sb-start']", "copy:Target Emails (Dynamics)");
+  ok(JSON.stringify(await attr(".sb-step", "data-type")) === JSON.stringify(["call", "auto_email", "auto_email"]), "copy keeps the live sequence's steps");
+  ok(await pg.getAttribute(".sb-step:nth-child(2)", "data-wait-mode") === "hour", "and its waits");
   // Survives a reload.
   await pg.reload(); await pg.waitForSelector(".nav-item");
-  await nav("Sequence builder"); await pg.waitForSelector(".sb-saved");
-  await pg.click(".sb-saved button.link:has-text('CSP & Licensing Outbound')");
+  await nav("Sequence builder"); await pg.waitForSelector("select[data-act='sb-open-draft']");
+  const saved = (await draftOpts()).find((o) => o.t.includes("CSP & Licensing Outbound"));
+  await pg.selectOption("select[data-act='sb-open-draft']", saved.v);
   ok(await pg.inputValue("#sb-name") === "CSP & Licensing Outbound" && await pg.locator(".sb-step").count() === 6, "the draft reloads with its steps");
   // Audit entry.
   await nav("Generator"); await pg.waitForSelector(".gaud");
   ok(await pg.isVisible(".gaud-row:has-text('Sequence prepared, not sent')"), "the Generation audit records it as prepared, not sent");
   // Delete takes two clicks.
-  await nav("Sequence builder"); await pg.waitForSelector(".sb-saved");
-  const del = pg.locator(".sb-saved li:has-text('CSP & Licensing Outbound') button[data-act='sb-del']");
-  await del.click(); ok(await pg.isVisible(".sb-saved button:has-text('Delete?')"), "delete asks first");
-  await pg.locator(".sb-saved button:has-text('Delete?')").click();
-  ok(!(await pg.isVisible(".sb-saved li:has-text('CSP & Licensing Outbound')")), "and then deletes");
+  await nav("Sequence builder"); await pg.waitForSelector("button[data-act='sb-del']");
+  await pg.click("button[data-act='sb-del']"); ok(await pg.isVisible("button[data-act='sb-del']:has-text('Delete?')"), "delete asks first");
+  await pg.click("button[data-act='sb-del']");
+  ok(!(await draftOpts()).some((o) => o.t.includes("CSP & Licensing Outbound")), "and then deletes");
   const called = await pg.evaluate(() => JSON.parse(sessionStorage.getItem("called") || "[]"));
   ok(!called.some((t) => /remove|add_contact|skip|complete|update|create|approve|enrich|match/.test(t)), "nothing was written to Apollo");
   ok(errors.length === 0, "no page errors " + errors.join(" | "));

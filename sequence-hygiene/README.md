@@ -88,7 +88,7 @@ Artifact's database under the viewer's private path.
   compact angle cards with the full audience on hover); the generated version on the wider right, with a
   header that stays put while you scroll: what it's aimed at, From, Touch, Length and Close as chips, then
   Edit / Copy all / Push to Apollo / Save as draft. Prompts read in normal type, wrapped.
-- **Sequence builder (v54, beta)**: Prompts > Sequence builder. Pick areas (Generator angles), From, Length,
+- **Sequence builder (v54, beta; simplified in v55)**: one column, three numbered stages, one line per step (click to edit, one open at a time). Prompts > Sequence builder. Pick areas (Generator angles), From, Length,
   Close and a starting prompt, then a step shape (`SB.PRESETS`: mixed 6 steps, email only 4, call led 5) or
   "Copy steps from" a live sequence (its steps and waits only, from the Prompt library's step list). Each email
   step gets `G.generate` output for its own touchpoint (`SB.touchFor`: first, second, third, final; renumbered
