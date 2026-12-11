@@ -88,6 +88,12 @@ Artifact's database under the viewer's private path.
   compact angle cards with the full audience on hover); the generated version on the wider right, with a
   header that stays put while you scroll: what it's aimed at, From, Touch, Length and Close as chips, then
   Edit / Copy all / Push to Apollo / Save as draft. Prompts read in normal type, wrapped.
+- **Apollo credits & call budget (v53)**: `collect.js` refuses known credit tools (`CREDIT_TOOL_RE`) and any
+  Apollo tool not in `APOLLO_ALLOWED` (the manifest list). A response carrying an `mcp_credits` spend trips
+  `creditTrip`: Apollo reads stop for that check and the app shows a banner. Duplicate lookups reuse a "no
+  second record" result for `dupReuseDays` (7) per contact and email. `test/e2e/apollo-budget.js` measures a
+  60-person check (about 2 Apollo calls per person on a first check, about 4 in total on a re-check within the
+  hour) and fails if a credit tool is ever called.
 - **Review (v52)**: neutral colours (colour only as small markers); "Take out" is now "Finish"; Finish all N
   shown; each row shows the most recent call disposition (`R.lastDisposition`, No answer included) and, under
   Last touch, the Why date when it differs from the last touch (`whyGap`).

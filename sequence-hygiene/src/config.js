@@ -98,6 +98,8 @@
     // Older duplicate contact records are looked up (one Apollo contacts search per person) only when
     // the sequence has at most this many live people. Apollo allows 400 contacts searches an hour.
     dupLookupMax: 150,
+    // Days a "no second Apollo record for this email" result is reused before looking again (0 = every check).
+    dupReuseDays: 7,
     // The people who use this tool. Picked when it opens; their name is saved on every History entry.
     team: ["Jack Snellgrove", "Carly Parks"],
     // The only sequences the Prompts tab shows and syncs, per Jack (2026-12-04). Matched by name, ignoring case.

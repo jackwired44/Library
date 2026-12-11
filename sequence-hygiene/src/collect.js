@@ -14,6 +14,14 @@
   // Apollo tools that spend credits (enrichment, reveals, people/company database search). This tool
   // only reads your own Apollo records and sequences, which are free; anything matching is refused.
   const CREDIT_TOOL_RE = /enrich|_match|reveal|mixed_people|mixed_companies|people_api_search|bulk_create|contacts_create|accounts_create|job_postings|email_validation|phone_validation|agent_/;
+  /** Credits Apollo says a call actually spent, from its mcp_credits block (0 when there is none). */
+  function creditsSpent(o) {
+    const c = o && typeof o === "object" ? o.mcp_credits : null;
+    if (!c || typeof c !== "object") return 0;
+    const v = [c.actual_spend, c.actual, c.credits_used, c.spent, c.consumed].find((x) => x != null);
+    const n = typeof v === "object" && v ? Object.values(v).reduce((a, x) => a + (Number(x) || 0), 0) : Number(v) || 0;
+    return n > 0 ? n : 0;
+  }
   const MANIFEST = [
     { server: SERVERS.apollo, tools: ["apollo_emailer_campaigns_search", "apollo_contacts_search", "apollo_phone_calls_search",
       "apollo_emailer_messages_search", "apollo_emailer_campaigns_remove_or_stop_contact_ids", "apollo_emailer_campaigns_add_contact_ids",
@@ -24,6 +32,7 @@
     { server: SERVERS.psa, tools: ["whoami", "find_account"] },
     { server: SERVERS.m365, tools: ["outlook_email_search", "outlook_calendar_search", "chat_message_search"] },
   ];
+  const APOLLO_ALLOWED = new Set(MANIFEST[0].tools);
   // Data this tool cannot read, listed on every run. Trellus is not here: it is read from Apollo call notes.
   const ALWAYS_UNAVAILABLE = [
     { source: "HubSpot logged activity", reason: "Your HubSpot connection can read contacts, companies and deals, but not logged emails, calls, meetings and notes. Reconnect HubSpot in claude.ai Settings, Connectors, and approve the activity permissions to add them." },
@@ -114,6 +123,9 @@
     async call(key, tool, input, { write = false } = {}) {
       if (this.stopFlag) throw new Stopped();
       if (key === "apollo" && CREDIT_TOOL_RE.test(tool)) throw new Error(`Blocked: ${tool} spends Apollo credits, and this tool never does.`);
+      // Allow-list too: an Apollo tool this page doesn't list is refused, so a new credit tool can't slip past the name check.
+      if (key === "apollo" && !APOLLO_ALLOWED.has(tool)) throw new Error(`Blocked: ${tool} isn't one of the free Apollo tools this page uses.`);
+      if (key === "apollo" && this.creditTrip) throw new SourceDown("apollo", "credit_spend", this.creditTrip);
       const server = SERVERS[key];
       if (this.down[key]) throw new SourceDown(key, "down", this.down[key]);
       if (key === "apollo") {
@@ -136,7 +148,18 @@
           // a cancelled write has an unknown outcome.
           const opts = write ? { cache: false } : (typeof AbortSignal !== "undefined" && AbortSignal.timeout ? { signal: AbortSignal.timeout(this.readTimeoutMs || 90000) } : undefined);
           const res = await this.mcp.callTool(server, tool, input, opts);
-          return { payload: res.payload, blocks: blocks(res) };
+          const bl = blocks(res);
+          // Tripwire: Apollo reports credit spend in an mcp_credits block. None of our tools should ever
+          // spend any; if one does, stop every Apollo call for the rest of this check and say why.
+          if (key === "apollo") {
+            const spent = Math.max(creditsSpent(res.payload), ...bl.map(creditsSpent), 0);
+            if (spent > 0) {
+              this.creditTrip = `Apollo reported ${spent} credit${spent === 1 ? "" : "s"} spent by ${tool}. Apollo reads are stopped for this check so nothing else is spent. Tell Claude which check this was.`;
+              this.down[key] = this.creditTrip;
+              if (this.onCredit) this.onCredit(tool, spent);
+            }
+          }
+          return { payload: res.payload, blocks: bl };
         } catch (e) {
           const code = (e && e.code) || "upstream_error";
           if (HARD_DENIALS.has(code)) {
@@ -241,8 +264,15 @@
     const o = opts || { dupLookup: true };
     p.duplicateRecords = [];
     const ids = new Set([p.apolloId]);
-    if (p.email && o.dupLookup !== false) {
+    // A person whose email had no second Apollo record a few days ago is not looked up again until that
+    // window passes. Anyone who has ever had a duplicate is looked up fresh on every check.
+    const dc = o.dupCache && o.dupCache.get(p.apolloId);
+    const dupFresh = !!(dc && dc.dupNoneAt && o.dupReuseMs && Date.now() - dc.dupNoneAt < o.dupReuseMs && dc.dupEmail === p.email);
+    p.dupFrom = dupFresh ? "no second record found on the last look" : "";
+    if (p.email && o.dupLookup !== false && !dupFresh) {
       const { payload } = await col.call("apollo", "apollo_contacts_search", { q_keywords: p.email, per_page: 25, fields: CONTACT_FIELDS });
+      const found = ((payload && payload.contacts) || []).some((raw) => R.normEmail(raw.email) === p.email && raw.id !== p.apolloId);
+      if (!found && o.callCacheOut) o.callCacheOut.set(p.apolloId, { ...(o.callCacheOut.get(p.apolloId) || {}), dupNoneAt: Date.now(), dupEmail: p.email, at: Date.now() });
       for (const raw of (payload && payload.contacts) || []) {
         if (R.normEmail(raw.email) !== p.email || raw.id === p.apolloId) continue;
         const dup = R.adaptApolloContact(raw);
@@ -278,7 +308,7 @@
               caller_name: keep.caller_name, user_id: keep.user_id, emailer_campaign_id: keep.emailer_campaign_id, campaign_name: keep.campaign_name, inbound: keep.inbound, note_text: (keep.note_text || keep.note || "").slice(0, 1500) },
             facets: ((payload && payload.faceting && payload.faceting.phone_call_stats_facets) || []).filter((f) => f.count > 0).map((f) => ({ value: f.value, count: f.count })),
           };
-          if (o.callCacheOut && lastAct !== undefined) o.callCacheOut.set(id, { ...summary, lastActivity: lastAct, at: Date.now() });
+          if (o.callCacheOut && lastAct !== undefined) o.callCacheOut.set(id, { ...(o.callCacheOut.get(id) || {}), ...summary, lastActivity: lastAct, at: Date.now() });
         }
         p.calls.push(...R.callsFromSummary(id, summary, col.cfg).map(trimCall));
         for (const n of ((o.notes && o.notes.get(id)) || []).slice(0, 8)) {
@@ -710,6 +740,6 @@
 
   root.SH_COLLECT = {
     SERVERS, MANIFEST, ALWAYS_UNAVAILABLE, OWN_DOMAINS, Collector, pool, SourceDown, BudgetHit, Stopped, blocks,
-    listSequences, sequenceContacts, apolloPerson, companySources, bulkEcho, bulkHubspot, bulkCalls, bulkCallsFromItems, bulkMessageFlags, bulkStageContacts, hubspotPerson, calendarIndex, removeOrStop, liveEnrollments, addToSequence, sequenceTasks, skipTask, completeTask, listUsers, sequenceDetail, CREDIT_TOOL_RE,
+    listSequences, sequenceContacts, apolloPerson, companySources, bulkEcho, bulkHubspot, bulkCalls, bulkCallsFromItems, bulkMessageFlags, bulkStageContacts, hubspotPerson, calendarIndex, removeOrStop, liveEnrollments, addToSequence, sequenceTasks, skipTask, completeTask, listUsers, sequenceDetail, CREDIT_TOOL_RE, APOLLO_ALLOWED, creditsSpent,
   };
 })(typeof window !== "undefined" ? window : globalThis);

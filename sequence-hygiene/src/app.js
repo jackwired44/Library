@@ -1,6 +1,8 @@
 // Sequence Hygiene: page state, run orchestration and rendering.
 (function () {
   const R = window.SH_RULES, C = window.SH_COLLECT, D = window.SH_CONFIG.DEFAULTS, P = window.SH_PROMPTS, G = window.SH_GEN;
+  // If Apollo ever reports a credit spend from one of our calls, every collector stops Apollo reads and this banner says so.
+  C.Collector.prototype.onCredit = function (tool, n) { S.creditAlert = { tool, n, at: new Date().toISOString() }; try { render(); } catch { /* render not ready yet */ } };
   const $ = (s, el = document) => el.querySelector(s);
   const esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const safeUrl = (u) => (typeof u === "string" && /^https:\/\//i.test(u) ? u : null);
@@ -376,7 +378,7 @@
   async function saveCallCache(fresh) {
     if (!fresh || !fresh.size) return;
     const cache = await loadCallCache();
-    for (const [id, v] of fresh) cache.set(id, { ...v, id });
+    for (const [id, v] of fresh) cache.set(id, { ...(cache.get(id) || {}), ...v, id });
     fresh.clear();
     // Keep the most recent 3,000 people so the saved data stays small.
     const items = [...cache.values()].sort((x, y) => (y.at || 0) - (x.at || 0)).slice(0, 3000);
@@ -644,7 +646,7 @@
         const callCacheOut = new Map();
         // Saved call results are only trusted while the snapshot (which carries each person's last activity) is fresh.
         const snapFresh = meta.snapshotAt && Date.now() - R.toMs(meta.snapshotAt) < 3600000;
-        const personOpts = { fast: true, dupLookup: ppl.length <= (S.cfg.dupLookupMax ?? 150), notes: d.bulkCalls && d.bulkCalls.byContact, flags: d.flags, callCache: snapFresh ? await loadCallCache() : new Map(), callCacheOut };
+        const personOpts = { fast: true, dupLookup: ppl.length <= (S.cfg.dupLookupMax ?? 150), notes: d.bulkCalls && d.bulkCalls.byContact, flags: d.flags, callCache: snapFresh ? await loadCallCache() : new Map(), callCacheOut, dupCache: await loadCallCache(), dupReuseMs: (S.cfg.dupReuseDays ?? 7) * 86400000 };
         d.callCacheOut = callCacheOut;
         const checkPerson = async (p) => {
           p.sourceChecks = p.sourceChecks || {};
@@ -1286,7 +1288,7 @@
     if (!el) return;
     const tw = el.querySelector(".table-wrap"), scroll = tw ? tw.scrollTop : 0;
     const db = el.querySelector(".drawer-body"), dscroll = db ? db.scrollTop : 0;
-    el.innerHTML = `<div class="shell ${S.sideMini ? "mini" : ""}">${sidebar()}<div class="main">${pagebar()}<div class="content">${S.demo ? demoBanner() : ""}${S.toast ? `<div class="toast" role="status">${icon("check")}<span>${esc(S.toast)}</span><button class="icon-btn" data-act="toast-x" aria-label="Dismiss">${icon("x")}</button></div>` : ""}${
+    el.innerHTML = `<div class="shell ${S.sideMini ? "mini" : ""}">${sidebar()}<div class="main">${pagebar()}<div class="content">${S.demo ? demoBanner() : ""}${S.creditAlert ? `<div class="alert">${icon("alert")}<div><strong>Apollo reported ${S.creditAlert.n} credit${S.creditAlert.n === 1 ? "" : "s"} spent by ${esc(S.creditAlert.tool)}</strong><span>This tool should never spend credits, so Apollo reads were stopped for this check. Nothing else will be spent. Tell Claude which check this was.</span></div><button class="icon-btn" data-act="credit-x" aria-label="Dismiss">${icon("x")}</button></div>` : ""}${S.toast ? `<div class="toast" role="status">${icon("check")}<span>${esc(S.toast)}</span><button class="icon-btn" data-act="toast-x" aria-label="Dismiss">${icon("x")}</button></div>` : ""}${
       S.view === "check" ? viewCheck() : S.view === "review" ? viewReview() : S.view === "apply" ? viewApply() : S.view === "skip" ? viewSkip() : S.view === "rules" ? viewRules() : S.view === "history" ? viewHistory() : S.view === "prompts" ? viewPrompts() : S.view === "generator" ? viewGenerator() : S.view === "docs" ? viewDocs() : viewSettings()}</div></div></div>${S.detail ? drawer() : ""}${S.confirm ? confirmBox() : ""}${S.actorAsk && !S.demo ? actorPicker() : ""}${S.push ? pushPanel() : ""}`;
     const tw2 = el.querySelector(".table-wrap"); if (tw2) tw2.scrollTop = scroll;
     const db2 = el.querySelector(".drawer-body"); if (db2) db2.scrollTop = dscroll;
@@ -2908,6 +2910,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
     ["v37", "Dec 8, 2026", ["Generator: How it closes is a choice under Tune: Open statement, Statement + question, Question (the default), Soft offer, or Propose a call. The rules panel shows the exact wording each one adds.", "Generator: Length is defined in words. Short is 50 to 70 words in two short paragraphs, Standard is 70 to 90 words in three, and both replace any word count the starting prompt sets. As is keeps the starting prompt's own limit and shows it, read from the prompt itself."]],
     ["v36", "Dec 8, 2026", ["Generator: Copy system prompt and Copy full user prompt buttons on the generated version, alongside Copy all.", "Generator: the generated version now shows read only. Edit opens edit mode: the subject and system prompt as text, and the user prompt by paragraph (edit, swap, remove, add) or as one block. Hand edits are what Copy and Save as draft use, and what the Generation audit records. Changing the angle or Tune doesn't overwrite them; Rebuild from settings drops them."]],
     ["v35", "Dec 8, 2026", ["Generator: a Generation audit under the Generator. Every time a version is saved as a draft or copied, an entry is kept with the date and time, who made it, what it was aimed at (each angle and its wording at the time), the starting prompt, the Tune settings, the subject, and the exact system and user prompts. Filter by what it was aimed at. Entries can't be edited or deleted."]],
+    ["v53", "Dec 11, 2026", ["Apollo credits: a second lock. Besides refusing every known credit tool, Apollo calls are now limited to the free tools this page lists, so a new credit tool can't slip through. If Apollo ever reports a credit spent anyway, every Apollo read stops for that check and a banner says which tool.", "Fewer Apollo calls: the duplicate-record lookup (same email, second Apollo record) is skipped when that person had none in the last 7 days. Anyone who has ever had a duplicate is looked up every time.", "Measured: a first check uses one Apollo call per person, one more per person with activity, and about 20 shared reads. Checking the same sequence again within the hour uses about 4."]],
     ["v52", "Dec 11, 2026", ["Review is calmer: bucket cards and status pills are neutral, with colour only as a small marker. Finish is solid dark and Keep is outlined, so the two read apart at a glance.", "Take out is now Finish everywhere (the per-person button, the bulk choice, Apply and Skip steps). Remove still means deleting the enrollment.", "Finish all N shown sets Finish for everyone listed in the bucket or filter you're on. Nothing is written until you Apply.", "Each row shows the person's most recent call disposition (No answer included) with its date, under their status.", "When the date behind Why isn't the last touch, Last touch says so: the Why date and how many days before or after."]],
     ["v51", "Dec 11, 2026", ["Generator A/B pair: make a version B that changes one setting from A (angle, From, Touchpoint, Length, close or subject). See A, B, or A vs B, copy-check both, and save them as two linked drafts. The audit keeps both.", "Edit the generated prompt whole or section by section: every part of the starting prompt and every line of the focus block is its own box, editable or removable. Works on A and on B.", "Length takes a custom word range, e.g. 40 to 60 words.", "Subject is folded into one line until you open it. Anything else for the AI is gone; edit the prompt itself instead.", "How it's built and the rules starts collapsed.", "Refresh from Apollo beside Start from re-reads your sequences and their prompts (read only, 0 credits).", "The left menu collapses to icons («) for a wider page, and remembers it.", "Licensing angles: M365 licensing review is filled out, and CSP transfer & billing is new."]],
     ["v50", "Dec 11, 2026", ["Generator easier to read and work from: the generated version gets more of the width, and its header stays at the top while you scroll, with what it's aimed at, From, Touch, Length and Close as chips and the actions in one row.", "System and user prompts read in normal type, wrapped, instead of code type.", "Setup steps are split into clear sections, angle cards are tighter (hover one for the full audience), and Tune lines each option up as a labelled row.", "Layout only: every option, button and rule works as before."]],
@@ -3065,6 +3068,7 @@ ${["START-HERE.md", ...zipFiles(id).map((f) => f.name)].map((n) => `- ${n}`).joi
       case "hist-open": { const id = t.dataset.id; S.view = "review"; render(); await openRun(id); return; }
       case "toast-x": S.toast = ""; break;
       case "prm-sync": await syncPrompts(); return;
+      case "credit-x": S.creditAlert = null; break;
       case "side-mini": S.sideMini = !S.sideMini; try { localStorage.setItem("sideMini", S.sideMini ? "1" : "0"); } catch { /* preference only */ } break;
       case "prm-sync-one": await syncPrompts(t.dataset.v); return;
       case "prm-addseq": {

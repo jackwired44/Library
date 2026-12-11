@@ -109,3 +109,42 @@ test("not-read list: Trellus, PSA and Teams are no longer listed as unread", () 
   const names = C.ALWAYS_UNAVAILABLE.map((u) => u.source).join(" ");
   assert.ok(!/Trellus|PSA|Teams/.test(names));
 });
+
+test("credits: an Apollo tool not on the allow-list is refused, even with an innocent name", async () => {
+  let n = 0;
+  const col = new C.Collector({ mcp: { callTool: async () => { n += 1; return {}; } }, store: null, cfg });
+  await assert.rejects(col.call("apollo", "apollo_some_new_tool", {}), /isn't one of the free Apollo tools/);
+  assert.equal(n, 0);
+  for (const tool of C.MANIFEST[0].tools) assert.ok(C.APOLLO_ALLOWED.has(tool));
+});
+
+test("credits: if Apollo reports a credit spend, Apollo calls stop for the rest of the check", async () => {
+  let n = 0, tripped = null;
+  const mcp = { callTool: async () => { n += 1; const payload = { contacts: [], mcp_credits: { estimated_cost: 1, actual_spend: 2 } }; return { payload, content: [{ type: "text", text: JSON.stringify(payload) }] }; } };
+  const col = new C.Collector({ mcp, store: null, cfg });
+  col.onCredit = (tool, spent) => { tripped = { tool, spent }; };
+  await col.call("apollo", "apollo_contacts_search", {});
+  assert.deepEqual(tripped, { tool: "apollo_contacts_search", spent: 2 });
+  await assert.rejects(col.call("apollo", "apollo_contacts_search", {}), /credit/);
+  assert.equal(n, 1);
+  assert.equal(C.creditsSpent({ mcp_credits: { actual_spend: 0 } }), 0);
+  assert.equal(C.creditsSpent({}), 0);
+});
+
+test("duplicate lookup: a recent 'no second record' is reused, an old one or a changed email is looked up again", async () => {
+  let n = 0;
+  const col = fakeCol((key, tool) => { if (tool === "apollo_contacts_search") n += 1; return { contacts: [] }; });
+  const fresh = new Map([["c1", { dupNoneAt: Date.now() - 86400000, dupEmail: "pat@acme.example" }]]);
+  const base = { fast: true, dupLookup: true, dupReuseMs: 7 * 86400000, callCache: new Map(), callCacheOut: new Map() };
+  await C.apolloPerson(col, person({ lastActivity: null }), { ...base, dupCache: fresh });
+  assert.equal(n, 0, "reused");
+  const old = new Map([["c1", { dupNoneAt: Date.now() - 9 * 86400000, dupEmail: "pat@acme.example" }]]);
+  const out = new Map();
+  await C.apolloPerson(col, person({ lastActivity: null }), { ...base, dupCache: old, callCacheOut: out });
+  assert.equal(n, 1, "looked up again after 7 days");
+  assert.ok(out.get("c1").dupNoneAt > Date.now() - 5000, "the new result is saved");
+  await C.apolloPerson(col, person({ lastActivity: null, email: "new@acme.example" }), { ...base, dupCache: fresh });
+  assert.equal(n, 2, "a changed email is looked up");
+  await C.apolloPerson(col, person({ lastActivity: null }), { ...base, dupCache: fresh, dupReuseMs: 0 });
+  assert.equal(n, 3, "0 days means every check");
+});
