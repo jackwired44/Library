@@ -88,6 +88,17 @@ Artifact's database under the viewer's private path.
   compact angle cards with the full audience on hover); the generated version on the wider right, with a
   header that stays put while you scroll: what it's aimed at, From, Touch, Length and Close as chips, then
   Edit / Copy all / Push to Apollo / Save as draft. Prompts read in normal type, wrapped.
+- **Sequence builder (v54, beta)**: Prompts > Sequence builder. Pick areas (Generator angles), From, Length,
+  Close and a starting prompt, then a step shape (`SB.PRESETS`: mixed 6 steps, email only 4, call led 5) or
+  "Copy steps from" a live sequence (its steps and waits only, from the Prompt library's step list). Each email
+  step gets `G.generate` output for its own touchpoint (`SB.touchFor`: first, second, third, final; renumbered
+  when steps move unless set by hand), with per-step hand edits. Saved as `seqdraft__<id>` in the page's db.
+  `SB.toApolloPayload` builds the exact `apollo_sequences_create` input (prompt templates on email steps,
+  LinkedIn notes as touch bodies, always `active: false`, no contacts) and `SB.checkPayload` guards it.
+  `CREATE_ENABLED = false` in `src/app.js`: Prepare for Apollo logs the payload to the Generation audit as
+  "Sequence prepared, not sent" and calls nothing. Turning it on needs `apollo_sequences_create` in the
+  manifest and Jack's explicit OK, and the first live create should be checked against Apollo by hand (the
+  placeholder `body_html` Apollo requires next to a prompt template is unverified).
 - **Apollo credits & call budget (v53)**: `collect.js` refuses known credit tools (`CREDIT_TOOL_RE`) and any
   Apollo tool not in `APOLLO_ALLOWED` (the manifest list). A response carrying an `mcp_credits` spend trips
   `creditTrip`: Apollo reads stop for that check and the app shows a banner. Duplicate lookups reuse a "no
@@ -175,6 +186,7 @@ rules 13 and 14 (shown on the Run a check screen).
 - `src/demo.js`: made-up example data, shown only when no connector is reachable.
 - `test/prompts.test.js`: Prompts model tests (retire not overwrite, renames, failed reads, A/B, seeds).
 - `src/generator.js` / `test/generator.test.js`: the Generator model and its tests (one focus block, no stacking, copy check, angle merge).
+- `src/seqbuild.js` / `test/seqbuild.test.js`: the Sequence builder model (presets, touchpoints, the Apollo payload and its checks).
 - `test/rules.test.js`: unit tests, one per rule and per source, including the traps. Made-up data only.
 - `test/e2e/*.js`: browser tests. Each serves the built page with a fake `window.claude` (made-up data
   only) and drives it in headless Chromium: checks, apply, skip steps, clean by rules, queue, step and

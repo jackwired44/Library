@@ -1,6 +1,6 @@
 // Sequence Hygiene: page state, run orchestration and rendering.
 (function () {
-  const R = window.SH_RULES, C = window.SH_COLLECT, D = window.SH_CONFIG.DEFAULTS, P = window.SH_PROMPTS, G = window.SH_GEN;
+  const R = window.SH_RULES, C = window.SH_COLLECT, D = window.SH_CONFIG.DEFAULTS, P = window.SH_PROMPTS, G = window.SH_GEN, SB = window.SH_SEQBUILD;
   // If Apollo ever reports a credit spend from one of our calls, every collector stops Apollo reads and this banner says so.
   C.Collector.prototype.onCredit = function (tool, n) { S.creditAlert = { tool, n, at: new Date().toISOString() }; try { render(); } catch { /* render not ready yet */ } };
   const $ = (s, el = document) => el.querySelector(s);
@@ -56,6 +56,7 @@
     // Prompts screen: Apollo's email prompts per sequence, every wording they replaced, and drafts. Read only.
     prompts: null, prm: { sel: "", q: "", line: "", archived: false, syncing: null, open: new Set(), variant: {}, tab: "steps", editId: "", savedNote: "", meta: null, dismissed: new Set(), steps: {}, readAt: {}, last: null, pendingDel: "", seqFolder: {}, folders: [], newFolder: "" },
     angles: null, anglesRemoved: [], gen: { baseId: "", angleIds: [], parts: null, partSrc: "", editPart: -1, swapPart: -1, sender: "", touch: "", length: "", cta: "question", extra: "", subject: "", editAngles: false, angleEdit: null, pendingDel: "", rulesOpen: false, auditQ: "", auditOpen: "", override: {}, editing: false, sysSec: false, lenMin: 60, lenMax: 80, subjOpen: false, ab: false, abKey: "cta", abVal: "", abView: "A", abOverride: {} }, gaudit: null, push: null,
+    sb: { draft: null, list: null, open: new Set(), confirm: false, tick: false, dirty: false },
     skip: { seqId: "", loading: false, loaded: null, err: "", progress: "", overdueOnly: false, open: new Set(), sel: new Set(), note: "", mode: "finish", running: null, log: [], takenOut: new Set() },
   };
 
@@ -1278,6 +1279,7 @@
     filter: '<path d="M4 6h16M7 12h10M10 18h4"/>', download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>', x: '<path d="M6 6l12 12M18 6L6 18"/>',
     alert: '<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17.5v.5"/>', plug: '<path d="M9 3v5M15 3v5M7 8h10v4a5 5 0 01-10 0zM12 17v4"/>',
     minus: '<path d="M5 12h14"/>', prompt: '<path d="M5 5h14v10H9l-4 4z"/><path d="M9 9h6M9 12h4"/>', skip: '<path d="M5 5l9 7-9 7z"/><path d="M18 5v14"/>',
+    layers: '<path d="M12 4l8 4-8 4-8-4z"/><path d="M4 12l8 4 8-4M4 16l8 4 8-4"/>',
     clock: '<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>', spark: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/>',
   };
   const icon = (k, cls = "") => `<svg class="ic ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[k] || ""}</svg>`;
@@ -1289,7 +1291,7 @@
     const tw = el.querySelector(".table-wrap"), scroll = tw ? tw.scrollTop : 0;
     const db = el.querySelector(".drawer-body"), dscroll = db ? db.scrollTop : 0;
     el.innerHTML = `<div class="shell ${S.sideMini ? "mini" : ""}">${sidebar()}<div class="main">${pagebar()}<div class="content">${S.demo ? demoBanner() : ""}${S.creditAlert ? `<div class="alert">${icon("alert")}<div><strong>Apollo reported ${S.creditAlert.n} credit${S.creditAlert.n === 1 ? "" : "s"} spent by ${esc(S.creditAlert.tool)}</strong><span>This tool should never spend credits, so Apollo reads were stopped for this check. Nothing else will be spent. Tell Claude which check this was.</span></div><button class="icon-btn" data-act="credit-x" aria-label="Dismiss">${icon("x")}</button></div>` : ""}${S.toast ? `<div class="toast" role="status">${icon("check")}<span>${esc(S.toast)}</span><button class="icon-btn" data-act="toast-x" aria-label="Dismiss">${icon("x")}</button></div>` : ""}${
-      S.view === "check" ? viewCheck() : S.view === "review" ? viewReview() : S.view === "apply" ? viewApply() : S.view === "skip" ? viewSkip() : S.view === "rules" ? viewRules() : S.view === "history" ? viewHistory() : S.view === "prompts" ? viewPrompts() : S.view === "generator" ? viewGenerator() : S.view === "docs" ? viewDocs() : viewSettings()}</div></div></div>${S.detail ? drawer() : ""}${S.confirm ? confirmBox() : ""}${S.actorAsk && !S.demo ? actorPicker() : ""}${S.push ? pushPanel() : ""}`;
+      S.view === "check" ? viewCheck() : S.view === "review" ? viewReview() : S.view === "apply" ? viewApply() : S.view === "skip" ? viewSkip() : S.view === "rules" ? viewRules() : S.view === "history" ? viewHistory() : S.view === "prompts" ? viewPrompts() : S.view === "generator" ? viewGenerator() : S.view === "builder" ? viewBuilder() : S.view === "docs" ? viewDocs() : viewSettings()}</div></div></div>${S.detail ? drawer() : ""}${S.confirm ? confirmBox() : ""}${S.actorAsk && !S.demo ? actorPicker() : ""}${S.push ? pushPanel() : ""}`;
     const tw2 = el.querySelector(".table-wrap"); if (tw2) tw2.scrollTop = scroll;
     const db2 = el.querySelector(".drawer-body"); if (db2) db2.scrollTop = dscroll;
   }
@@ -1310,6 +1312,7 @@
       { group: "Prompts" },
       ["prompts", "prompt", "Prompt library", S.prompts ? `<span class="badge quiet">${S.prompts.filter(P.isActive).length} live</span>` : ""],
       ["generator", "spark", "Generator", ""],
+      ["builder", "layers", "Sequence builder", `<span class="badge quiet">beta</span>`],
       { group: "Setup" },
       ["rules", "rules", "Rules", `<span class="badge quiet">${R.RULES.length - (S.cfg.disabledRules || []).length} on</span>`],
       ["settings", "gear", "Settings", ""],
@@ -1359,6 +1362,7 @@
       settings: ["Settings", "Sources and live call sequences. Apollo credits used by this tool: none. It only reads your own Apollo records, and anything that would spend credits is blocked."],
       prompts: ["Prompt library", "Each rep's sequences step by step, with the live system and user prompt on every email step, and the drafts you're working on."],
       generator: ["Generator", "Make a version of any prompt aimed at one Dynamics, M365/Azure or Wired CIO service angle, then save it as a draft."],
+      builder: ["Sequence builder", "Turn an area like CSP or licensing into a whole sequence, with a prompt on every email step."],
       history: ["History", "Every check you've run, and everyone removed, finished, skipped or re-added, with why."],
     };
     const [t, sub] = titles[S.view];
@@ -1367,6 +1371,7 @@
       const pl = plan();
       right = `<button class="btn primary" data-act="view" data-v="apply">${icon("send")}Review and apply${pl.removeHere.length ? ` (${pl.removeHere.length})` : ""}</button>`;
     }
+    if (S.view === "builder") right = `<button class="btn" data-act="view" data-v="generator">${icon("spark")}Generator</button>`;
     if (S.view === "generator") right = `<button class="btn" data-act="view" data-v="prompts">${icon("prompt")}Prompt library</button>`;
     if (S.view === "prompts") right = `<button class="btn primary" data-act="prm-sync" ${S.prm.syncing || S.demo || !S.mcp ? "disabled" : ""} title="${S.demo ? "Example data: nothing to sync." : "Re-reads your sequence list from Apollo (so a sequence you just made shows up), then the live prompts of every sequence in the library. Read only, 0 credits."}">${S.prm.syncing || S.seqLoading ? "Refreshing…" : "↻ Refresh all from Apollo"}</button>`;
     if (S.view === "rules" || S.view === "settings") right = `<span class="saved" id="saved" aria-live="polite">${esc(S.saved)}</span>`;
@@ -2469,6 +2474,147 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
       basedOn: fromLive ? P.baseSnapshot(base, P.splitStepLabel(base.step || "").variant) : (base && base.basedOn) || null, ...(extra || {}) };
   }
   const ovKey = () => (S.gen.ab && abReady() && S.gen.abView === "B" ? "abOverride" : "override");
+  // ---------- Sequence builder (beta) ----------
+  // One or more Generator angles become a whole sequence: a step shape, and a generated prompt on every
+  // email step for its own touchpoint. Kept here as a draft. Creating it in Apollo is built but switched
+  // off: the button prepares the exact payload, checks it and logs it to the Generation audit.
+  const CREATE_ENABLED = false;
+  const sbAngles = (d) => d.angleIds.map(angleById).filter(Boolean);
+  const sbBase = (d) => (d.baseId ? promptById(d.baseId) : null);
+  async function loadSeqDrafts() {
+    if (S.sb.list) return;
+    try { S.sb.list = S.store && S.store.listKind ? await S.store.listKind("seqdraft") : []; } catch { S.sb.list = []; }
+    S.sb.list.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+  }
+  function sbDraft() {
+    if (!S.sb.draft) S.sb.draft = SB.newSeqDraft({ by: S.actor ? S.actor.name : "" });
+    return S.sb.draft;
+  }
+  let sbTimer = null;
+  function sbTouched(now) {
+    const d = S.sb.draft; if (!d) return;
+    d.updatedAt = new Date().toISOString(); S.sb.dirty = true;
+    clearTimeout(sbTimer);
+    const go = () => saveSeqDraft(true);
+    if (now) return go();
+    sbTimer = setTimeout(go, 600);
+  }
+  async function saveSeqDraft(quiet) {
+    const d = S.sb.draft; if (!d) return;
+    clearTimeout(sbTimer);
+    await loadSeqDrafts();
+    S.sb.list = [d, ...S.sb.list.filter((x) => x.id !== d.id)];
+    S.sb.dirty = false;
+    if (!quiet) S.toast = `Saved "${d.name || "Untitled sequence"}".`;
+    if (S.demo || !S.store) return;
+    try { await S.store.set(`seqdraft__${d.id}`, clone(d)); } catch (err) { S.toast = `Couldn't save the sequence draft: ${err.message}`; }
+  }
+  function sbPayload(d) { return SB.toApolloPayload(d, sbAngles(d), sbBase(d), {}); }
+  function sbStepRow(d, s, i, days, emailIdx) {
+    const isE = SB.isEmail(s.type), open = S.sb.open.has(s.id);
+    const opt = (map, cur) => Object.entries(map).map(([k, v]) => `<option value="${esc(k)}" ${k === cur ? "selected" : ""}>${esc(v)}</option>`).join("");
+    const firstEmail = isE && emailIdx === 0;
+    const b = isE ? SB.buildStep(d, s, sbAngles(d), sbBase(d)) : null;
+    const edited = s.override && Object.keys(s.override).length > 0;
+    const hits = b ? [...G.copyCheck(b.systemPrompt), ...G.copyCheck(b.userPrompt)] : [];
+    const noteLen = (s.note || "").length;
+    return `<li class="sb-step ${isE ? "email" : ""}">
+      <div class="sb-day"><span class="sb-day-n">Day ${days[i] + 1}</span><span class="muted small">Step ${i + 1}</span></div>
+      <div class="sb-step-main">
+        <div class="sb-step-row">
+          <select class="input sm" data-act="sb-step-f" data-i="${i}" data-k="type" aria-label="Step ${i + 1} type">${opt(SB.STEP_TYPES, s.type)}</select>
+          <span class="muted small">${i === 0 ? "after enrolling" : "wait"}</span>
+          <input class="input sm sb-wait" type="number" min="0" max="999" data-act="sb-step-wait" data-i="${i}" value="${esc(String(s.wait))}" aria-label="Step ${i + 1} wait">
+          <select class="input sm" data-act="sb-step-f" data-i="${i}" data-k="waitMode" aria-label="Step ${i + 1} wait unit">${opt(SB.WAIT_MODES, s.waitMode)}</select>
+          ${isE ? `<select class="input sm" data-act="sb-step-f" data-i="${i}" data-k="touch" aria-label="Step ${i + 1} touchpoint">${opt(Object.fromEntries(Object.entries(G.TOUCH_LABELS).map(([k, v]) => [k, `${v} touchpoint`])), s.touch)}</select>
+            ${firstEmail ? `<span class="tag">New thread</span>` : `<select class="input sm" data-act="sb-step-f" data-i="${i}" data-k="thread" aria-label="Step ${i + 1} thread">${opt({ new_thread: "New thread", reply_to_thread: "Reply in thread" }, s.thread)}</select>`}` : ""}
+          <span class="sb-step-tools">
+            <button class="icon-btn" data-act="sb-step-move" data-i="${i}" data-dir="-1" ${i === 0 ? "disabled" : ""} title="Move up" aria-label="Move step ${i + 1} up">↑</button>
+            <button class="icon-btn" data-act="sb-step-move" data-i="${i}" data-dir="1" ${i === d.steps.length - 1 ? "disabled" : ""} title="Move down" aria-label="Move step ${i + 1} down">↓</button>
+            <button class="icon-btn" data-act="sb-step-del" data-i="${i}" title="Remove step" aria-label="Remove step ${i + 1}">${icon("x")}</button>
+          </span>
+        </div>
+        ${isE ? `<div class="sb-step-body">
+            ${s.thread === "reply_to_thread" && !firstEmail ? `<p class="muted small">Replies under the earlier email, so it keeps that subject.</p>`
+              : `<label class="field"><span class="muted small">Subject${firstEmail ? "" : " (new thread)"}</span><input id="sb-subj-${esc(s.id)}" class="input" type="text" maxlength="200" data-act="sb-step-text" data-i="${i}" data-k="subject" value="${esc(s.subject)}" placeholder="${firstEmail ? "e.g. microsoft licensing" : "Leave blank to reuse the first subject"}"></label>`}
+            <button class="link small" data-act="sb-step-open" data-id="${esc(s.id)}" aria-expanded="${open}">${open ? "Hide prompt" : "Show prompt"}</button>
+            ${edited ? `<span class="tag">Edited by hand</span>` : ""}${hits.length ? `<span class="tag warn">Check words: ${esc(hits.map((h) => h.word).join(", "))}</span>` : ""}
+            ${open ? (b ? `<div class="sb-prompts">
+                <label class="field"><span class="gen-field-h">System prompt</span><textarea id="sb-sys-${esc(s.id)}" class="input mono" rows="10" data-act="sb-step-ov" data-i="${i}" data-k="systemPrompt">${esc(b.systemPrompt)}</textarea></label>
+                <label class="field"><span class="gen-field-h">User prompt</span><textarea id="sb-usr-${esc(s.id)}" class="input mono" rows="5" data-act="sb-step-ov" data-i="${i}" data-k="userPrompt">${esc(b.userPrompt)}</textarea></label>
+                ${edited ? `<button class="btn sm" data-act="sb-step-reset" data-i="${i}">Rebuild from settings</button>` : `<p class="muted small">Built from the areas and settings above, for the ${esc((G.TOUCH_LABELS[s.touch] || "").toLowerCase())} touchpoint. Edit here to change this step only.</p>`}
+              </div>` : `<p class="muted small">Pick an area above to build this step's prompt.</p>`) : ""}
+          </div>`
+        : SB.hasNote(s.type) && s.type !== "linkedin_step_view_profile" ? `<div class="sb-step-body"><label class="field"><span class="muted small">${s.type === "call" ? "Call note for the rep" : s.type.startsWith("linkedin") ? "Message" : "Task note"}${s.type === "linkedin_step_connect" ? ` · <span class="${noteLen > SB.CONNECT_NOTE_MAX ? "bad" : ""}">${noteLen}/${SB.CONNECT_NOTE_MAX}</span>` : ""}</span>
+            <textarea id="sb-note-${esc(s.id)}" class="input" rows="2" data-act="sb-step-text" data-i="${i}" data-k="note" placeholder="${s.type === "call" ? "Optional" : ""}">${esc(s.note)}</textarea></label></div>` : ""}
+      </div></li>`;
+  }
+  function viewBuilder() {
+    if (!S.angles || !S.prompts) return `<section class="card"><p class="muted">Loading…</p></section>`;
+    const d = sbDraft(), angles = sbAngles(d), g = S.sb;
+    const seg = (k, map, label) => `<div class="seg sm" role="group" aria-label="${esc(label)}">${Object.entries(map).map(([v, l]) => `<button class="seg-btn ${d[k] === v ? "on" : ""}" data-act="sb-opt" data-k="${k}" data-v="${esc(v)}" aria-pressed="${d[k] === v}">${esc(l)}</button>`).join("")}</div>`;
+    const angleCards = Object.entries(G.LINES).map(([line, label]) => {
+      const as = S.angles.filter((a) => a.line === line);
+      return as.length ? `<div class="gen-line"><div class="gen-line-h">${esc(label)}</div><div class="gen-angles">${as.map((a) => `<button class="gen-angle ${d.angleIds.includes(a.id) ? "on" : ""}" data-act="sb-angle" data-id="${esc(a.id)}" aria-pressed="${d.angleIds.includes(a.id)}" title="${esc(a.audience || "")}">${esc(a.name)}</button>`).join("")}</div></div>` : "";
+    }).join("");
+    const choices = liveChoices();
+    const baseSel = `<select class="input" data-act="sb-base" aria-label="Start from"><option value="">Blank prompt (the Generator's rules only)</option>
+      ${[...new Set(choices.map((c) => c.seq))].map((s) => `<optgroup label="${esc(s)} · live">${choices.filter((c) => c.seq === s).map((c) => `<option value="${esc(c.p.id)}" ${d.baseId === c.p.id ? "selected" : ""}>${esc(c.label)}</option>`).join("")}</optgroup>`).join("")}</select>`;
+    const copyable = Object.keys(S.prm.steps || {}).filter((k) => (S.prm.steps[k] || []).length).sort();
+    const days = SB.dayOf(d.steps);
+    let ei = -1;
+    const rows = d.steps.map((s, i) => { if (SB.isEmail(s.type)) ei++; return sbStepRow(d, s, i, days, SB.isEmail(s.type) ? ei : -1); }).join("");
+    const payload = sbPayload(d);
+    const errs = SB.checkPayload(payload);
+    const words = SB.copyIssues(d);
+    const nE = d.steps.filter((s) => SB.isEmail(s.type)).length;
+    const summary = `${d.steps.length} steps · ${nE} email${nE === 1 ? "" : "s"} · ${days.length ? `${days[days.length - 1] + 1} days` : "0 days"}`;
+    const lengths = { "": "As is", short: `Short · ${G.LENGTH_RANGES.short.join("–")}`, standard: `Standard · ${G.LENGTH_RANGES.standard.join("–")}` };
+    const saved = (g.list || []);
+    const when = (iso) => new Date(iso).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+    const confirmBox = g.confirm ? `<div class="sb-confirm">
+        <h3>Create "${esc(d.name)}" in Apollo</h3>
+        <ul class="small">
+          <li>${esc(summary)}, created <strong>switched off</strong>, with <strong>nobody enrolled</strong>.</li>
+          <li>Each email step uses its prompt, and Apollo's AI writes the email from it.</li>
+          <li>Shared as "team can use". Sent on the team's default schedule.</li>
+          <li>Turning it on and adding people stays in Apollo.</li>
+        </ul>
+        ${CREATE_ENABLED ? "" : `<p class="small sb-off">${icon("alert")} Creating in Apollo is switched off in this beta. This saves the exact payload to the Generation audit as "Sequence prepared, not sent". Nothing reaches Apollo.</p>`}
+        <label class="check"><input type="checkbox" data-act="sb-tick" ${g.tick ? "checked" : ""}> I've read every step and prompt above.</label>
+        <div class="row-actions"><button class="btn primary" data-act="sb-prepare" ${g.tick ? "" : "disabled"}>${CREATE_ENABLED ? "Create in Apollo" : "Prepare, don't send"}</button><button class="btn" data-act="sb-cancel">Cancel</button></div>
+      </div>` : "";
+    return `<div class="sb-shell">
+      <div class="sb-col">
+        <section class="card"><div class="card-head"><div><h2>Sequence <span class="tag">Beta</span></h2><p class="muted small">Build a whole sequence around one area or several. It's saved here as a draft.</p></div>
+          <div class="row-actions"><button class="btn sm" data-act="sb-new">New</button><button class="btn sm primary" data-act="sb-save">${g.dirty ? "Save draft" : "Saved"}</button></div></div>
+          <label class="field"><span class="muted small">Name</span><input id="sb-name" class="input" type="text" maxlength="200" data-act="sb-name" value="${esc(d.name)}" placeholder="${esc(SB.defaultName(angles) || "e.g. CSP & Licensing · Outbound")}"></label>
+        </section>
+        <section class="card"><h3>Areas</h3><p class="muted small">What the sequence is about. Pick one, or two that go together, like CSP transfer + M365 licensing review.</p>${angleCards}</section>
+        <section class="card"><h3>How it reads</h3>
+          <div class="sb-opt"><span class="muted small">From</span>${seg("sender", { jack: "Jack", carly: "Carly", both: "Both" }, "From")}</div>
+          <div class="sb-opt"><span class="muted small">Length</span>${seg("length", lengths, "Length")}</div>
+          <div class="sb-opt"><span class="muted small">Close</span>${seg("cta", G.CTA_LABELS, "Close")}</div>
+          <label class="field"><span class="muted small">Start every email prompt from</span>${baseSel}</label>
+        </section>
+        <section class="card"><h3>Saved sequence drafts</h3>${saved.length ? `<ul class="sb-saved">${saved.map((x) => `<li class="${x.id === d.id ? "on" : ""}"><button class="link" data-act="sb-load" data-id="${esc(x.id)}">${esc(x.name || "Untitled sequence")}</button><span class="muted small">${x.steps.length} steps · ${esc(when(x.updatedAt))}${x.prepared ? " · prepared" : ""}</span><button class="icon-btn" data-act="sb-del" data-id="${esc(x.id)}" title="Delete draft" aria-label="Delete ${esc(x.name || "draft")}">${S.sb.delAsk === x.id ? "Delete?" : icon("x")}</button></li>`).join("")}</ul>` : `<p class="muted small">None yet.</p>`}</section>
+      </div>
+      <div class="sb-col wide">
+        <section class="card"><div class="card-head"><div><h2>Steps</h2><p class="muted small">${esc(summary)}</p></div>
+          <div class="row-actions"><span class="muted small">Start from</span>${Object.entries(SB.PRESETS).map(([k, p]) => `<button class="btn sm ${d.shape === k ? "on" : ""}" data-act="sb-shape" data-v="${k}" title="${esc(p.name)}">${esc(p.name.split(" · ")[0])}</button>`).join("")}
+            ${copyable.length ? `<select class="input sm" data-act="sb-copy" aria-label="Copy the steps of a sequence"><option value="">Copy steps from…</option>${copyable.map((k) => `<option value="${esc(k)}">${esc(k)}</option>`).join("")}</select>` : ""}</div></div>
+          ${g.undoSteps ? `<p class="small sb-undo">Steps changed. <button class="link" data-act="sb-undo">Undo</button></p>` : ""}${d.copiedFrom ? `<p class="muted small">Steps and waits copied from ${esc(d.copiedFrom)}.</p>` : ""}<ol class="sb-steps">${rows}</ol>
+          <div class="sb-add"><select class="input sm" data-act="sb-add" aria-label="Add a step"><option value="">+ Add a step</option>${Object.entries(SB.STEP_TYPES).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("")}</select></div>
+        </section>
+        <section class="card"><div class="card-head"><div><h2>Create in Apollo <span class="tag">Beta</span></h2><p class="muted small">${CREATE_ENABLED ? "Creates the sequence switched off, with nobody enrolled." : "Switched off for now. Prepares and checks the exact sequence Apollo would get, without sending it."}</p></div></div>
+          ${errs.length ? `<ul class="sb-errs">${errs.map((e) => `<li>${esc(e)}</li>`).join("")}</ul>` : `<p class="small ok">${icon("check")} Ready.</p>`}
+          ${words.length ? `<p class="small warn">${words.map((w) => `Step ${w.step}: ${esc(w.words.join(", "))}`).join(" · ")}</p>` : ""}
+          ${g.confirm ? confirmBox : `<div class="row-actions"><button class="btn primary" data-act="sb-create" ${errs.length ? "disabled" : ""}>${CREATE_ENABLED ? "Create in Apollo…" : "Prepare for Apollo…"}</button></div>`}
+          ${d.prepared ? `<p class="muted small">Last prepared ${esc(when(d.prepared.at))} by ${esc(d.prepared.by)}. Not sent.</p>` : ""}
+          <details class="sb-json"><summary class="small">What Apollo would get</summary><pre class="prm-pre">${esc(JSON.stringify(payload, null, 2))}</pre></details>
+        </section>
+      </div></div>`;
+  }
   // Section by section: each paragraph of the system prompt is a section, and inside the focus block every line is one.
   function sysSections(text) {
     const out = [];
@@ -2719,9 +2865,10 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
       return `<div class="gaud-row ${open ? "on" : ""}"><button class="gaud-h" data-act="gaud-open" data-id="${esc(e.id)}" aria-expanded="${open}">
           <span class="gaud-when">${esc(when(e.at))}</span>
           <span class="gaud-aim">${(e.angles || []).map((a) => `<span class="status-pill">${esc(a.name)}</span>`).join(" ")}</span>
-          ${e.ab ? `<span class="status-pill">A/B · ${esc(e.ab.variant)}</span>` : ""}<span class="gaud-by">${esc(e.by)} · ${({ saved: "Saved as draft", copied: "Copied", push: "Push prepared, not sent" })[e.action] || e.action}</span></button>
+          ${e.ab ? `<span class="status-pill">A/B · ${esc(e.ab.variant)}</span>` : ""}<span class="gaud-by">${esc(e.by)} · ${({ saved: "Saved as draft", copied: "Copied", push: "Push prepared, not sent", sequence: "Sequence prepared, not sent" })[e.action] || e.action}</span></button>
         ${open ? `<div class="gaud-b">
-          ${e.push ? `<p class="small gaud-push"><strong>Push target</strong> ${esc(e.push.sequence)} · ${esc(stepTitle(e.push.step))} · ${e.push.mode === "replace" ? `replace variant ${esc(e.push.variant || "A")}` : `add as new variant ${esc(e.push.variant)}${e.push.hold ? ", held as To be reviewed" : ""}`}. ${e.push.sent ? "Sent to Apollo." : "Not sent: pushing to Apollo is switched off."}</p>` : ""}
+          ${e.push && e.push.mode === "create" ? `<p class="small gaud-push"><strong>New sequence</strong> ${esc(e.push.sequence)} · ${esc(String(e.push.steps))} steps, ${esc(String(e.push.emails))} emails. Showing the first email step below; the full payload is kept with this entry. ${e.push.sent ? "Sent to Apollo." : "Not sent: creating in Apollo is switched off."}</p>`
+          : e.push ? `<p class="small gaud-push"><strong>Push target</strong> ${esc(e.push.sequence)} · ${esc(stepTitle(e.push.step))} · ${e.push.mode === "replace" ? `replace variant ${esc(e.push.variant || "A")}` : `add as new variant ${esc(e.push.variant)}${e.push.hold ? ", held as To be reviewed" : ""}`}. ${e.push.sent ? "Sent to Apollo." : "Not sent: pushing to Apollo is switched off."}</p>` : ""}
           <p class="small"><span class="muted">Aimed at</span> ${esc(e.aimedAt)} · <span class="muted">Started from</span> ${esc(from)}${tune ? ` · ${esc(tune)}` : ""}${e.ab ? ` · <span class="muted">A/B test</span> ${esc(e.ab.testing)}, version ${esc(e.ab.variant)}` : ""}${e.extra ? ` · <span class="muted">Note</span> ${esc(e.extra)}` : ""}</p>
           <div class="prm-subject"><span class="muted">Subject</span> ${e.subject ? esc(e.subject) : `<span class="muted">none</span>`}</div>
           <div class="gen-field"><div class="gen-field-h">System prompt <button class="link small" data-act="gaud-copy" data-id="${esc(e.id)}" data-k="systemPrompt">Copy</button></div><pre class="prm-pre">${esc(e.systemPrompt)}</pre></div>
@@ -2910,6 +3057,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
     ["v37", "Dec 8, 2026", ["Generator: How it closes is a choice under Tune: Open statement, Statement + question, Question (the default), Soft offer, or Propose a call. The rules panel shows the exact wording each one adds.", "Generator: Length is defined in words. Short is 50 to 70 words in two short paragraphs, Standard is 70 to 90 words in three, and both replace any word count the starting prompt sets. As is keeps the starting prompt's own limit and shows it, read from the prompt itself."]],
     ["v36", "Dec 8, 2026", ["Generator: Copy system prompt and Copy full user prompt buttons on the generated version, alongside Copy all.", "Generator: the generated version now shows read only. Edit opens edit mode: the subject and system prompt as text, and the user prompt by paragraph (edit, swap, remove, add) or as one block. Hand edits are what Copy and Save as draft use, and what the Generation audit records. Changing the angle or Tune doesn't overwrite them; Rebuild from settings drops them."]],
     ["v35", "Dec 8, 2026", ["Generator: a Generation audit under the Generator. Every time a version is saved as a draft or copied, an entry is kept with the date and time, who made it, what it was aimed at (each angle and its wording at the time), the starting prompt, the Tune settings, the subject, and the exact system and user prompts. Filter by what it was aimed at. Entries can't be edited or deleted."]],
+    ["v54", "Dec 11, 2026", ["Sequence builder (beta), under Prompts: pick one or more areas (for example CSP transfer & billing plus M365 licensing review), a step shape (emails, calls and LinkedIn; email only; call led; or copy the steps and waits of a live sequence), and every email step gets its own prompt for its place in the sequence (first, second, third or final touchpoint). Edit any step's prompt by hand, add, move or remove steps with undo, and save it as a sequence draft.", "Create in Apollo is built but switched off in this beta. Prepare for Apollo checks the exact sequence Apollo would get (always switched off, nobody enrolled, LinkedIn notes within 300 characters), asks for a confirm tick and logs it to the Generation audit as Sequence prepared, not sent. Nothing reaches Apollo."]],
     ["v53", "Dec 11, 2026", ["Apollo credits: a second lock. Besides refusing every known credit tool, Apollo calls are now limited to the free tools this page lists, so a new credit tool can't slip through. If Apollo ever reports a credit spent anyway, every Apollo read stops for that check and a banner says which tool.", "Fewer Apollo calls: the duplicate-record lookup (same email, second Apollo record) is skipped when that person had none in the last 7 days. Anyone who has ever had a duplicate is looked up every time.", "Measured: a first check uses one Apollo call per person, one more per person with activity, and about 20 shared reads. Checking the same sequence again within the hour uses about 4."]],
     ["v52", "Dec 11, 2026", ["Review is calmer: bucket cards and status pills are neutral, with colour only as a small marker. Finish is solid dark and Keep is outlined, so the two read apart at a glance.", "Take out is now Finish everywhere (the per-person button, the bulk choice, Apply and Skip steps). Remove still means deleting the enrollment.", "Finish all N shown sets Finish for everyone listed in the bucket or filter you're on. Nothing is written until you Apply.", "Each row shows the person's most recent call disposition (No answer included) with its date, under their status.", "When the date behind Why isn't the last touch, Last touch says so: the Why date and how many days before or after."]],
     ["v51", "Dec 11, 2026", ["Generator A/B pair: make a version B that changes one setting from A (angle, From, Touchpoint, Length, close or subject). See A, B, or A vs B, copy-check both, and save them as two linked drafts. The audit keeps both.", "Edit the generated prompt whole or section by section: every part of the starting prompt and every line of the focus block is its own box, editable or removable. Works on A and on B.", "Length takes a custom word range, e.g. 40 to 60 words.", "Subject is folded into one line until you open it. Anything else for the AI is gone; edit the prompt itself instead.", "How it's built and the rules starts collapsed.", "Refresh from Apollo beside Start from re-reads your sequences and their prompts (read only, 0 credits).", "The left menu collapses to icons («) for a wider page, and remembers it.", "Licensing angles: M365 licensing review is filled out, and CSP transfer & billing is new."]],
@@ -2950,8 +3098,8 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
   const SHARED = /^(package\.json|README\.md|build\.js|src\/(config|app|shell|styles|zip)\.|test\/e2e\/run\.js)/;
   const ZIP_SETS = [
     { id: "whole", label: "Whole build", what: "Every screen, the rules, the tests and the build script" },
-    { id: "cleaner", label: "Cleaner only", what: "Run a check, Review, Skip steps, History: rules, collector, demo data and their tests", re: /^(src\/(rules|collect|demo)\.js|test\/(rules|collect)\.test\.js|test\/e2e\/(?!prompts\.js|run\.js|docs\.js).*)$/ },
-    { id: "prompts", label: "Prompts only", what: "Prompt library, drafts and the Generator, with their tests", re: /^(src\/(prompts|promptSeeds|generator)\.js|test\/(prompts|generator)\.test\.js|test\/e2e\/prompts\.js)$/ },
+    { id: "cleaner", label: "Cleaner only", what: "Run a check, Review, Skip steps, History: rules, collector, demo data and their tests", re: /^(src\/(rules|collect|demo)\.js|test\/(rules|collect)\.test\.js|test\/e2e\/(?!prompts\.js|run\.js|docs\.js|generator-ab\.js|seq-builder\.js).*)$/ },
+    { id: "prompts", label: "Prompts only", what: "Prompt library, drafts, the Generator and the Sequence builder, with their tests", re: /^(src\/(prompts|promptSeeds|generator|seqbuild)\.js|test\/(prompts|generator|seqbuild)\.test\.js|test\/e2e\/(prompts|generator-ab|seq-builder)\.js)$/ },
   ];
   function zipFiles(id) {
     const set = ZIP_SETS.find((z) => z.id === id);
@@ -3058,6 +3206,7 @@ ${["START-HERE.md", ...zipFiles(id).map((f) => f.name)].map((n) => `- ${n}`).joi
       case "view": S.view = t.dataset.v; S.detail = null;
         if (S.view === "history" && !S.history) { render(); await loadHistory(); render(); return; }
         if (S.view === "prompts") S.prm.editId = "";
+        if (S.view === "builder") { render(); await loadPrompts(); await loadAngles(); await loadSeqDrafts(); await loadAudit(); render(); return; }
         if ((S.view === "prompts" || S.view === "generator") && (!S.prompts || !S.angles)) { render(); await loadPrompts(); await loadAngles(); render(); if (S.mcp && !S.demo && !S.sequences) await loadSequences(); return; }
         if ((S.view === "settings" || S.view === "check" || S.view === "skip") && S.mcp && !S.demo && (!S.sequences || Date.now() - S.seqLoadedAt > 600000)) { render(); await loadSequences(); return; } break;
       case "set-actor": await setActor(t.dataset.id, t.dataset.name); return;
@@ -3119,6 +3268,41 @@ ${["START-HERE.md", ...zipFiles(id).map((f) => f.name)].map((n) => `- ${n}`).joi
         await savePrompts(); S.toast = "Draft deleted."; break;
       }
       case "gen-from": { const p = promptById(t.dataset.id); S.gen.baseId = p ? p.id : ""; S.view = "generator"; await loadAngles(); break; }
+      case "sb-angle": { const d = sbDraft(), id = t.dataset.id; d.angleIds = d.angleIds.includes(id) ? d.angleIds.filter((x) => x !== id) : d.angleIds.concat(id); S.sb.confirm = false; sbTouched(); break; }
+      case "sb-opt": { const d = sbDraft(); d[t.dataset.k] = t.dataset.v; S.sb.confirm = false; sbTouched(); break; }
+      case "sb-shape": { const d = sbDraft(); S.sb.undoSteps = clone(d.steps); d.shape = t.dataset.v; d.copiedFrom = ""; d.steps = SB.presetSteps(d.shape); S.sb.open = new Set(); S.sb.confirm = false; sbTouched(); break; }
+      case "sb-undo": { const d = sbDraft(); if (S.sb.undoSteps) { d.steps = S.sb.undoSteps; S.sb.undoSteps = null; sbTouched(); } break; }
+      case "sb-step-move": { const d = sbDraft(), i = Number(t.dataset.i), j = i + Number(t.dataset.dir); if (d.steps[i] && d.steps[j]) { [d.steps[i], d.steps[j]] = [d.steps[j], d.steps[i]]; SB.retouch(d.steps); S.sb.confirm = false; sbTouched(); } break; }
+      case "sb-step-del": { const d = sbDraft(); S.sb.undoSteps = clone(d.steps); d.steps.splice(Number(t.dataset.i), 1); SB.retouch(d.steps); S.sb.confirm = false; sbTouched(); break; }
+      case "sb-step-open": { const id = t.dataset.id; if (S.sb.open.has(id)) S.sb.open.delete(id); else S.sb.open.add(id); break; }
+      case "sb-step-reset": { const d = sbDraft(), s = d.steps[Number(t.dataset.i)]; if (s) { s.override = {}; sbTouched(); } break; }
+      case "sb-new": { if (S.sb.dirty) await saveSeqDraft(true); S.sb.draft = SB.newSeqDraft({ by: S.actor ? S.actor.name : "" }); Object.assign(S.sb, { open: new Set(), confirm: false, tick: false, undoSteps: null, dirty: false }); break; }
+      case "sb-save": await saveSeqDraft(); break;
+      case "sb-load": { if (S.sb.dirty) await saveSeqDraft(true); const x = (S.sb.list || []).find((y) => y.id === t.dataset.id); if (x) { S.sb.draft = clone(x); Object.assign(S.sb, { open: new Set(), confirm: false, tick: false, undoSteps: null, dirty: false }); } break; }
+      case "sb-del": {
+        const id = t.dataset.id;
+        if (S.sb.delAsk !== id) { S.sb.delAsk = id; break; }
+        S.sb.delAsk = ""; S.sb.list = (S.sb.list || []).filter((x) => x.id !== id);
+        if (S.sb.draft && S.sb.draft.id === id) { S.sb.draft = null; S.sb.dirty = false; }
+        if (!S.demo && S.store) { try { await S.store.del(`seqdraft__${id}`); } catch (err) { S.toast = `Couldn't delete the draft: ${err.message}`; } }
+        break;
+      }
+      case "sb-create": { await saveSeqDraft(true); S.sb.confirm = true; S.sb.tick = false; break; }
+      case "sb-cancel": S.sb.confirm = false; break;
+      case "sb-prepare": {
+        const d = sbDraft(), angles = sbAngles(d), base = sbBase(d), payload = sbPayload(d), errs = SB.checkPayload(payload);
+        if (errs.length || !S.sb.tick) { S.toast = errs[0] || "Tick the box first."; break; }
+        // CREATE_ENABLED is false: nothing is sent. The payload is logged exactly as Apollo would get it.
+        const e0 = d.steps.find((s) => SB.isEmail(s.type));
+        const first = SB.buildStep(d, e0, angles, base);
+        await logGeneration("sequence", angles, base, first, { mode: "create", sequence: d.name, steps: d.steps.length, emails: d.steps.filter((s) => SB.isEmail(s.type)).length, payload, sent: false },
+          null, { sender: d.sender, touch: "", length: d.length, cta: d.cta, extra: "" });
+        d.prepared = { at: new Date().toISOString(), by: S.actor ? S.actor.name : "Unknown" };
+        S.sb.confirm = false; S.sb.tick = false;
+        await saveSeqDraft(true);
+        S.toast = `Prepared "${d.name}" and logged it to the Generation audit. Nothing was sent to Apollo.`;
+        break;
+      }
       case "gen-angle": { const ids = S.gen.angleIds; S.gen.angleIds = ids.includes(t.dataset.id) ? ids.filter((x) => x !== t.dataset.id) : ids.concat(t.dataset.id); break; }
       case "gen-angles-clear": S.gen.angleIds = []; break;
       case "gen-build-on": { const b = S.gen.baseId ? promptById(S.gen.baseId) : null; const from = b ? `${b.sequence || "Draft"} · ${stepLabelNice(b.step)}` : ""; S.gen.parts = b ? G.splitParts(b.userPrompt).map((x) => ({ text: x, orig: x, from })) : []; break; }
@@ -3412,6 +3596,17 @@ ${["START-HERE.md", ...zipFiles(id).map((f) => f.name)].map((n) => `- ${n}`).joi
     if (act === "prm-archived") { S.prm.archived = t.checked; render(); return; }
     if (act === "prm-folder") { S.prm.seqFolder = { ...S.prm.seqFolder, [t.dataset.seq.toLowerCase()]: t.value }; await savePrompts(); S.toast = `Moved to ${t.value}.`; render(); return; }
     if (act === "prm-df" && t.tagName === "SELECT") { const d = promptById(S.prm.editId); if (d) { d[t.dataset.k] = t.value; d.slot = d.step ? P.slotKeyOf(d.sequence, d.step) : ""; d.updatedAt = new Date().toISOString(); await savePrompts(); render(); } return; }
+    if (act === "sb-base") { sbDraft().baseId = t.value; S.sb.confirm = false; sbTouched(); render(); return; }
+    if (act === "sb-copy") { if (t.value && S.prm.steps[t.value]) { const d = sbDraft(); S.sb.undoSteps = clone(d.steps); d.steps = SB.stepsFromExisting(S.prm.steps[t.value]); d.shape = "copy"; d.copiedFrom = t.value; S.sb.open = new Set(); S.sb.confirm = false; sbTouched(); S.toast = `Copied the steps and waits of ${t.value}. Subjects, notes and prompts are new.`; } render(); return; }
+    if (act === "sb-step-f") {
+      const d = sbDraft(), s = d.steps[Number(t.dataset.i)], k = t.dataset.k;
+      if (s) { s[k] = t.value; if (k === "touch") s.touchSet = true; if (k === "type" && !SB.isEmail(t.value)) s.override = {}; SB.retouch(d.steps); S.sb.confirm = false; sbTouched(); }
+      render(); return;
+    }
+    if (act === "sb-step-wait") { const d = sbDraft(), s = d.steps[Number(t.dataset.i)], n = Math.round(Number(t.value)); if (s && n >= 0 && n <= 999) { s.wait = n; sbTouched(); } render(); return; }
+    if (act === "sb-add") { if (SB.STEP_TYPES[t.value]) { const d = sbDraft(); d.steps.push(SB.makeStep({ type: t.value, wait: d.steps.length ? (SB.isEmail(t.value) ? 3 : 1) : 0, thread: SB.isEmail(t.value) ? "reply_to_thread" : "" })); SB.retouch(d.steps); S.sb.confirm = false; sbTouched(); } render(); return; }
+    if (act === "sb-tick") { S.sb.tick = t.checked; render(); return; }
+    if (act === "sb-name" || act === "sb-step-text" || act === "sb-step-ov") { render(); return; }
     if (act === "gen-base") { S.gen.baseId = t.value; render(); return; }
     if (act === "gen-ab-angle") { S.gen.abVal = t.value; S.gen.abOverride = {}; render(); return; }
     if (act === "gen-len") {
@@ -3448,6 +3643,14 @@ ${["START-HERE.md", ...zipFiles(id).map((f) => f.name)].map((n) => `- ${n}`).joi
   // Remember whether the "already out" list is open across re-renders. toggle doesn't bubble, so capture it.
   document.addEventListener("toggle", (ev) => { if (ev.target && ev.target.dataset && ev.target.dataset.act === "out-toggle") S.outOpen = ev.target.open; if (ev.target && ev.target.dataset && ev.target.dataset.act === "gen-subj-toggle") S.gen.subjOpen = ev.target.open; }, true);
   document.addEventListener("input", (ev) => {
+    const sbi = ev.target.closest("[data-act='sb-name'],[data-act='sb-step-text'],[data-act='sb-step-ov']");
+    if (sbi && S.sb.draft) {
+      const d = S.sb.draft, a_ = sbi.dataset.act, s = d.steps[Number(sbi.dataset.i)];
+      if (a_ === "sb-name") d.name = sbi.value;
+      else if (s && a_ === "sb-step-text") s[sbi.dataset.k] = sbi.value;
+      else if (s) s.override = { ...(s.override || {}), [sbi.dataset.k]: sbi.value };
+      S.sb.confirm = false; sbTouched(); return;
+    }
     const pd = ev.target.closest("[data-act='prm-df']");
     if (pd && pd.tagName !== "SELECT") { const d = promptById(S.prm.editId); if (d) { d[pd.dataset.k] = pd.value; d.updatedAt = new Date().toISOString(); queueDraftSave(); } return; }
     const gt = ev.target.closest("[data-act='gen-text']");

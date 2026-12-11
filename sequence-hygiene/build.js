@@ -3,7 +3,7 @@
 const fs = require("fs");
 const path = require("path");
 const src = (f) => fs.readFileSync(path.join(__dirname, "src", f), "utf8");
-const scripts = ["config.js", "rules.js", "collect.js", "demo.js", "prompts.js", "promptSeeds.js","generator.js", "zip.js", "app.js"].map(src).join("\n;\n")
+const scripts = ["config.js", "rules.js", "collect.js", "demo.js", "prompts.js", "promptSeeds.js","generator.js", "seqbuild.js", "zip.js", "app.js"].map(src).join("\n;\n")
   .replace(/<\/script/gi, "<\\/script");
 // The build's own source, embedded so the Documentation tab can hand it back as a zip.
 const rel = (...p) => path.join(__dirname, ...p);
