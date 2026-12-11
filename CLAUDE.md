@@ -10171,3 +10171,98 @@ lead with neither already-sent lead in it**. Regression: list-folders-live
 writes against the 2026-12-02 "do not edit anything in apollo at all ever
 / unless i say so" rule, and would need the published page's grant widened.
 The CSV route needs neither.
+
+### 2026-12-11: "Have we already spoken with this person or their company?"
+
+Per Jack: "add in these as sources to scan to see where a lead is when
+uploaded to main scanner or in all leads", listing Apollo, HubSpot, Echo,
+Switchboard, PSA, Outlook and Trellus — then, narrowing it himself: **"i
+just want to be able to note when i upload leads if we have already spoken
+with the person or their company before adding the lead again to a
+sequence"**, plus "still keep it as strong but make it known where it
+stands" and "same as how sequence hygiene claude code session is set up".
+
+**Confirmed before building** (AskUserQuestion): everything is
+informational — nothing demotes or blocks a download, HubSpot included —
+and the check runs in All leads AND after a scan.
+
+**What each source can actually answer, measured live 2026-12-11 (free,
+read-only, no credits):**
+
+| Source | Answers | Join key |
+|---|---|---|
+| Echo | recorded meetings, type, who led it, who was in it | **company name** (and attendee NAMES) |
+| Switchboard | deals, stage, owner | **company name** |
+| PSA | already a client | name or domain |
+| Outlook | mail with this exact person | **email** |
+| HubSpot / Apollo | deals, calls, replies | already stored, read with no call |
+
+- Echo returned 436 sales meetings; `search_meetings({company:"Baylab"})`
+  gave 4 with dates, types and attendees. Switchboard, 186 deals.
+  **PSA's `find_account("Flamingo")` is EMPTY on purpose** — PSA holds
+  clients, not prospects, so a hit there means they are already ours.
+- **Trellus is not a connector in this account** (confirmed in the live
+  list, as CLAUDE.md already recorded). Its dials log into Apollo, so
+  those calls already reach the platform through Apollo's call history.
+  Nothing is missing; it just is not its own source.
+- **Four of six join on company, only Outlook on person.** So a company is
+  looked up ONCE and reused for every lead there: a 300-lead upload across
+  80 companies costs 80 lookups, not 300.
+
+**`lib/leadStanding.ts`.** One `StoredLead.standing`, strongest first:
+**Spoken with this person** → **Spoken with their company** → **Emailed,
+never answered** → **No contact on file**.
+- **It exports nothing that could change a grade**, and the suite asserts
+  that by name — which is what keeps "still keep it as strong" true. Tier,
+  score, product line and every download are untouched.
+- **Direction is the whole point in Outlook.** A vendor newsletter FROM
+  someone is not a conversation, and mail we sent that was never answered
+  is not one either; only a two-way exchange counts as spoken.
+- **An Echo meeting is person-level only when the lead is in its
+  `people` list** (name match, order-insensitive); otherwise it is their
+  company.
+- **A closed Switchboard deal still counts** — a lost deal means we spoke.
+- **Read-only, by an ALLOWLIST, not a "looks like a read" pattern.**
+  Microsoft 365 can `outlook_send_mail` and `outlook_create_event` as
+  Jack; a published page must never. The suite pins 23 named writes as
+  blocked, including the Apollo and HubSpot ones.
+
+**The HubSpot deal lock no longer blocks a download** (`exportBlocked` in
+`AllLeads.tsx`), per Jack's choice. The deal still shows, in the Meetings
+column and in the standing. **Left alone, flag if wanted:** the `account`
+("Account manager only") Apollo standing and the list-vs-sequence
+compare's "Don't add" grouping both still read `engagementOf` — they are
+advisory, and removing them would break the compare.
+
+**Where it runs.** On **every save** from the Main Scanner (its own state
+and effect, not tied to "Save & check" — it never touches Apollo and costs
+nothing, so tying it there would just hide it), reported on its own strip;
+and from All leads' actions bar over the selection or everything matched.
+A "Spoken before" column and filter sit beside the others.
+
+**Two bugs found by running it, both fixed:**
+- **The upload effect span ~900 sweeps and froze the tab.** The sweep ends
+  by writing `standing` onto those leads, which changes `leads` and
+  re-runs the effect; clearing the keys with `setState` does not settle
+  before that write lands, so the state guard re-entered every pass.
+  Confirmed live by instrumenting, not by reading. The mark is now a
+  **ref**, written synchronously — same reasoning as `uploadCheckForce`
+  next door. **Any effect that both keys on `leads` and writes to
+  `leads` needs a ref guard, not a state one.**
+- **"No source answered" was showing as "No contact on file."** That is
+  unknown, not cold, and outside the artifact viewer it is the normal
+  case. `wasChecked()` now gates it: a standing whose `checked` list is
+  empty reads "—" and counts as Not checked in the filter.
+- The suite also caught a hole in the read-only guard: stripping any
+  leading segment before matching made `manage_crm_objects` (a HubSpot
+  WRITE) reduce to the same thing as `search_crm_objects`. Only a known
+  connector prefix may be stripped now.
+
+**Republish note:** the live page's `capabilities.mcp.servers` must gain
+`Echo MCP` (`search_meetings`), `WiredCIO Switchboard` (`find_deals`),
+`WiredCIO PSA` (`find_account`) and `Microsoft 365`
+(`outlook_email_search`) alongside Apollo and HubSpot, or the check
+reports them as unreachable — honestly, but it does nothing. **That is an
+access change: ask first.**
+
+Suites: `lead-standing` (70) and `lead-standing-live` (24).

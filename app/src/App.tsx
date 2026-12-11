@@ -56,7 +56,7 @@ import {
 import Campaigns from "./components/Campaigns";
 import Overview from "./components/Overview";
 import { appendRawNotes, removeRawNotesForFile, loadRawNotesMany, rebuildFileRows, loadRawNoteSearchIndex } from "./lib/rawNotes";
-import { setStatusRoster, withStatusOverride, type LeadStatus } from "./lib/leadStatus";
+import { setStatusRoster, withStatusOverride, wasReached, type LeadStatus } from "./lib/leadStatus";
 import {
   DEFAULT_ROUTING, loadRouting, withPlan, type RoutingRules,
 } from "./lib/sequenceRouting";
@@ -68,7 +68,7 @@ import ApolloSyncPanel, { leadsDueForApollo } from "./components/ApolloSyncPanel
 import Files, { type FilesPick } from "./components/Files";
 import RateLimitNote from "./components/RateLimitNote";
 import { loadEmailChecks, saveEmailChecks, readVerifierFiles, indexChecks, type EmailCheck } from "./lib/deliverability";
-import { loadEngagements, parseEngagements, replaceEngagements, buildEngagementIndex, setEngagementIndex, type Engagement } from "./lib/engagements";
+import { loadEngagements, parseEngagements, replaceEngagements, buildEngagementIndex, setEngagementIndex, engagementsFor, type Engagement } from "./lib/engagements";
 import { pullHubspotEngagements, requestHubspotConsent } from "./lib/hubspotSync";
 import {
   applyStickyState, attachScanResultsToContacts, loadContactsFromDB,
@@ -100,6 +100,7 @@ import {
 } from "./lib/companyProfiles";
 import { enrichCompaniesViaApollo, MAX_COMPANY_BATCH, type CompanyEnrichOutcome } from "./lib/apolloEnrich";
 import { checkWebVisits, orgIdsOf, applyWebVisits, type VisitProgress } from "./lib/webVisits";
+import { checkStanding, knownHitsFor, SOURCE_META, type StandingProgress, type StandingSource } from "./lib/leadStanding";
 import { pullTeamUploads, DEFAULT_PULL_MONTHS, checkLeadsInApollo, applyCheckResults, searchApolloSequences, type PullProgress, type CheckProgress } from "./lib/apolloLive";
 import type { SaveReport } from "./lib/saveReport";
 import Recycle from "./components/Recycle";
@@ -519,6 +520,11 @@ export default function App() {
   const [uploadCheckKeys, setUploadCheckKeys] = useState<string[] | null>(null);
   const [uploadCheckLabel, setUploadCheckLabel] = useState("");
   const [uploadCheckSkipped, setUploadCheckSkipped] = useState(0);
+  /** Per Jack 2026-12-11: note at upload whether we have already spoken
+   *  with the person or their company. Free and read-only, so it runs with
+   *  every save rather than behind a button; its progress is on the strip. */
+  const [uploadSpoke, setUploadSpoke] = useState<StandingProgress | null>(null);
+  const [standingKeys, setStandingKeys] = useState<string[] | null>(null);
   const [uploadCheckNothingDue, setUploadCheckNothingDue] = useState(false);
   // A forced check (a list's "Re-check not added") looks every lead up again,
   // even ones checked this week: someone added to a sequence since their last
@@ -819,8 +825,37 @@ export default function App() {
   function saveMainBatch(check = false) {
     if (!pendingMain) return;
     setMainSaved(check ? fileLeadsAndCheck(pendingMain, "this Main Scanner upload") : fileLeads(pendingMain));
+    // Per Jack: note at upload whether we have already spoken with the
+    // person or their company. Runs on EVERY save, not only "Save & check"
+    // — it reads Echo, Outlook, Switchboard and PSA, never Apollo, and
+    // costs nothing, so tying it to the Apollo check would just hide it.
+    setStandingKeys([...new Set(pendingMain.map((i) => leadKeyOfInput(i)).filter(Boolean))]);
     setPendingMain(null);
   }
+
+  // Waits for the save to land in state, then sweeps ONCE.
+  //
+  // The "already swept" mark is a ref, not state, and that is load-bearing:
+  // the sweep ends by writing `standing` onto those leads, which changes
+  // `leads` and re-runs this effect. Clearing the keys with setState does
+  // not settle before that write lands, so a state guard re-entered on
+  // every pass and span forever — confirmed live, ~900 sweeps and a frozen
+  // tab. A ref is written synchronously, so the second pass sees it.
+  // Same reasoning as uploadCheckForce above.
+  const standingDone = useRef<string>("");
+  useEffect(() => {
+    if (!standingKeys) return;
+    const mark = standingKeys.join("|");
+    if (standingDone.current === mark) return;
+    const want = new Set(standingKeys);
+    const inUpload = leads.filter((l) => want.has(l.key));
+    if (!inUpload.length) return; // the save has not landed in state yet
+    standingDone.current = mark;
+    setStandingKeys(null);
+    setUploadSpoke(null);
+    void checkStandingForLeads(inUpload, setUploadSpoke).then(setUploadSpoke).catch(() => setUploadSpoke(null));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [leads, standingKeys]);
 
   /** Apply a change to some leads by key, in state and in the store. Reads
    *  `prev` inside the updater, never a closure — the queue fires these in
@@ -868,6 +903,33 @@ export default function App() {
     const byKey = new Map(applyWebVisits(leads, byOrg).map((l) => [l.key, l]));
     if (byKey.size) updateLeads([...byKey.keys()], (l) => byKey.get(l.key) ? { ...l, webVisits: byKey.get(l.key)!.webVisits } : l);
     return last;
+  }
+
+  /** Per Jack 2026-12-11: "note when i upload leads if we have already
+   *  spoken with the person or their company before adding the lead again
+   *  to a sequence". One read-only sweep over Echo, Outlook, Switchboard
+   *  and PSA; company lookups are cached across every lead at that company.
+   *  It writes ONLY `standing` — never the grade, the product line, or
+   *  whether the lead downloads. */
+  async function checkStandingForLeads(
+    targets: StoredLead[], onProgress: (p: StandingProgress) => void,
+    sources?: StandingSource[], signal?: { stopped: boolean },
+  ): Promise<StandingProgress> {
+    const { standings, progress } = await checkStanding(targets, {
+      sources, signal, onProgress,
+      known: (sub) => {
+        const l = targets.find((t) => t.key === sub.key);
+        if (!l) return [];
+        const m = engagementsFor(l, engagementIndex);
+        const e = m?.items[0] ?? null;
+        const a = l.apollo;
+        return knownHitsFor(sub,
+          e ? { source: e.source, stage: e.stage, at: e.at, url: e.url, company: e.company } : null,
+          a ? { reached: wasReached(a), calls: a.callCount, lastOutcome: a.lastOutcome, lastAt: a.lastCallAt } : null);
+      },
+    });
+    if (standings.size) updateLeads([...standings.keys()], (l) => ({ ...l, standing: standings.get(l.key) ?? l.standing }));
+    return progress;
   }
 
   /** Move leads' grade by hand, or null to go back to the scanner's own. */
@@ -1516,6 +1578,21 @@ export default function App() {
 
       <main className="app-main" style={{ minWidth: 0 }}>
         <ViewErrorBoundary key={view} onHome={() => setView("home")}>
+        {uploadSpoke && (
+          <div className="scan-note" role="status" aria-label="Spoken before check" style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", marginBottom: 10 }}>
+            <span style={{ fontSize: 12.5 }}>
+              {uploadSpoke.done < uploadSpoke.total
+                ? <>Checking whether we have spoken to these leads before: <b>{uploadSpoke.done.toLocaleString()}</b> of {uploadSpoke.total.toLocaleString()}…</>
+                : uploadSpoke.hitCount > 0
+                  ? <><b>{uploadSpoke.hitCount.toLocaleString()}</b> of {uploadSpoke.total.toLocaleString()} {uploadSpoke.hitCount === 1 ? "lead has" : "leads have"} been spoken to before — see the <b>Spoken before</b> column in All leads before putting them in a sequence.</>
+                  : <>None of these {uploadSpoke.total.toLocaleString()} leads has been spoken to before{uploadSpoke.checked.length ? `, in ${uploadSpoke.checked.map((c) => SOURCE_META[c].label).join(", ")}` : ""}.</>}
+              {uploadSpoke.problems.length > 0 && (
+                <span style={{ color: "#B5443B" }}>{" "}Not checked: {uploadSpoke.problems.map((pr) => `${SOURCE_META[pr.source].label} (${pr.message})`).join(" · ")}.</span>
+              )}
+            </span>
+            {uploadSpoke.done >= uploadSpoke.total && <button className="btn btn-sm btn-ghost" aria-label="Dismiss spoken check" onClick={() => setUploadSpoke(null)}>✕</button>}
+          </div>
+        )}
         {uploadCheckLabel && (uploadCheckKeys || homeCheck || uploadCheckNothingDue) && (
           <div className="scan-note" role="status" aria-label="Upload Apollo check" style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", marginBottom: 10 }}>
             {uploadCheckNothingDue && !uploadCheckKeys
@@ -1838,6 +1915,7 @@ export default function App() {
             companyProfiles={companyProfiles}
             onEnrichCompanies={enrichCompaniesForLeads}
             onCheckVisits={checkVisitsForLeads}
+            onCheckStanding={checkStandingForLeads}
             onApplySync={applySyncFiles}
             apolloIndex={apolloIndex}
             rosterPulledAt={rosterPulledAt}

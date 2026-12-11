@@ -34,6 +34,8 @@ import { MAX_COMPANY_BATCH } from "../lib/apolloEnrich";
 import CreditMeter from "./CreditMeter";
 import { loadCreditLedger, creditsLeft, spentInMonth } from "../lib/apolloCredits";
 import { orgIdsOf, TRACKED_DOMAIN, type VisitProgress } from "../lib/webVisits";
+import SpokenBadge, { standingWhy } from "./SpokenBadge";
+import { SPOKE_META, SPOKE_ORDER, SOURCE_META, wasChecked, type StandingProgress, type StandingSource, type SpokeLevel } from "../lib/leadStanding";
 import { partnerStanceOf, dynamicsTabOfText, DYNAMICS_TAB_META, DYNAMICS_TAB_ORDER, type DynamicsTab, m365TopicOfText, M365_TOPIC_META, M365_TOPIC_ORDER, type M365Topic, CATEGORY_META, PRIORITY_META, type Priority } from "../lib/detection";
 import { downloadCampaignCSV } from "../lib/campaignExport";
 import { MIN_EMPLOYEES } from "../lib/leadQualify";
@@ -392,7 +394,7 @@ function cmpStr(a: string, b: string): number { return a < b ? -1 : a > b ? 1 : 
 export default function AllLeads({
   leads, companyProfiles = [], onApplySync, initialSequence = "", initialFiles, initialVerdict, initialLine,
   sequenceNames = [], onSetPlan, onSetStatus, onMoveGrade, funnels = [], initialStatus, initialPreset,
-  apolloIndex = null, rosterPulledAt = "", onPullApollo, onCheckLeads, onEnrichCompanies, onCheckVisits, lists = [], onAddToList,
+  apolloIndex = null, rosterPulledAt = "", onPullApollo, onCheckLeads, onEnrichCompanies, onCheckVisits, onCheckStanding, lists = [], onAddToList,
   emailChecks = [], onImportVerifier, onSaveSmartList, noteRefresh = null, onRefreshNotes,
   engagementCount = 0, onImportEngagements, onPullHubspot, recycleRules = DEFAULT_RECYCLE_RULES, hiddenView = false,
 }: {
@@ -423,6 +425,10 @@ export default function AllLeads({
   onEnrichCompanies?: (leads: StoredLead[]) => Promise<{ found: number; missed: number; errors: number; message?: string }>;
   /** Apollo website-visitor check (wiredcio.com) for these leads' companies. */
   onCheckVisits?: (leads: StoredLead[], onProgress: (p: VisitProgress) => void, signal: AbortSignal) => Promise<VisitProgress>;
+  /** "Have we already spoken with this person or their company?" — one
+   *  read-only sweep over Echo, Outlook, Switchboard and PSA. Never changes
+   *  a grade or a download; see lib/leadStanding.ts. */
+  onCheckStanding?: (leads: StoredLead[], onProgress: (p: StandingProgress) => void, sources?: StandingSource[], signal?: { stopped: boolean }) => Promise<StandingProgress>;
   /** Everyone known to be in Apollo — see lib/apolloRoster.ts. */
   apolloIndex?: RosterIndex | null;
   /** When Apollo uploads were last pulled. "" if never. */
@@ -512,6 +518,8 @@ export default function AllLeads({
   const [exclIndustries, setExclIndustries] = useState<string[]>([]);
   const [hideActive, setHideActive] = useState(false);
   const [visitedOnly, setVisitedOnly] = useState(false);
+  /** "" = any; else a SpokeLevel, or "unchecked". */
+  const [spokeF, setSpokeF] = useState<string>("");
   const [sizeF, setSizeF] = useState("all");
   const [apolloF, setApolloF] = useState<ApolloFilter>(initialPreset ? PRESET[initialPreset].apollo : "all");
   const [seqF, setSeqF] = useState(initialSequence || "all");
@@ -685,8 +693,11 @@ export default function AllLeads({
         owners: ownersOf([...seqs.map((x) => x.name), ...(hit?.sequences ?? [])], a?.live?.owner),
         // What a download leaves out — exactly as before the live check:
         // the pulled uploads and an imported sync, never a live result.
-        // A deal or meeting on file: account manager only, never downloaded.
-        exportBlocked: !!engaged || !!hit || (!!a && !a.live),
+        // A deal or meeting on file NO LONGER blocks the download. Per Jack
+        // 2026-12-11 ("still keep it as strong but make it known where it
+        // stands"): the deal is shown, in the Meetings column and in the
+        // standing badge, and what to do about it is his call, not a rule's.
+        exportBlocked: !!hit || (!!a && !a.live),
         engaged,
       });
     }
@@ -840,7 +851,7 @@ export default function AllLeads({
   const fromT = from ? Date.parse(`${from}T00:00:00`) : null;
   const toT = to ? Date.parse(`${to}T23:59:59.999`) : null;
 
-  type Key = "where" | "seen" | "listed" | "rule" | "visited" | "partner" | "inApollo" | "verdict" | "company" | "contact" | "level" | "fn" | "month" | "dates" | "status" | "search" | "notes" | "standing" | "lane" | "ready" | "source" | "tier" | "line" | "dyn" | "m365" | "industry" | "size" | "apollo" | "seq" | "owner" | "plan" | "planSeq" | "files" | "fileName" | "date";
+  type Key = "spoke" | "where" | "seen" | "listed" | "rule" | "visited" | "partner" | "inApollo" | "verdict" | "company" | "contact" | "level" | "fn" | "month" | "dates" | "status" | "search" | "notes" | "standing" | "lane" | "ready" | "source" | "tier" | "line" | "dyn" | "m365" | "industry" | "size" | "apollo" | "seq" | "owner" | "plan" | "planSeq" | "files" | "fileName" | "date";
   const monthsOf = (l: StoredLead, d: Derived): string[] => {
     if (!fileMonthMap) return [d.month];
     const ms = [...new Set(l.sourceFiles.map((f) => fileMonthMap.get(f) || "").filter(Boolean))];
@@ -884,6 +895,7 @@ export default function AllLeads({
         return !on || (listFEff !== "any" && !on.includes(listFEff));
       },
       visited: (l) => !visitedOnly || !!l.webVisits?.visited,
+      spoke: (l) => !spokeF || (spokeF === "unchecked" ? !wasChecked(l.standing) : wasChecked(l.standing) && l.standing?.level === spokeF),
       notes: (l) => nq.empty || matchesKeywords(`${(l.notes || "").toLowerCase()} \u0001${rawIndex?.get(l.key) ?? ""}`, nq),
       source: (l) => sourceF === "all" || l.source === sourceF,
       tier: (l) => tierF === "all" || (tierF === TOP ? TOP_TIER_SET.has(l.tier) : l.tier === tierF),
@@ -924,7 +936,7 @@ export default function AllLeads({
     };
     return t;
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ruleF, ruleFacts, periodSet, periodKind, fileMonthMap, inApolloF, verdictF, companyF, companyStats, contactF, levelF, fnF, dateF, statusF, q, kq, nq, rawIndex, standingF, laneF, readyOnly, sourceF, tierF, lineF, dynF, m365F, industryF, sizeF, apolloF, seqF, ownerF, planF, planSeqF, filesF, fileSet, fromT, toT, partnerKeys, exclIndustries, hideActive, visitedOnly, listFEff, listedKeys, whereF, seenF, seenMap]);
+  }, [ruleF, ruleFacts, periodSet, periodKind, fileMonthMap, inApolloF, verdictF, companyF, companyStats, contactF, levelF, fnF, dateF, statusF, q, kq, nq, rawIndex, standingF, laneF, readyOnly, sourceF, tierF, lineF, dynF, m365F, industryF, sizeF, apolloF, seqF, ownerF, planF, planSeqF, filesF, fileSet, fromT, toT, partnerKeys, exclIndustries, hideActive, visitedOnly, spokeF, listFEff, listedKeys, whereF, seenF, seenMap]);
 
   // Each lead's filters are evaluated ONCE per change, recording whether it
   // passes all of them ("") or fails exactly one (that key) or more (null).
@@ -949,6 +961,10 @@ export default function AllLeads({
     const f = failOf.get(l.key);
     return f === "" || (skip !== undefined && f === skip);
   };
+
+  /** Every lead passing every filter EXCEPT the spoken-before one, so its
+   *  own option counts don't collapse to what it has already narrowed. */
+  const rowsExceptSpoke = useMemo(() => leads.filter((l) => passes(l, "spoke")), [leads, failOf]);
 
   // For the picked months: how many matching leads came in on that month's
   // files, and how many of those were first seen in an earlier month. Shown
@@ -1222,6 +1238,7 @@ export default function AllLeads({
   for (const x of exclIndustries) chips.push({ label: `Not ${x}`, clear: () => setExclIndustries((v) => v.filter((y) => y !== x)) });
   if (hideActive) chips.push({ label: "Hiding active in a sequence", clear: () => setHideActive(false) });
   if (visitedOnly) chips.push({ label: `🌐 Visited ${TRACKED_DOMAIN}`, clear: () => setVisitedOnly(false) });
+  if (spokeF) chips.push({ label: `💬 ${spokeF === "unchecked" ? "Not checked for prior contact" : SPOKE_META[spokeF as SpokeLevel].label}`, clear: () => setSpokeF("") });
   if (sizeF !== "all") chips.push({ label: `Employees: ${SIZE_BUCKETS.find((b) => b.key === sizeF)?.label ?? "unknown"}`, clear: () => setSizeF("all") });
   if (apolloF !== "all") chips.push({ label: APOLLO_LABEL[apolloF], clear: () => setApolloF("all") });
   if (seqF !== "all") chips.push({ label: `In: ${seqF}`, clear: () => setSeqF("all") });
@@ -1337,6 +1354,20 @@ export default function AllLeads({
     try { setVisits(await onCheckVisits(visitPool, setVisits, ac.signal)); }
     catch (e) { setVisitErr(e instanceof Error ? e.message : String(e)); setVisits(null); }
     finally { visitAbort.current = null; }
+  }
+
+  // Per Jack: note at upload whether we have already spoken with the
+  // person or their company, before adding them to a sequence again.
+  const [spoke, setSpoke] = useState<StandingProgress | null>(null);
+  const [spokeRunning, setSpokeRunning] = useState(false);
+  const spokeStop = useRef<{ stopped: boolean }>({ stopped: false });
+  const spokePool = useMemo(() => (selected.size ? leads.filter((l) => selected.has(l.key)) : filtered), [selected, leads, filtered]);
+  async function runSpoke() {
+    if (!onCheckStanding || spokeRunning || !spokePool.length) return;
+    const sig = { stopped: false }; spokeStop.current = sig;
+    setSpokeRunning(true); setSpoke(null);
+    try { setSpoke(await onCheckStanding(spokePool, setSpoke, undefined, sig)); }
+    finally { setSpokeRunning(false); }
   }
 
   async function runCheck(only?: StoredLead[]) {
@@ -1978,6 +2009,12 @@ export default function AllLeads({
                   title="Leave out every lead that is active in an Apollo sequence right now, so a new campaign never doubles up on someone already being worked.">
             Hide active in a sequence
           </button>
+          <select aria-label="Spoken before" value={spokeF} onChange={(e) => setSpokeF(e.target.value)}
+                  title="Have we already spoken with this person, or anyone at their company? Run the check from the actions bar first.">
+            <option value="">Spoken before: any</option>
+            {SPOKE_ORDER.map((k) => <option key={k} value={k}>{SPOKE_META[k].label} ({rowsExceptSpoke.filter((l) => wasChecked(l.standing) && l.standing?.level === k).length.toLocaleString()})</option>)}
+            <option value="unchecked">Not checked ({rowsExceptSpoke.filter((l) => !wasChecked(l.standing)).length.toLocaleString()})</option>
+          </select>
           <button className={`filter-btn${visitedOnly ? " on" : ""}`} aria-pressed={visitedOnly} onClick={() => setVisitedOnly((v) => !v)}
                   title={`Leads whose company visited ${TRACKED_DOMAIN}, from Apollo's website-visitor report. Run "Check … for site visits" first.`}>
             🌐 Visited {TRACKED_DOMAIN} ({leads.filter((l) => l.webVisits?.visited).length.toLocaleString()})
@@ -2341,6 +2378,29 @@ export default function AllLeads({
           </>
           </div>
         )}
+        {onCheckStanding && (
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <span className="muted" style={{ width: "100%", fontSize: 11, fontWeight: 700, letterSpacing: ".05em", textTransform: "uppercase" }}>Have we spoken before?</span>
+          <>
+            {spokeRunning
+              ? <button className="btn btn-sm btn-secondary" onClick={() => { spokeStop.current.stopped = true; }}>Stop · {spoke?.done ?? 0}/{spoke?.total ?? spokePool.length}</button>
+              : <button className="btn btn-sm btn-secondary" disabled={!spokePool.length} onClick={() => void runSpoke()}
+                        title={`Asks Echo, Outlook, Switchboard and PSA whether we have already spoken with ${selected.size ? "the selected leads" : "these leads"} or anyone at their company. Read-only, no credits, and it never changes a grade or a download — it only notes where the lead stands.`}>
+                  💬 Check {spokePool.length.toLocaleString()} lead{spokePool.length === 1 ? "" : "s"}{selected.size ? " (selected)" : ""}
+                </button>}
+            {spoke && !spokeRunning && (
+              <span className="muted" style={{ fontSize: 12 }}>
+                Checked {spoke.done.toLocaleString()} in {spoke.checked.map((c) => SOURCE_META[c].label).join(", ") || "no source"}.
+              </span>
+            )}
+            {spoke?.problems.length ? (
+              <span style={{ fontSize: 12, color: "#B5443B", width: "100%" }}>
+                Not checked: {spoke.problems.map((p) => `${SOURCE_META[p.source].label} (${p.message})`).join(" · ")}
+              </span>
+            ) : null}
+          </>
+          </div>
+        )}
         {onEnrichCompanies && (
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <span className="muted" style={{ width: "100%", fontSize: 11, fontWeight: 700, letterSpacing: ".05em", textTransform: "uppercase" }}>Company data</span>
@@ -2403,7 +2463,8 @@ export default function AllLeads({
               <th data-col="touches" className="num" title="Calls and emails Apollo has logged to this lead">Touchpoints</th>
               <th data-col="recycle" title="When an unanswered or not-interested lead comes back for a new sequence — see the Recycle tab">Recycle</th>
               <th data-col="uploads" className="num" title="How many different CSV files this lead was in">Uploads</th>
-              <th data-col="meetings" title="A deal or sales meeting on file in HubSpot, Notion or Echo. These are Account manager only: not to be reached out to again.">Meetings</th>
+              <th data-col="spoken" title="Have we already spoken with this person, or anyone at their company? From Echo meetings, Outlook mail, Switchboard deals, PSA clients and Apollo calls. A marker only: it never changes the grade or the download.">Spoken before</th>
+              <th data-col="meetings" title="A deal or sales meeting on file in HubSpot, Notion or Echo.">Meetings</th>
               <th data-col="atco" title="Every lead we hold at this company">At company</th>
               <th data-col="outreach" title="Has anyone got through? From the Apollo sync.">Outreach</th>
               <th data-col="disposition" title="The latest call disposition in Apollo">Disposition</th>
@@ -2526,6 +2587,11 @@ export default function AllLeads({
                   </td>
                   <td data-col="uploads" className="num" title={l.sourceFiles.join("\n")}>
                     {d.files}{d.files > 1 && d.segs > 1 && <span className="muted" title="The notes differ between these uploads"> · changed</span>}
+                  </td>
+                  <td data-col="spoken" title={standingWhy(l.standing)}>
+                    {!wasChecked(l.standing) ? <span className="muted">—</span>
+                      : l.standing!.level === "none" ? <span className="muted">No contact</span>
+                      : <SpokenBadge standing={l.standing} small />}
                   </td>
                   <td data-col="meetings" title={d.engaged ? d.engaged.items.map((e) => `${ENGAGEMENT_SOURCE_META[e.source].label} ${ENGAGEMENT_SOURCE_META[e.source].kind}: ${[e.company, e.stage, e.at].filter(Boolean).join(" · ")}`).concat(`Matched by ${d.engaged.how}`).join("\n") : "No deal or meeting on file"}>
                     {d.engaged ? (

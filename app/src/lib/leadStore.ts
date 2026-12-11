@@ -12,6 +12,7 @@
 // of everything scanned, every tier, all three scanners, which is a
 // different job. Neither replaces the other.
 import { STORE_LEADS, dbGetAll, dbBulkPut, dbBulkDelete, dbDelete } from "./db";
+import type { LeadStanding } from "./leadStanding";
 import type { M365Topic } from "./detection";
 import type { SequencePlan } from "./sequenceRouting";
 import type { StatusOverride } from "./leadStatus";
@@ -203,6 +204,11 @@ export interface StoredLead {
   /** Did this lead's company visit wiredcio.com? From Apollo's per-company
    *  website-visitor report (lib/webVisits.ts). Absent = never checked. */
   webVisits?: WebVisits;
+  /** Have we already spoken with this person, or anyone at their company?
+   *  Per Jack 2026-12-11, read from Echo, Outlook, Switchboard and PSA.
+   *  Absent = never checked. It NEVER changes the grade, the product line
+   *  or whether the lead downloads — see lib/leadStanding.ts. */
+  standing?: LeadStanding;
 }
 
 export interface WebVisits {
@@ -282,7 +288,7 @@ export function leadKeyOfInput(i: { email?: unknown; contact?: unknown; company?
 /** A lead as a scanner hands it over, before it is keyed or merged. */
 export type LeadInput = Omit<
   StoredLead,
-  "key" | "firstSeenAt" | "lastSeenAt" | "sourceFiles" | "timesSeen" | "apollo" | "plan" | "statusOverride" | "fileSeen" | "noteDates" | "apolloCheckedAt" | "recycle" | "webVisits"
+  "key" | "firstSeenAt" | "lastSeenAt" | "sourceFiles" | "timesSeen" | "apollo" | "plan" | "statusOverride" | "fileSeen" | "noteDates" | "apolloCheckedAt" | "recycle" | "webVisits" | "standing"
 > & {
   sourceFile: string;
   /** The note exactly as the CSV had it, before any scanner summarised it.
