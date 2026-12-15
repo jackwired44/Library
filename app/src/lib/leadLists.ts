@@ -11,6 +11,7 @@ import { toCSV } from "./csv";
 import { buildContactIndex, lookupContact, type Contact } from "./contacts";
 import type { SmartRule } from "./smartRules";
 import { normCompany, normEmail } from "./leadStore";
+import { localDay } from "./leadFiling";
 
 export type ListedLeadRow = ExportRow & {
   __rowKey: string;
@@ -50,6 +51,16 @@ export interface LeadList {
    *  own period when it is built, so the list page opens already organised;
    *  dragging a list onto another folder just rewrites this. */
   folder?: string | null;
+  /** 12/15, per Jack: "i do want to be able to drag and drop these lists
+   *  move them in order" — and, asked which wins, "Hand order wins, always".
+   *
+   *  Optional, so every list saved before this is untouched. The read rule
+   *  (see listFolders) is: inside a folder, lists with NO order come first,
+   *  newest first, exactly as before; hand-ordered lists follow in order.
+   *  That is what makes a new list land on top without ever disturbing an
+   *  arrangement, and why nothing has to back-fill an order on create — the
+   *  absence of one is a valid, meaningful state. */
+  order?: number;
   /** The saved rule a month/year list's rows are re-run from — see
    *  lib/smartRules.ts. It keeps the list current as later uploads land.
    *  Deliberately NOT surfaced as a "smart list" any more (Jack, 12/11:
@@ -327,9 +338,77 @@ export function listFolders(lists: LeadList[]): ListFolder[] {
   }
   const newest = (ls: LeadList[]) => ls.reduce((m, l) => (l.createdAt > m ? l.createdAt : m), "");
   return [...by.entries()]
-    .map(([name, ls]) => ({ name, unfiled: name === UNFILED, lists: ls }))
+    .map(([name, ls]) => ({ name, unfiled: name === UNFILED, lists: orderLists(ls) }))
     .sort((a, b) => (a.unfiled !== b.unfiled ? (a.unfiled ? 1 : -1) : newest(b.lists).localeCompare(newest(a.lists))));
 }
+
+/**
+ * The order lists appear in INSIDE a folder: un-ordered first (in the order
+ * they arrived, which is newest-first — unchanged from before hand ordering
+ * existed), then hand-ordered ones ascending.
+ *
+ * So a folder nobody has dragged in looks exactly as it always did, and a
+ * folder that HAS been arranged keeps that arrangement with new lists
+ * stacking above it. Stable: equal keys keep their incoming order.
+ */
+export function orderLists(ls: LeadList[]): LeadList[] {
+  const rank = (l: LeadList) => (typeof l.order === "number" ? l.order : -Infinity);
+  return ls
+    .map((l, i) => ({ l, i }))
+    .sort((a, b) => {
+      const ra = rank(a.l), rb = rank(b.l);
+      if (ra === rb) return a.i - b.i;            // both un-ordered, or equal
+      if (ra === -Infinity) return -1;             // un-ordered floats up
+      if (rb === -Infinity) return 1;
+      return ra - rb;
+    })
+    .map((x) => x.l);
+}
+
+/**
+ * Where every list in one folder lands after `id` is dropped at `index` of
+ * that folder's CURRENT visible order. Returns one patch per list, so the
+ * whole folder is numbered in a single state write — a hand order is only
+ * complete if every list in the folder carries one.
+ *
+ * It is pure on purpose. The order must only ever be written from a drop
+ * handler (a user gesture); assigning it from an effect or memo keyed on
+ * the lists would re-enter the moment it wrote, which is the sweep that
+ * froze the tab on the lead-standing work.
+ */
+export function reorderFolder(folderLists: LeadList[], id: string, index: number): { id: string; order: number }[] {
+  const cur = orderLists(folderLists);
+  const from = cur.findIndex((l) => l.id === id);
+  if (from < 0) return [];
+  const moved = cur[from];
+  const rest = cur.filter((l) => l.id !== id);
+  // `index` is a slot in the pre-move list, so a downward move shifts by one.
+  const to = Math.max(0, Math.min(rest.length, index > from ? index - 1 : index));
+  rest.splice(to, 0, moved);
+  return rest.map((l, i) => ({ id: l.id, order: i }));
+}
+
+/**
+ * The months lists were CREATED in, newest first, with a count each.
+ *
+ * Per Jack, 12/15, asked which date he meant: "When the list was made". So
+ * this reads createdAt and nothing else — not the period a month list
+ * covers, not when it was last sent, not when its rule last ran. Every
+ * list has a createdAt, so a hand-built list is filterable too.
+ */
+export function listCreatedMonths(lists: LeadList[]): { key: string; count: number }[] {
+  const by = new Map<string, number>();
+  for (const l of lists) {
+    const k = localDay(l.createdAt).slice(0, 7);
+    if (k) by.set(k, (by.get(k) ?? 0) + 1);
+  }
+  return [...by.entries()]
+    .map(([key, count]) => ({ key, count }))
+    .sort((a, b) => b.key.localeCompare(a.key));
+}
+
+/** The month a list was created in, for the filter above. */
+export const listCreatedMonth = (l: LeadList) => localDay(l.createdAt).slice(0, 7);
 
 /** Every folder name in use, for the move menu. Sorted the same way. */
 export function allFolderNames(lists: LeadList[]): string[] {

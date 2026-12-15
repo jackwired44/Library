@@ -56,6 +56,14 @@ const FAKE = () => {
           return { payload: { labels: [{ id: '6aeba24e00570e001881737e', app_url: 'https://app.apollo.io/#/lists/6aeba24e00570e001881737e' }] } };
         }
         if (tool.endsWith('emailer_campaigns_search')) return { payload: { emailer_campaigns: [], pagination: { total_pages: 1 } } };
+        if (tool.endsWith('contacts_search') && Array.isArray(args.contact_label_ids)) {
+          // The cross-check: who is already on that Apollo list. Ben is,
+          // Ada is not — so Ada is the only one missing from it.
+          const members = [known['ben@seen.com']];
+          const page = args.page || 1;
+          return { payload: { contacts: page === 1 ? members : [],
+            pagination: { total_entries: members.length, total_pages: 1 } } };
+        }
         const hit = known[String(args.q_keywords || '').toLowerCase()];
         return { payload: { contacts: hit ? [hit] : [] } };
       },
@@ -158,7 +166,33 @@ const ok = (n, c, d = '') => { c ? (pass++, console.log('  ok   ' + n)) : (fail+
   ok('reading the lists asked for CONTACT lists only',
     (await calls()).filter(c => c.tool.endsWith('labels_index')).every(c => c.args.label_modality === 'contacts'));
 
-  // The push itself.
+  // ---- The cross-check. Per Jack 2026-12-15: "i want to cross check the
+  // list i select here against the csv i want to see in apollo and see if
+  // the leads i add to the list here are missing in that specific selected
+  // csv." His own case was 164 missing from the November Dynamics list.
+  ok('before cross-checking, the button claims nothing about that list',
+    /Add 2 to Apollo list/.test(await body()) && !/missing/.test(await body()), await body());
+  const xBtn = panel.locator('button[aria-label="Cross-check against that Apollo list"]');
+  ok('the cross-check is offered once a list is picked', await xBtn.count() === 1 && !(await xBtn.isDisabled()));
+  const beforeX = (await calls()).length;
+  await xBtn.click();
+  await page.waitForFunction(() => /missing from/.test(document.body.innerText), null, { timeout: 60000 });
+  await sleep(600);
+  const xCalls = (await calls()).slice(beforeX);
+  ok('the cross-check only ever searched', xCalls.every(c => c.tool.endsWith('contacts_search')),
+    xCalls.map(c => c.tool).join(', '));
+  ok('  ...it asked for THAT list by id',
+    xCalls.some(c => Array.isArray(c.args.contact_label_ids) && c.args.contact_label_ids[0] === '6aeba24e00570e001881737e'));
+  ok('  ...and wrote nothing', xCalls.every(c => !/labels_add|contacts_update/.test(c.tool)));
+  const xr = page.locator('[aria-label="Cross-check result"]');
+  ok('it reports who is missing from that list', /1 missing from "November Dynamics"/.test(await xr.innerText()), await xr.innerText());
+  ok('  ...who is already on it', /1 already on it/.test(await xr.innerText()));
+  ok('  ...and who Apollo has never seen', /1 not in Apollo at all/.test(await xr.innerText()));
+  ok('  ...and says it is a snapshot, with the time', /Read .*snapshot/s.test(await xr.innerText()), await xr.innerText());
+  ok('the add button now offers only the missing one',
+    /Add 1 missing to Apollo list/.test(await body()), await body());
+
+  // The push itself — now only the one missing from that list.
   await panel.locator('button[aria-label="Add November Dynamics to the Apollo list"]').click();
   await page.waitForFunction(() => /Added \d+ to/.test(document.body.innerText), null, { timeout: 60000 }).catch(() => {});
   await sleep(900);
@@ -168,15 +202,21 @@ const ok = (n, c, d = '') => { c ? (pass++, console.log('  ok   ' + n)) : (fail+
     const a = adds[0].args;
     ok('it carries exactly three fields', Object.keys(a).sort().join(',') === 'entity_ids,label_names,modality', Object.keys(a).join(','));
     ok('it names the list Jack confirmed', a.label_names[0] === 'November Dynamics');
-    ok('it sends the 2 Apollo has, not the 3 on the list', a.entity_ids.length === 2, String(a.entity_ids.length));
+    // 2026-12-15: re-pointed, not loosened. Before the cross-check this
+    // sent everyone Apollo had (2) and relied on Apollo no-opping the one
+    // already on the list. It now sends only the one genuinely missing,
+    // which is strictly narrower — and the id check is unchanged.
+    ok('it sends only the one missing from that list', a.entity_ids.length === 1, String(a.entity_ids.length));
     ok('every id came from this run\'s own searches',
       a.entity_ids.every(id => /^[a-f0-9]{24}$/.test(id)) &&
-      a.entity_ids.includes('66e34b81740c50074e3d1bd4') && a.entity_ids.includes('66e34b81740c50074e3d1bd5'));
+      a.entity_ids.includes('66e34b81740c50074e3d1bd4'));
+    ok('the one already on the list is NOT sent again',
+      !a.entity_ids.includes('66e34b81740c50074e3d1bd5'));
     ok('no contact field is touched',
       !('first_name' in a) && !('last_name' in a) && !('typed_custom_fields' in a) && !('email' in a));
   }
   ok('no contact was updated by the list push', !(await calls()).some(c => c.tool.endsWith('contacts_update')));
-  ok('it says how many went over', /Added 2 to "November Dynamics"/.test(await body()), await body());
+  ok('it says how many went over', /Added 1 to "November Dynamics"/.test(await body()), await body());
 
   // The other half of Jack's 164: the ones Apollo has never seen, as their
   // own small CSV — not the whole list a second time.

@@ -36,6 +36,11 @@ const SEED = [
     rows: [row('r1', 'Dana', 'Reed', 'Acme'), row('r3', 'Ivy', 'Chen', 'Corvid')],
     sentAt: { r1: '2026-12-01T12:00:00.000Z' } },
   { id: 'f3', name: 'Hand-built campaign', rows: [row('r4', 'Sam', 'Patel', 'Delta')] },
+  // Made in a different month, so the created-month filter has two to
+  // offer. Per Jack 12/15, asked which date he meant: "When the list was
+  // made" — so this is createdAt, not the period its leads came in on.
+  { id: 'f4', name: 'October leftovers', folder: 'Nov 2026',
+    createdAt: '2026-10-09T15:00:00.000Z', rows: [row('r5', 'Rae', 'Lund', 'Juno')] },
 ];
 
 (async () => {
@@ -73,7 +78,7 @@ const SEED = [
       tx.onerror = () => rej(tx.error);
     };
   }), [DB, SEED]);
-  ok('three lists planted', planted === 3, String(planted));
+  ok('four lists planted', planted === 4, String(planted));
 
   await p.reload(); await p.waitForTimeout(1200); await unlock();
   const goLists = async () => {
@@ -96,7 +101,9 @@ const SEED = [
   const nov = p.locator('section[aria-label="Folder Nov 2026"]');
   ok('the "Nov 2026" folder renders', await nov.count() === 1);
   ok('it holds both of that month\'s lists', (await nov.innerText()).includes('Nov 2026 — Dynamics 365') && (await nov.innerText()).includes('Nov 2026 — M365 / Azure'));
-  ok('it counts its lists and leads', /2 lists · 4 leads/.test(await nov.innerText()), (await nov.innerText()).slice(0, 120));
+  // 3 lists / 5 leads: the two seeded for this folder plus "October
+  // leftovers", which the created-month filter check at the end needs.
+  ok('it counts its lists and leads', /3 lists · 5 leads/.test(await nov.innerText()), (await nov.innerText()).slice(0, 120));
   const unfiled = p.locator('section[aria-label="Folder Unfiled"]');
   ok('an unfoldered list sits under Unfiled', await unfiled.count() === 1 && (await unfiled.innerText()).includes('Hand-built campaign'));
 
@@ -187,6 +194,73 @@ const SEED = [
   await rf.fill('November push'); await rf.press('Enter'); await p.waitForTimeout(900);
   ok('renaming moves every list in the folder', await p.locator('section[aria-label="Folder November push"]').count() === 1);
   ok('…and the old folder is gone', await p.locator('section[aria-label="Folder Nov 2026"]').count() === 0);
+
+  /* ---- hand ordering (12/15). Per Jack: "i do want to be able to drag and
+     drop these lists move them in order", and, asked which wins, "Hand order
+     wins, always". ---- */
+  const FOLDER = 'section[aria-label="Folder November push"]';
+  const names = async () => p.evaluate(sel => Array.from(
+    document.querySelector(sel).querySelectorAll('div[aria-label^="List "]'),
+  ).map(d => d.getAttribute('aria-label').replace('List ', '')), FOLDER);
+  const before = await names();
+  // Three: the two seeded here plus the October list; "Hand-built campaign"
+  // was deleted by the bin check above.
+  ok('the folder holds the lists to order', before.length === 3, JSON.stringify(before));
+
+  // Drag the LAST card onto the TOP HALF of the first — the card is its own
+  // reorder target, top half drops above it.
+  const moved = await p.evaluate(sel => {
+    const cards = Array.from(document.querySelector(sel).querySelectorAll('div[aria-label^="List "]'));
+    const from = cards[cards.length - 1], to = cards[0];
+    window.__dt = new DataTransfer();
+    from.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: window.__dt }));
+    const r = to.getBoundingClientRect();
+    const init = { bubbles: true, cancelable: true, dataTransfer: window.__dt, clientY: r.top + 2 };
+    to.dispatchEvent(new DragEvent('dragover', init));
+    to.dispatchEvent(new DragEvent('drop', init));
+    return from.getAttribute('aria-label').replace('List ', '');
+  }, FOLDER);
+  await p.waitForTimeout(900);
+  const after = await names();
+  ok('dropping on a card\'s top half moves it above that card', after[0] === moved, JSON.stringify(after));
+  ok('…and the others keep their order', after.slice(1).join('|') === before.filter(n => n !== moved).join('|'),
+    JSON.stringify(after));
+
+  // Hand order ALWAYS wins — including across a reload.
+  await p.reload(); await p.waitForTimeout(1200); await unlock();
+  await p.locator('.side-nav-btn', { hasText: 'Lists' }).first().click(); await p.waitForTimeout(900);
+  ok('the hand order survives a reload', (await names())[0] === moved, JSON.stringify(await names()));
+
+  // Not drag-only: drag does not work on touch and cannot be done from a
+  // keyboard, so the row menu carries the same move.
+  const order = await names();
+  const last = order[order.length - 1];
+  await p.locator(`${FOLDER} button[aria-label="Actions for ${last}"]`).click(); await p.waitForTimeout(300);
+  ok('the row menu can move a list up', await p.locator('button[aria-label^="Move "][aria-label$=" up"]').count() > 0);
+  ok('…and to the top', await p.locator('button[aria-label$=" to the top"]').count() > 0);
+  await p.locator(`button[aria-label="Move ${last} to the top"]`).click(); await p.waitForTimeout(900);
+  ok('the menu move actually reorders', (await names())[0] === last, JSON.stringify(await names()));
+
+  // A filter hides lists, so a gap between two visible cards has no defined
+  // position for whatever is hidden between them. Ordering is off while one
+  // is on, and the page says so.
+  await p.fill('input[aria-label="Search lists"]', 'Dynamics'); await p.waitForTimeout(700);
+  ok('a filter says ordering is off', /Drag ordering is off while a filter is on/.test(await p.locator('main').innerText()));
+  await p.fill('input[aria-label="Search lists"]', ''); await p.waitForTimeout(700);
+  ok('clearing the filter restores every list', (await names()).length === 3, JSON.stringify(await names()));
+  ok('…with the hand order intact', (await names())[0] === last, JSON.stringify(await names()));
+
+  /* ---- the created-month filter (12/15) ---- */
+  const monthSel = p.locator('select[aria-label="Filter by month created"]');
+  ok('lists can be filtered by the month they were made', await monthSel.count() === 1);
+  ok('…each month carries a count', /Made Oct 2026 \(1\)/.test(await monthSel.innerText()), await monthSel.innerText());
+  await monthSel.selectOption('2026-10'); await p.waitForTimeout(700);
+  const monthShown = await p.evaluate(() => Array.from(
+    document.querySelectorAll('div[aria-label^="List "]')).map(d => d.getAttribute('aria-label')));
+  ok("picking a month narrows to lists made then", monthShown.length === 1 && /October leftovers/.test(monthShown[0]), JSON.stringify(monthShown));
+  await monthSel.selectOption(''); await p.waitForTimeout(700);
+  ok('clearing it brings the rest back',
+    (await p.locator('div[aria-label^="List "]').count()) > 1);
 
   const prompts = await p.evaluate(() => window.__prompts || []);
   ok('window.prompt is never used — it is dead inside the artifact frame',

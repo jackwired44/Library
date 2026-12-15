@@ -1888,6 +1888,20 @@ export default function App() {
                 return next;
               });
             }}
+            onReorder={(patches) => {
+              // Per Jack 12/15: "drag and drop these lists move them in
+              // order", and hand order always wins. A reorder renumbers the
+              // WHOLE folder, so it is one functional update rather than a
+              // patch per list — and it is only ever reached from a drop or
+              // a menu click, never from an effect.
+              if (!patches.length) return;
+              setLeadLists((prev) => {
+                const by = new Map(patches.map((p) => [p.id, p.order]));
+                const next = prev.map((l) => (by.has(l.id) ? { ...l, order: by.get(l.id)! } : l));
+                for (const l of next) if (by.has(l.id)) persistLeadList(l);
+                return next;
+              });
+            }}
             onCycle={async (id) => {
               const src = leadListsRef.current.find((l) => l.id === id);
               if (!src) return;

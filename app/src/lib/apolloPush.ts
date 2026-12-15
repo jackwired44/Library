@@ -25,10 +25,11 @@
  *    assumptions."
  */
 import { apolloHandleFrom, pickContact, isRateLimitError, rateLimitFrom, type LiveHandle } from "./apolloLive";
-import { getSequenceScannerMcp, describeApolloError } from "./apolloEnrich";
+import { getMcp, getSequenceScannerMcp, describeApolloError } from "./apolloEnrich";
 import { FIELD_NOTE } from "./apolloSequences";
 import { splitFullName, isNameCredential } from "./detection";
-import { noteWithPrevious } from "./leadStore";
+import { noteWithPrevious, normEmail } from "./leadStore";
+import { seenNameKey } from "./seenBefore";
 import type { StoredLead } from "./leadStore";
 
 type Rec = Record<string, unknown>;
@@ -260,7 +261,8 @@ export interface ApolloListInfo { id: string; name: string; count: number; url: 
 
 /** Jack's own Apollo lists, newest first. Read-only. */
 export async function loadApolloLists(q?: string): Promise<ApolloListInfo[]> {
-  const h = await apolloHandleFrom(await getSequenceScannerMcp());
+  // Read-only handle: listing Jack's lists only ever reads.
+  const h = await apolloHandleFrom(await getMcp());
   if (!h.labelsIndexTool) {
     throw new Error(
       "This page's Apollo access doesn't include labels_index, so your Apollo lists can't be read. " +
@@ -288,20 +290,137 @@ export async function apolloListExists(name: string): Promise<ApolloListInfo | n
   return hits.find((l) => l.name.trim().toLowerCase() === want) ?? null;
 }
 
+/* ---------------------------------------------------------------------
+ * Cross-checking a Lead List against ONE Apollo list.
+ *
+ * Per Jack, 2026-12-15: "i want to cross check the list i select here
+ * against the csv i want to see in apollo and see if the leads i add to the
+ * list here are missing in that specific selected csv" — his own example
+ * being 164 leads from three November files that were not on the existing
+ * November Dynamics list.
+ *
+ * READ-ONLY. contacts_search takes contact_label_ids, so a list's real
+ * membership can be read for free (no credits) and compared here. Nothing
+ * below calls a write tool.
+ * ------------------------------------------------------------------ */
+
+/** Apollo's own display ceiling: 100 per page, 500 pages. */
+const MEMBER_PAGE = 100;
+const MEMBER_MAX_PAGES = 500;
+
+/** Who is on one Apollo list right now. A SNAPSHOT — `at` is when it was
+ *  read, and the panel says so rather than implying it stays true. */
+export interface ApolloListMembers {
+  listId: string;
+  ids: Set<string>;
+  emails: Set<string>;
+  /** Full name + company, for a contact whose email we don't hold. */
+  nameKeys: Set<string>;
+  read: number;
+  total: number;
+  /** The list is past Apollo's 50,000-record display cap, so `read` is
+   *  short of `total` and a few members may read as missing. */
+  truncated: boolean;
+  at: string;
+}
+
+/**
+ * Reads every contact on one Apollo list. Free, but it pages at 100, so a
+ * 5,000-member list is 50 searches — `onProgress` drives a progress line and
+ * `signal` stops it.
+ */
+export async function readApolloListMembers(opts: {
+  listId: string;
+  onProgress?: (read: number, total: number) => void;
+  signal?: AbortSignal;
+}): Promise<ApolloListMembers> {
+  // The READ-ONLY handle on purpose: this only ever searches. Jack,
+  // 2026-12-15: "nothing should be sent to apollo without me manually doing
+  // so" — a cross-check cannot be the thing that writes.
+  const h = await apolloHandleFrom(await getMcp());
+  const out: ApolloListMembers = {
+    listId: opts.listId, ids: new Set(), emails: new Set(), nameKeys: new Set(),
+    read: 0, total: 0, truncated: false, at: new Date().toISOString(),
+  };
+  if (!/^[a-f0-9]{24}$/.test(opts.listId)) return out;
+
+  for (let page = 1; page <= MEMBER_MAX_PAGES; page++) {
+    if (opts.signal?.aborted) break;
+    const res = await h.mcp.callTool(
+      h.server, h.contactsTool,
+      {
+        contact_label_ids: [opts.listId],
+        per_page: MEMBER_PAGE,
+        page,
+        referenced: true,
+        fields: [{ contacts: ["id", "email", "name", "organization_name"] }],
+      },
+      { cache: false, signal: opts.signal },
+    );
+    const payload = (res.payload ?? {}) as Rec;
+    const rows = Array.isArray(payload.contacts) ? (payload.contacts as Rec[]) : [];
+    const pag = (payload.pagination ?? {}) as Rec;
+    if (typeof pag.total_entries === "number") out.total = pag.total_entries;
+
+    for (const r of rows) {
+      const id = str(r.id);
+      if (id) out.ids.add(id);
+      const em = normEmail(r.email);
+      if (em.includes("@")) out.emails.add(em);
+      const nk = seenNameKey(r.name, r.organization_name);
+      if (nk) out.nameKeys.add(nk);
+    }
+    out.read += rows.length;
+    opts.onProgress?.(out.read, out.total || out.read);
+
+    const pages = typeof pag.total_pages === "number" ? pag.total_pages : 0;
+    if (!rows.length || (pages && page >= pages)) break;
+    if (page === MEMBER_MAX_PAGES) out.truncated = true;
+  }
+  if (out.total && out.read < out.total && !opts.signal?.aborted) out.truncated = true;
+  return out;
+}
+
+/** Is this lead already on that Apollo list? Apollo's own contact id first,
+ *  then email, then full name at the same company — the platform's usual
+ *  matching order. */
+export function onApolloList(m: ApolloListMembers | null, p: PushPlan): boolean {
+  if (!m) return false;
+  if (p.contactId && m.ids.has(p.contactId)) return true;
+  const em = normEmail(p.email);
+  if (em.includes("@") && m.emails.has(em)) return true;
+  const nk = seenNameKey(p.contact, p.company);
+  return !!nk && m.nameKeys.has(nk);
+}
+
 export interface ListPushPlan {
-  /** Plans whose contact Apollo already has — these are what gets added. */
+  /** Plans whose contact Apollo already has — these are what CAN be added. */
   addable: PushPlan[];
   /** On the Lead List but unknown to Apollo: a CSV import is the only way
    *  in, because adding them would mean CREATING them. */
   missing: PushPlan[];
+  /** Of `addable`, the ones already on the chosen Apollo list. Empty until
+   *  that list's members have been read. */
+  onList: PushPlan[];
+  /** Of `addable`, the ones NOT on it yet — the only leads ever sent. */
+  toAdd: PushPlan[];
+  /** True once members have been read, so the UI can tell "none missing"
+   *  apart from "not checked yet". */
+  checked: boolean;
 }
 
-/** Split a preview's plans into what this path can and cannot do. */
-export function splitForListPush(plans: PushPlan[]): ListPushPlan {
+/** Split a preview's plans into what this path can and cannot do, and —
+ *  once the chosen list's members are in hand — who is actually missing. */
+export function splitForListPush(plans: PushPlan[], members?: ApolloListMembers | null): ListPushPlan {
   const addable: PushPlan[] = [];
   const missing: PushPlan[] = [];
   for (const p of plans) (p.contactId ? addable : missing).push(p);
-  return { addable, missing };
+
+  const onList: PushPlan[] = [];
+  const toAdd: PushPlan[] = [];
+  if (members) for (const p of addable) (onApolloList(members, p) ? onList : toAdd).push(p);
+
+  return { addable, missing, onList, toAdd: members ? toAdd : [], checked: !!members };
 }
 
 export interface ListPushResult {

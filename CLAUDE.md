@@ -10412,3 +10412,112 @@ the "Find it" click before "the real list is found" is gone, because
 selecting from the real index is what confirms it now — the assertion
 itself (the panel states the real list and its real size before anything
 can be pushed) is unchanged, with five new checks beside it.
+
+### 2026-12-15: nothing reaches Apollo unless Jack presses it (standing rule)
+
+Per Jack, verbatim: **"nothing should be sent to apollo without me manually
+doing so."** This restates and hardens the 2026-12-02 rule rather than
+replacing it. Checked in code, not assumed:
+
+- The two write paths (`applyPush`, `addToApolloList`) have **exactly two
+  call sites**, both click handlers in `ListPushPanel.tsx`. There are
+  **zero** `useEffect`, `setInterval` or `setTimeout` in that file, so
+  nothing in it can fire on open, on render or on a timer.
+- Both sit behind `confirmAction`, which names the people first.
+- The write-capable handle (`getSequenceScannerMcp`) is imported by exactly
+  two library files; `apollo-read-only` fails the build if a third appears
+  or if any screen imports it. Everything else uses `getMcp()`, which
+  refuses writes before they leave the page.
+- **A read must use the read-only handle.** `loadApolloLists` and
+  `readApolloListMembers` were moved onto `getMcp()` for exactly this —
+  a cross-check can never be the thing that writes.
+
+### 2026-12-15: cross-check a Lead List against ONE Apollo list
+
+Per Jack: *"i want to cross check the list i select here against the csv i
+want to see in apollo and see if the leads i add to the list here are
+missing in that specific selected csv"* — his own case being 164 leads from
+three November files that were not on the existing November Dynamics list.
+
+**It is a pure read and needed no new grant**: `contacts_search` takes
+`contact_label_ids`, so a list's real membership reads for free (no
+credits) on tools already live in V140.
+
+- **`readApolloListMembers`** (`lib/apolloPush.ts`) pages that list at 100
+  a time, collecting contact ids, emails and full-name+company keys.
+  `onProgress` drives a progress line and a **Stop** button; an aborted
+  read is DISCARDED rather than used, because a half-read list would report
+  people as missing who are already there.
+- **`splitForListPush(plans, members)`** now returns five things, not two:
+  `addable` / `missing` as before, plus **`onList`**, **`toAdd`** and
+  **`checked`**. `checked` is what lets "none missing" be told apart from
+  "not checked yet" — before a cross-check, `toAdd` is empty rather than a
+  guess.
+- **Matching is the platform's usual order**: Apollo's own contact id,
+  then email, then full name at the same company (`seenNameKey`, shared
+  with Seen-before). A first name alone or a different company never
+  matches.
+- **The Add button sends only the missing ones** once cross-checked, and
+  says so (`Add 164 missing to Apollo list`). Un-cross-checked it still
+  sends everyone Apollo has, which Apollo no-ops for existing members.
+- **It is a snapshot**, stamped with the time it was read and said on
+  screen; the snapshot is dropped after a push, since it is then out of
+  date by exactly what was added. A list past Apollo's 50,000-record
+  display cap reads short and says so.
+
+### 2026-12-15: Lists — hand order, and a created-month filter
+
+Per Jack: *"i do want to be able to drag and drop these lists move them in
+order rotate them or move them into folders i can edit and create and
+filter through by keyword dates months etc"*. Asked which order wins he
+chose **"Hand order wins, always"**; asked which date, **"When the list was
+made"**. His "rotate" answer described the Apollo push already shipped in
+V140, so nothing new was built for it.
+
+- **`LeadList.order?: number`**, optional, so every list saved before this
+  is untouched. The read rule (`orderLists`) is: inside a folder, lists
+  with **no** order come first, newest first — exactly as before — then
+  hand-ordered ones ascending. That is what makes a new list land on top
+  without disturbing an arrangement, and why **nothing has to back-fill an
+  order on create**: the absence of one is a valid state. Order 0 is a real
+  order, not a missing one.
+- **`reorderFolder`** numbers the WHOLE folder, not just the moved list —
+  a hand order is only complete if they all carry one — and is pure.
+- **The order is only ever written from a drop handler or a menu click (a
+  user gesture).** Assigning it from an effect or memo keyed on `lists`
+  would re-enter the instant it wrote: the sweep that froze the tab on the
+  lead-standing work. `onReorder` is its own prop so a whole folder is one
+  state write, not N.
+- **The card is its own reorder target** — top half drops above it, bottom
+  half below — with `stopPropagation` so the folder's own drop handler
+  cannot claim it too.
+- **Ordering is off while any filter is on**, and the page says so: a
+  filter hides lists, so a gap between two visible cards has no defined
+  position for whatever is hidden between them. Dragging to a folder or the
+  bin still works.
+- **Not drag-only**: the ⋯ menu carries Move to top / up / down. HTML5 drag
+  does not work on touch at all and cannot be done from a keyboard.
+- **A created-month dropdown** beside search and tags, built from
+  `listCreatedMonths` — `createdAt` only, never the period a month list
+  covers. Every list has one, so a hand-built list is filterable too.
+- Collapsed folders are now remembered (localStorage, a display
+  preference), and dropping into a closed folder opens it.
+
+**A real bug the live suite caught**: the reorder handlers were attached
+conditionally on `dragId` **state**, so the handler set lagged the drag by
+one render and a dragover landing before React committed was ignored. They
+are now always attached and decide from `dragRef.current` inside. The ref
+is the authority; the state copy only drives the dimming and the bin.
+
+**Also fixed while here**: `shownLists` and `listFolders(shownLists)` were
+recomputed on every render — during a drag, constantly. Both are memoized,
+and `setOverFolder`/`setOverGap` only write when the value actually changes.
+
+Suites: `list-order` (38, node — the read rule, every reorder edge, the
+month filter, and the cross-check split including all three matchers) and
+`list-folders-live` 35 → 49. `list-to-apollo-live` 32 → 43. **Two
+assertions re-pointed, not loosened**, both mine: the push now sends only
+the one missing from that list rather than everyone Apollo has (strictly
+narrower, with the id checks unchanged and a new check that the one already
+on the list is not sent again), and the folder-count fixtures moved with
+the fourth seeded list the month filter needs.

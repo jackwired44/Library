@@ -12,9 +12,11 @@
  *   2. Push — writes only the rows still ticked, behind a confirm.
  * Nothing happens on open, and nothing is written until the second click.
  */
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { previewPush, applyPush, hasChange, splitForListPush, apolloListExists, addToApolloList,
-  loadApolloLists, type PushPlan, type PushProgress, type PushResult, type ApolloListInfo } from "../lib/apolloPush";
+  loadApolloLists, readApolloListMembers,
+  type PushPlan, type PushProgress, type PushResult, type ApolloListInfo,
+  type ApolloListMembers } from "../lib/apolloPush";
 import { confirmAction } from "../lib/confirmBox";
 import { downloadBlob, toCSV } from "../lib/csv";
 import { EXPORT_LABELS } from "../lib/detection";
@@ -33,7 +35,7 @@ export default function ListPushPanel({ listName, leads, onClose, notesOnly }: {
 }) {
   const [plans, setPlans] = useState<PushPlan[] | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
-  const [busy, setBusy] = useState<"" | "preview" | "push" | "list" | "lists">("");
+  const [busy, setBusy] = useState<"" | "preview" | "push" | "list" | "lists" | "members">("");
   /** His real Apollo lists, once loaded — the picker Jack asked for. */
   const [lists, setLists] = useState<ApolloListInfo[] | null>(null);
   const [prog, setProg] = useState<PushProgress | null>(null);
@@ -44,6 +46,12 @@ export default function ListPushPanel({ listName, leads, onClose, notesOnly }: {
   const [target, setTarget] = useState(listName);
   const [found, setFound] = useState<ApolloListInfo | null | "none">(null);
   const [addNote, setAddNote] = useState("");
+  /** Who is on the chosen Apollo list right now — the cross-check. Null
+   *  until it is read, which is what lets "none missing" be told apart from
+   *  "not checked yet". Cleared whenever the chosen list changes. */
+  const [members, setMembers] = useState<ApolloListMembers | null>(null);
+  const [memProg, setMemProg] = useState<{ read: number; total: number } | null>(null);
+  const stopRef = useRef<AbortController | null>(null);
 
   const changed = (plans ?? []).filter(hasChange);
   const chosen = changed.filter((p) => picked.has(p.key));
@@ -84,10 +92,37 @@ export default function ListPushPanel({ listName, leads, onClose, notesOnly }: {
   /** Apollo CREATES a list it has never seen, so a typo would quietly make
    *  a second one. Nothing is pushed until the real index confirms it. */
   async function checkList() {
-    setBusy("list"); setErr(""); setAddNote("");
+    setBusy("list"); setErr(""); setAddNote(""); setMembers(null);
     try { setFound((await apolloListExists(target)) ?? "none"); }
     catch (e) { setErr(e instanceof Error ? e.message : String(e)); setFound(null); }
     finally { setBusy(""); }
+  }
+
+  /**
+   * The cross-check. Per Jack 2026-12-15: "i want to cross check the list i
+   * select here against the csv i want to see in apollo and see if the leads
+   * i add to the list here are missing in that specific selected csv."
+   *
+   * READ-ONLY, and free — it pages contacts_search by list id. Without it
+   * the Add button can only say "everyone Apollo has"; with it, it says
+   * exactly who is missing from THAT list.
+   */
+  async function runCrossCheck() {
+    if (typeof found !== "object" || !found) return;
+    const ac = new AbortController();
+    stopRef.current = ac;
+    setBusy("members"); setErr(""); setAddNote(""); setMembers(null); setMemProg({ read: 0, total: found.count });
+    try {
+      const m = await readApolloListMembers({
+        listId: found.id,
+        onProgress: (read, total) => setMemProg({ read, total }),
+        signal: ac.signal,
+      });
+      // An aborted read is a half-read list: treating it as the truth would
+      // report people as missing who are already there.
+      if (!ac.signal.aborted) setMembers(m);
+    } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
+    finally { stopRef.current = null; setBusy(""); setMemProg(null); }
   }
 
   /**
@@ -97,7 +132,7 @@ export default function ListPushPanel({ listName, leads, onClose, notesOnly }: {
    * definition one Apollo already has.
    */
   async function loadLists() {
-    setBusy("lists"); setErr(""); setAddNote("");
+    setBusy("lists"); setErr(""); setAddNote(""); setMembers(null);
     try {
       const got = await loadApolloLists();
       setLists(got.slice().sort((a, b) => a.name.localeCompare(b.name)));
@@ -121,28 +156,39 @@ export default function ListPushPanel({ listName, leads, onClose, notesOnly }: {
 
   async function runAddToList() {
     if (!plans || typeof found !== "object" || !found) return;
-    const { addable, missing } = splitForListPush(plans);
-    if (!addable.length) return;
+    const s = splitForListPush(plans, members);
+    // Cross-checked: send ONLY the ones missing from that list. Not checked:
+    // everyone Apollo has, which Apollo no-ops for existing members.
+    const send = s.checked ? s.toAdd : s.addable;
+    if (!send.length) return;
     const ok = await confirmAction(
-      `Add ${addable.length} contact${addable.length === 1 ? "" : "s"} to the Apollo list "${found.name}"?\n\n` +
-      `It holds ${found.count.toLocaleString()} today. Nobody is created and no contact field changes — anyone already ` +
-      `on the list is skipped by Apollo, so this cannot duplicate them.` +
-      (missing.length ? `\n\n${missing.length} of this list aren't in Apollo at all and can't be added this way; they still need the CSV.` : ""),
+      `Add ${send.length} contact${send.length === 1 ? "" : "s"} to the Apollo list "${found.name}"?\n\n` +
+      (s.checked
+        ? `${send.length === 1 ? "This one is" : `These ${send.length} are`} on this list here but not on "${found.name}" ` +
+          `(read ${new Date(members!.at).toLocaleTimeString()}). ${s.onList.length} already on it ${s.onList.length === 1 ? "is" : "are"} left out.`
+        : `It holds ${found.count.toLocaleString()} today. Anyone already on the list is skipped by Apollo, so this cannot duplicate them.`) +
+      `\n\nNobody is created and no contact field changes.` +
+      (s.missing.length ? `\n\n${s.missing.length} of this list aren't in Apollo at all and can't be added this way; they still need the CSV.` : ""),
     );
     if (!ok) return;
     setBusy("list"); setErr("");
     try {
-      const r = await addToApolloList({ plans: addable, listName: found.name });
+      const r = await addToApolloList({ plans: send, listName: found.name });
       setAddNote(
         r.errors.length
           ? `Added ${r.added} to "${found.name}", ${r.errors.length} call(s) failed: ${r.errors[0]}`
-          : `Added ${r.added} to "${found.name}".${missing.length ? ` ${missing.length} still need the CSV.` : ""}`,
+          : `Added ${r.added} to "${found.name}".${s.missing.length ? ` ${s.missing.length} still need the CSV.` : ""}`,
       );
+      // The snapshot is now out of date by exactly what we just added.
+      setMembers(null);
     } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(""); }
   }
 
-  const split = plans ? splitForListPush(plans) : null;
+  const split = plans ? splitForListPush(plans, members) : null;
+  /** What the Add button would send: once cross-checked, only the ones
+   *  missing from the chosen list; before that, everyone Apollo has. */
+  const sendable = split ? (split.checked ? split.toAdd : split.addable) : [];
 
   const toggle = (k: string) => setPicked((prev) => { const n = new Set(prev); if (n.has(k)) n.delete(k); else n.add(k); return n; });
 
@@ -185,7 +231,7 @@ export default function ListPushPanel({ listName, leads, onClose, notesOnly }: {
                 <select value={typeof found === "object" && found ? found.name : ""} aria-label="Pick the Apollo list"
                   onChange={(e) => {
                     const hit = lists.find((l) => l.name === e.target.value) ?? null;
-                    setTarget(hit?.name ?? ""); setFound(hit); setAddNote("");
+                    setTarget(hit?.name ?? ""); setFound(hit); setAddNote(""); setMembers(null);
                   }}
                   style={{ minWidth: 280 }}>
                   <option value="">Pick the Apollo list…</option>
@@ -196,7 +242,7 @@ export default function ListPushPanel({ listName, leads, onClose, notesOnly }: {
               )
               : (
                 <>
-                  <input value={target} onChange={(e) => { setTarget(e.target.value); setFound(null); setAddNote(""); }}
+                  <input value={target} onChange={(e) => { setTarget(e.target.value); setFound(null); setAddNote(""); setMembers(null); }}
                     aria-label="Apollo list name" placeholder="Apollo list name"
                     style={{ minWidth: 240 }} />
                   <button className="btn btn-sm btn-secondary" onClick={checkList} disabled={!!busy || !target.trim()}
@@ -211,11 +257,28 @@ export default function ListPushPanel({ listName, leads, onClose, notesOnly }: {
               title="Reads your Apollo lists so you can pick one. Read-only — nothing is written.">
               {busy === "lists" ? "Loading…" : lists ? "↻ Reload lists" : "📋 Pick from my Apollo lists"}
             </button>
+            {/* Per Jack 2026-12-15: "cross check the list i select here
+                against the csv i want to see in apollo and see if the leads
+                i add to the list here are missing in that specific selected
+                csv." Read-only and free; it just pages the list's members. */}
+            <button className="btn btn-sm btn-secondary" onClick={runCrossCheck}
+              disabled={!!busy || typeof found !== "object" || !found}
+              aria-label="Cross-check against that Apollo list"
+              title={typeof found === "object" && found
+                ? `Reads who is on "${found.name}" and shows which of this list are missing from it. Read-only.`
+                : "Pick the Apollo list first"}>
+              {busy === "members" ? "Cross-checking…" : members ? "↻ Cross-check again" : "⇄ Cross-check that list"}
+            </button>
+            {busy === "members" && (
+              <button className="btn btn-sm btn-ghost" onClick={() => stopRef.current?.abort()} aria-label="Stop the cross-check">Stop</button>
+            )}
             <button className="btn btn-sm btn-primary" onClick={runAddToList}
-              disabled={!!busy || typeof found !== "object" || !found || !split?.addable.length}
+              disabled={!!busy || typeof found !== "object" || !found || !sendable.length}
               aria-label={`Add ${listName} to the Apollo list`}
-              title={typeof found === "object" && found ? `Adds them to "${found.name}"` : "Find the Apollo list first"}>
-              Add {split?.addable.length ?? 0} to Apollo list
+              title={typeof found === "object" && found
+                ? (split?.checked ? `Adds the ${sendable.length} missing from "${found.name}"` : `Adds them to "${found.name}"`)
+                : "Find the Apollo list first"}>
+              Add {sendable.length} {split?.checked ? "missing" : ""} to Apollo list
             </button>
           </div>
           {found === "none" && (
@@ -227,6 +290,23 @@ export default function ListPushPanel({ listName, leads, onClose, notesOnly }: {
             <div className="muted" style={{ fontSize: 12.5, marginTop: 6 }}>
               Found "{found.name}" — {found.count.toLocaleString()} contact{found.count === 1 ? "" : "s"} today.{" "}
               {found.url && <a href={found.url} target="_blank" rel="noreferrer">Open in Apollo ↗</a>}
+            </div>
+          )}
+          {busy === "members" && memProg && (
+            <div className="muted" style={{ fontSize: 12.5, marginTop: 6 }} aria-label="Cross-check progress">
+              Reading that list… {memProg.read.toLocaleString()} of {memProg.total.toLocaleString()}. Free — this only searches.
+            </div>
+          )}
+          {split?.checked && members && (
+            <div style={{ fontSize: 12.5, marginTop: 6 }} aria-label="Cross-check result">
+              <b>{split.toAdd.length.toLocaleString()} missing from "{typeof found === "object" && found ? found.name : ""}"</b>
+              {" · "}{split.onList.length.toLocaleString()} already on it
+              {!!split.missing.length && <> · {split.missing.length.toLocaleString()} not in Apollo at all</>}
+              <div className="muted" style={{ fontSize: 11.5 }}>
+                Read {new Date(members.at).toLocaleTimeString()} — {members.read.toLocaleString()} member
+                {members.read === 1 ? "" : "s"}. A snapshot: anyone added in Apollo since won't show until you check again.
+                {members.truncated && " This list is past Apollo's 50,000-record display limit, so it read short and a few may read as missing."}
+              </div>
             </div>
           )}
           {!!split?.missing.length && (

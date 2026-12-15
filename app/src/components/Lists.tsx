@@ -3,10 +3,11 @@
 // via the "+ Add to list" bulk action there, then manages/downloads those
 // lists here. Adding happens in Scanner.tsx; this view only renames,
 // removes a lead, deletes a list, and downloads.
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { CATEGORY_META, EXPORT_LABELS, stripSnippetPrefix } from "../lib/detection";
 import { downloadBlob, toCSV } from "../lib/csv";
-import { allFolderNames, campaignMembership, cycleDueOn, daysToCycle, isActiveCampaign, isCampaignList, listFolders, parseTags, sentIndex, sentRecordsFor, stampSent, CYCLE_CHOICES, UNFILED, type LeadList, type SentRecord, type ListedLeadRow } from "../lib/leadLists";
+import { shortMonthLabel } from "../lib/leadFiling";
+import { allFolderNames, campaignMembership, cycleDueOn, daysToCycle, isActiveCampaign, isCampaignList, listCreatedMonth, listCreatedMonths, listFolders, parseTags, reorderFolder, sentIndex, sentRecordsFor, stampSent, CYCLE_CHOICES, UNFILED, type LeadList, type SentRecord, type ListedLeadRow } from "../lib/leadLists";
 import { normEmail, type StoredLead } from "../lib/leadStore";
 import { seenNameKey } from "../lib/seenBefore";
 import type { RosterIndex } from "../lib/apolloRoster";
@@ -31,6 +32,10 @@ interface ListsProps {
   onRemoveRow: (listId: string, rowKey: string) => void;
   /** Campaign fields: tags, campaign name, cycle window. */
   onUpdateMeta?: (id: string, patch: Partial<Pick<LeadList, "tags" | "campaign" | "cycleDays" | "status" | "includeActive" | "includeRowKeys" | "sentAt" | "includeSent" | "targetSequence" | "targetSequenceId" | "targetSequenceOwner" | "targetSequenceCreatedAt" | "rowNotes" | "folder">>) => void;
+  /** Hand order, written for a whole folder in ONE state update. Separate
+   *  from onUpdateMeta because a reorder patches every list in the folder,
+   *  and N single patches would be N renders and N passes over the array. */
+  onReorder?: (patches: { id: string; order: number }[]) => void;
   /** Move a campaign list's leads into a new dated list. */
   onCycle?: (id: string) => void;
   /** Stored leads and the Apollo roster, so each list row can show where it
@@ -58,7 +63,7 @@ const TIER_LABEL: Record<string, { label: string; color: string; bg: string }> =
   dq: { label: "Bad Lead", color: "#B5443B", bg: "#FBEAE8" },
 };
 
-export default function ListsView({ lists, loading, error, onRename, onDelete, onRemoveRow, onUpdateMeta, onCycle, leads = [], apolloIndex = null, onCheckLeads, checkBusy = false, roster = [], onSearchSequences, onBuildMonthLists }: ListsProps) {
+export default function ListsView({ lists, loading, error, onRename, onDelete, onRemoveRow, onUpdateMeta, onReorder, onCycle, leads = [], apolloIndex = null, onCheckLeads, checkBusy = false, roster = [], onSearchSequences, onBuildMonthLists }: ListsProps) {
   // Per Jack: "in the lists tab i need to be able to run these against"
   // Apollo. A list row is a snapshot, so it is matched to its stored lead the
   // usual way: same email, or the same full name at the same company.
@@ -140,13 +145,36 @@ export default function ListsView({ lists, loading, error, onRename, onDelete, o
   // Per Jack: lists "with the created date and taggs so then i can move them
   // but maintain who i am contacting", cycled "every 45 or 60 days".
   const [tagF, setTagF] = useState("");
+  // Per Jack 12/15, asked which date: "When the list was made".
+  const [monthF, setMonthF] = useState("");
   // 12/11 folders. `dragId` is the list being dragged; `overFolder` is the
   // drop target under the cursor (UNFILED for the catch-all, TRASH for the
   // bin). Both are view state only — a drop writes `folder` through
   // onUpdateMeta, the same path the tags editor already uses.
   const [dragId, setDragId] = useState<string | null>(null);
+  /** The same id in a REF. A drop handler is closed over its render's state,
+   *  and the between-card reorder zones below fire dragover continuously, so
+   *  the state copy can be stale by the time a drop lands. The ref is the
+   *  authority; the state copy only drives the dimming and the bin. */
+  const dragRef = useRef<string | null>(null);
   const [overFolder, setOverFolder] = useState<string | null>(null);
-  const [shutFolders, setShutFolders] = useState<Set<string>>(new Set());
+  /** Which gap the cursor is over, as "folder:index" — the reorder target. */
+  const [overGap, setOverGap] = useState<string | null>(null);
+  // Collapsed folders are remembered: a display preference, so localStorage.
+  const [shutFolders, setShutFolders] = useState<Set<string>>(() => {
+    try { return new Set(JSON.parse(localStorage.getItem("listShutFolders") || "[]") as string[]); }
+    catch { return new Set(); }
+  });
+  const shutRef = useRef(shutFolders);
+  shutRef.current = shutFolders;
+  function toggleFolderOpen(name: string) {
+    setShutFolders((cur) => {
+      const n = new Set(cur);
+      if (!n.delete(name)) n.add(name);
+      try { localStorage.setItem("listShutFolders", JSON.stringify([...n])); } catch { /* private window */ }
+      return n;
+    });
+  }
   // Naming a folder is an INLINE input, never window.prompt — the artifact
   // frame blocks prompt() and it answers null instantly, so a prompt here
   // would read as a dead control (the same way confirm() did before
@@ -207,8 +235,20 @@ export default function ListsView({ lists, loading, error, onRename, onDelete, o
     return m;
   }, [lists, standings, apolloIndex]);
   const listNeedle = listQ.trim().toLowerCase();
-  const shownLists = (tagF ? lists.filter((l) => (l.tags ?? []).some((t) => t.toLowerCase() === tagF.toLowerCase())) : lists)
-    .filter((l) => !listNeedle || [l.name, l.campaign, l.targetSequence, ...(l.tags ?? [])].some((x) => (x || "").toLowerCase().includes(listNeedle)));
+  // Memoized: this runs on every render, and a drag re-renders constantly.
+  const shownLists = useMemo(() => (
+    lists
+      .filter((l) => !tagF || (l.tags ?? []).some((t) => t.toLowerCase() === tagF.toLowerCase()))
+      .filter((l) => !monthF || listCreatedMonth(l) === monthF)
+      .filter((l) => !listNeedle || [l.name, l.campaign, l.targetSequence, ...(l.tags ?? [])].some((x) => (x || "").toLowerCase().includes(listNeedle)))
+  ), [lists, tagF, monthF, listNeedle]);
+  const folders = useMemo(() => listFolders(shownLists), [shownLists]);
+  const createdMonths = useMemo(() => listCreatedMonths(lists), [lists]);
+  /** A filter hides lists, so a gap between two visible cards has no defined
+   *  position for whatever is hidden between them. Reordering is therefore
+   *  off while anything is filtering — dragging to a folder or the bin still
+   *  works, and the page says why. */
+  const filtering = !!(tagF || monthF || listNeedle);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
@@ -240,10 +280,16 @@ export default function ListsView({ lists, loading, error, onRename, onDelete, o
   }
 
   /** Where a drop lands. Dropping on the bin deletes; on a folder, files. */
-  function dropOn(target: string) {
-    const id = dragId;
+  function endDrag() {
+    dragRef.current = null;
     setDragId(null);
     setOverFolder(null);
+    setOverGap(null);
+  }
+
+  function dropOn(target: string) {
+    const id = dragRef.current ?? dragId;
+    endDrag();
     if (!id) return;
     const list = lists.find((l) => l.id === id);
     if (!list) return;
@@ -254,6 +300,50 @@ export default function ListsView({ lists, loading, error, onRename, onDelete, o
     const folder = target === UNFILED ? null : target;
     if ((list.folder || null) === folder) return;
     onUpdateMeta(id, { folder });
+    // Dropping into a closed folder would otherwise look like the list
+    // vanished, so it opens to show where it went.
+    if (shutRef.current.has(target)) toggleFolderOpen(target);
+  }
+
+  /**
+   * Hand ordering. `index` is a slot in that folder's CURRENT visible order.
+   *
+   * Every list in the folder is numbered, not just the one moved — a hand
+   * order is only complete if they all carry one. Written from this drop
+   * handler alone (a user gesture): assigning order from an effect or memo
+   * keyed on `lists` would re-enter the instant it wrote.
+   */
+  function dropAt(folderName: string, index: number) {
+    const id = dragRef.current ?? dragId;
+    endDrag();
+    if (!id || !onReorder || filtering) return;
+    const folder = folders.find((f) => f.name === folderName);
+    if (!folder) return;
+    const moving = lists.find((l) => l.id === id);
+    if (!moving) return;
+    // Dragged in from another folder: file it here first, then order it.
+    const here = (moving.folder || UNFILED) === folderName;
+    if (!here && onUpdateMeta) onUpdateMeta(id, { folder: folderName === UNFILED ? null : folderName });
+    const within = here ? folder.lists : [...folder.lists, moving];
+    const patches = reorderFolder(within, id, index);
+    if (patches.length) onReorder(patches);
+  }
+
+  /** The ⋯ menu's keyboard-reachable equivalent: drag-and-drop does not
+   *  work on touch at all, so ordering cannot be drag-only. */
+  function nudge(list: LeadList, dir: -1 | 1 | "top") {
+    if (!onReorder) return;
+    const folder = folders.find((f) => f.name === (list.folder || UNFILED));
+    if (!folder) return;
+    const at = folder.lists.findIndex((l) => l.id === list.id);
+    if (at < 0) return;
+    const to = dir === "top" ? 0 : at + dir;
+    if (to < 0 || to >= folder.lists.length) return;
+    // reorderFolder takes a slot in the pre-move order, so a downward move
+    // is expressed as the slot after the one being swapped with.
+    const patches = reorderFolder(folder.lists, list.id, dir === 1 ? to + 1 : to);
+    if (patches.length) onReorder(patches);
+    setMenuFor(null);
   }
 
   /** The move menu: every folder in use, plus Unfiled and a new one. Drag
@@ -373,6 +463,19 @@ export default function ListsView({ lists, loading, error, onRename, onDelete, o
               {allTags.map(([t, n]) => <option key={t} value={t}>{t} ({n})</option>)}
             </select>
           )}
+          {createdMonths.length > 1 && (
+            <select className="field" aria-label="Filter by month created" value={monthF} onChange={(e) => setMonthF(e.target.value)}
+              title="The month the LIST was made — not the month its leads came in on.">
+              <option value="">Made any month ({lists.length})</option>
+              {createdMonths.map((m) => <option key={m.key} value={m.key}>Made {shortMonthLabel(m.key)} ({m.count})</option>)}
+            </select>
+          )}
+          {filtering && (
+            <span className="muted" style={{ fontSize: 12 }}>
+              {shownLists.length} of {lists.length} shown.{" "}
+              {!!onReorder && "Drag ordering is off while a filter is on — clear it to re-order."}
+            </span>
+          )}
         </div>
       )}
 
@@ -382,17 +485,17 @@ export default function ListsView({ lists, loading, error, onRename, onDelete, o
         </div>
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-          {listFolders(shownLists).map((folder) => {
+          {folders.map((folder) => {
           const shut = shutFolders.has(folder.name);
           const leadsIn = folder.lists.reduce((n, l) => n + l.rows.length, 0);
           return (
           <section key={folder.name} aria-label={`Folder ${folder.name}`}
-            onDragOver={(e) => { if (dragId) { e.preventDefault(); setOverFolder(folder.name); } }}
+            onDragOver={(e) => { if (dragRef.current) { e.preventDefault(); setOverFolder((c) => (c === folder.name ? c : folder.name)); } }}
             onDragLeave={() => setOverFolder((c) => (c === folder.name ? null : c))}
             onDrop={(e) => { e.preventDefault(); dropOn(folder.name); }}
             style={{ border: `1px solid ${overFolder === folder.name ? "var(--accent)" : "var(--border)"}`, borderRadius: 12, background: overFolder === folder.name ? "var(--accent-soft, #E3F3F1)" : "transparent", padding: 2 }}>
             <header style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 12px" }}>
-              <button onClick={() => setShutFolders((cur) => { const n = new Set(cur); if (!n.delete(folder.name)) n.add(folder.name); return n; })}
+              <button onClick={() => toggleFolderOpen(folder.name)}
                 aria-label={`${shut ? "Open" : "Close"} folder ${folder.name}`} aria-expanded={!shut}
                 style={{ border: "none", background: "transparent", cursor: "pointer", fontSize: 13 }}>
                 {shut ? "▸" : "▾"} <b style={{ fontSize: 13.5 }}>{folder.unfiled ? "📥" : "📁"} {folder.name}</b>
@@ -423,16 +526,46 @@ export default function ListsView({ lists, loading, error, onRename, onDelete, o
             </header>
             {!shut && (
             <div style={{ display: "flex", flexDirection: "column", gap: 10, padding: "0 10px 10px" }}>
-          {folder.lists.map((list) => {
+          {folder.lists.map((list, idx) => {
             const expanded = expandedId === list.id;
             const d = daysToCycle(list);
             const editing = editingId === list.id;
+            // The card is its own reorder target: the top half drops it
+            // ABOVE this one, the bottom half BELOW. One pair of handlers on
+            // the card the drag already lives on, rather than separate gap
+            // elements nested inside the folder's own drop target.
+            // NOTE: the handlers are always attached and decide from the
+            // REF inside. Gating attachment on `dragId` state meant the
+            // handler set lagged the drag by one render, so a dragover that
+            // landed before React committed was ignored outright.
+            const canOrder = () => !!onReorder && !filtering && !!dragRef.current && dragRef.current !== list.id;
+            const gapKey = `${folder.name}:${idx}`;
+            const overTop = overGap === gapKey;
+            const overBottom = overGap === `${folder.name}:${idx + 1}`;
             return (
               <div key={list.id} aria-label={`List ${list.name}`}
                 draggable={!!onUpdateMeta && renamingId !== list.id}
-                onDragStart={(e) => { setDragId(list.id); e.dataTransfer.effectAllowed = "move"; }}
-                onDragEnd={() => { setDragId(null); setOverFolder(null); }}
-                style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 10, padding: "14px 18px", opacity: dragId === list.id ? 0.45 : 1 }}>
+                onDragStart={(e) => { dragRef.current = list.id; setDragId(list.id); e.dataTransfer.effectAllowed = "move"; }}
+                onDragEnd={endDrag}
+                onDragOver={(e) => {
+                  if (!canOrder()) return;
+                  e.preventDefault();
+                  // Stops the folder's own handler claiming this drop too.
+                  e.stopPropagation();
+                  const r = e.currentTarget.getBoundingClientRect();
+                  const k = `${folder.name}:${idx + (e.clientY > r.top + r.height / 2 ? 1 : 0)}`;
+                  setOverGap((c) => (c === k ? c : k));
+                  setOverFolder((c) => (c === null ? c : null));
+                }}
+                onDrop={(e) => {
+                  if (!canOrder()) return;
+                  e.preventDefault(); e.stopPropagation();
+                  const r = e.currentTarget.getBoundingClientRect();
+                  dropAt(folder.name, idx + (e.clientY > r.top + r.height / 2 ? 1 : 0));
+                }}
+                style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 10, padding: "14px 18px", opacity: dragId === list.id ? 0.45 : 1,
+                  borderTop: overTop ? "3px solid var(--accent)" : undefined,
+                  borderBottom: overBottom ? "3px solid var(--accent)" : undefined }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
                   <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
                     <button
@@ -561,6 +694,20 @@ export default function ListsView({ lists, loading, error, onRename, onDelete, o
                         <div className="filter-pop" role="menu" aria-label={`Actions for ${list.name}`}
                           style={{ right: 0, minWidth: 210, padding: 6 }}>
                           <button className="menu-item" onClick={() => { setMenuFor(null); startRename(list); }}>Rename list</button>
+                          {/* Ordering is not drag-only: HTML5 drag does not
+                              work on touch at all, and a drag cannot be done
+                              from a keyboard. Off while a filter is on, for
+                              the same reason the drop zones are. */}
+                          {onReorder && !filtering && folder.lists.length > 1 && (
+                            <>
+                              <button className="menu-item" aria-label={`Move ${list.name} to the top`}
+                                disabled={idx === 0} onClick={() => nudge(list, "top")}>⤒ Move to top</button>
+                              <button className="menu-item" aria-label={`Move ${list.name} up`}
+                                disabled={idx === 0} onClick={() => nudge(list, -1)}>↑ Move up</button>
+                              <button className="menu-item" aria-label={`Move ${list.name} down`}
+                                disabled={idx === folder.lists.length - 1} onClick={() => nudge(list, 1)}>↓ Move down</button>
+                            </>
+                          )}
                           {onUpdateMeta && (
                             <label className="menu-item" style={{ display: "block" }}>
                               <span style={{ display: "block", fontSize: 11, color: "var(--muted)", marginBottom: 2 }}>Move to folder</span>
