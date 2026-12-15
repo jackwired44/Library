@@ -176,3 +176,30 @@ textarea.field { padding: 8px 10px; resize: vertical; }
 
 .fu-settings { margin: 14px 18px 0; }
 .fu-settings-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+
+/* Three-step layout */
+.fu-step { border: 1px solid var(--line, #dbe4e6); border-radius: 12px; padding: 14px 16px; margin: 0 0 14px; background: var(--surface, #fff); }
+.fu-step-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
+.fu-step-title { font-size: 15px; font-weight: 600; margin: 0; }
+.fu-step-num { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 999px; background: var(--brand, #0e7a72); color: #fff; font-size: 13px; font-weight: 700; flex: none; }
+.fu-step-num-sm { width: 20px; height: 20px; font-size: 12px; vertical-align: -4px; }
+.fu-step-kicker { font-size: 12px; color: var(--muted); font-weight: 600; margin-bottom: 4px; display: flex; align-items: center; gap: 6px; }
+.fu-step3-hint { margin: 10px 0 0; font-size: 13px; display: flex; align-items: center; gap: 8px; }
+.fu-step .table-card { margin-top: 8px; }
+.fu-copyrow { display: flex; align-items: flex-end; gap: 8px; }
+.fu-copyrow .fu-label { flex: 1; }
+.fu-copyrow .btn { margin-bottom: 2px; }
+
+/* Connection status, bottom left */
+.fu-conns { position: fixed; left: 16px; bottom: 16px; z-index: 30; background: var(--surface, #fff); border: 1px solid var(--line, #dbe4e6); border-radius: 10px; padding: 8px 10px; display: grid; gap: 4px; font-size: 12px; min-width: 190px; }
+.fu-conn { display: flex; align-items: center; gap: 8px; }
+.fu-conn-name { font-weight: 600; }
+.fu-conn-detail { margin-left: auto; color: var(--muted); }
+.fu-dot { width: 9px; height: 9px; border-radius: 999px; flex: none; background: var(--muted); }
+.fu-dot-ok { background: var(--success, #2a9d6e); }
+.fu-dot-broken { background: var(--danger, #b23a32); }
+.fu-dot-pending { background: var(--warning, #c08a1e); }
+.fu-dot-off { background: transparent; border: 1.5px solid var(--muted); }
+.fu-conn-recheck { justify-self: start; background: none; border: 0; padding: 2px 0 0; color: var(--brand, #0e7a72); font: inherit; font-size: 12px; cursor: pointer; }
+@media (max-width: 700px) { .fu-conns { position: static; margin: 16px; } }
+.main { padding-bottom: 130px; }

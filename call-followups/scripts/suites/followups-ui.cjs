@@ -85,8 +85,13 @@ const MOCK = () => {
   await sleep(900);
 
   let t = await page.locator('main').innerText();
-  ok('page renders with empty state', /Follow-up queue/.test(t) && /click Pull calls/i.test(t), t.slice(0, 300));
-  ok('defaults to Last 7 days', await page.locator('.seg:not(.fu-tabs) .seg-btn.active').innerText() === 'Last 7 days');
+  ok('page renders with empty state', /Call follow-ups/.test(t) && /click Pull calls/i.test(t), t.slice(0, 300));
+  ok('three steps are laid out', /Pick the calls/.test(t) && /Choose who to email/.test(t) && /Click Draft on a row/.test(t), JSON.stringify(t.slice(0, 700)));
+  {
+    const conns = await page.locator('aside[aria-label="Connections"]').innerText();
+    ok('connection panel: Apollo and Outlook connected, Trellus not set up', /Apollo\s*Connected/.test(conns) && /Outlook\s*Connected/.test(conns) && /Trellus\s*Not set up/.test(conns), conns);
+  }
+  ok('defaults to Last 7 days', await page.locator('[aria-label="Date range"] .seg-btn.active').innerText() === 'Last 7 days');
 
   // Disposition picker: lists every Apollo disposition before any pull.
   {
@@ -112,6 +117,7 @@ const MOCK = () => {
   ok('excludes No Answer and out-of-range calls', !/Omar Lee/.test(t) && !/Old Lead/.test(t));
   ok('Info Requested with no call notes is marked Cold info email', /Cold info email/.test(t) && !/No call summary/.test(t));
   ok('recording link present', await page.locator('a:has-text("Recording ↗")').count() === 2);
+  ok('owe an email count shows both leads', /Owe an email \(2\)/.test(await page.locator('main').innerText()) && /Followed up \(0\)/.test(await page.locator('main').innerText()));
   await sleep(800);
   t = await page.locator('main').innerText();
   ok('email history checked after the pull', /Checked Apollo and Outlook for 2 contacts/.test(t), t.slice(0, 700));
@@ -154,12 +160,12 @@ const MOCK = () => {
   ok('back to Info Requested only hides the No Answer lead', !/Omar Lee/.test(t) && /Dana Reed/.test(t), t.slice(0, 500));
 
   // Today preset narrows out the 30h-old call.
-  await page.click('.seg:not(.fu-tabs) .seg-btn:has-text("Today")'); await sleep(400);
+  await page.click('[aria-label="Date range"] .seg-btn:has-text("Today")'); await sleep(400);
   t = await page.locator('main').innerText();
   ok('Today preset hides the 30-hour-old call', /Dana Reed/.test(t) && !/Priya Shah/.test(t), t.slice(0, 500));
-  await page.click('.seg:not(.fu-tabs) .seg-btn:has-text("Custom")'); await sleep(300);
+  await page.click('[aria-label="Date range"] .seg-btn:has-text("Custom")'); await sleep(300);
   ok('Custom shows two date pickers', await page.locator('input[aria-label="From date"]').count() === 1 && await page.locator('input[aria-label="To date"]').count() === 1);
-  await page.click('.seg:not(.fu-tabs) .seg-btn:has-text("Last 7 days")'); await sleep(400);
+  await page.click('[aria-label="Date range"] .seg-btn:has-text("Last 7 days")'); await sleep(400);
 
   // Draft
   await page.locator('tr', { hasText: 'Dana Reed' }).locator('button:has-text("Draft")').click(); await sleep(1200);
@@ -197,6 +203,13 @@ const MOCK = () => {
   const tprompt = await page.evaluate(() => window.__prompt || '');
   ok('redraft sent the transcript to Claude', /CALL TRANSCRIPT/.test(tprompt) && /three warehouses/.test(tprompt));
   ok('draft now says it came from the transcript', /Drafted from the transcript/.test(await page.locator('.fu-drawer').innerText()));
+  ok('draft panel is labeled step 3', /Draft and copy/.test(await page.locator('.fu-drawer').innerText()));
+  await page.click('button[aria-label="Copy email address"]'); await sleep(200);
+  ok('Copy email address copies the Apollo email', (await page.evaluate(() => navigator.clipboard.readText())) === 'dana@acmemfg.com');
+  await page.click('button[aria-label="Copy subject"]'); await sleep(200);
+  ok('Copy subject copies the subject', (await page.evaluate(() => navigator.clipboard.readText())) === await page.locator('input[aria-label="Subject"]').inputValue());
+  await page.click('.fu-drawer button:has-text("Copy body")'); await sleep(200);
+  ok('Copy body copies only the body', /^Hi Dana,/.test(await page.evaluate(() => navigator.clipboard.readText())));
   await page.click('button:has-text("Create Outlook draft")'); await sleep(900);
   const od = await page.evaluate(() => window.__calls.find((c) => c.tool === 'outlook_create_draft'));
   ok('Outlook draft created with to/subject/text body', od && od.input.to[0] === 'dana@acmemfg.com' && od.input.bodyType === 'text' && /Hi Dana/.test(od.input.body), JSON.stringify(od?.input || {}).slice(0, 200));
@@ -252,11 +265,11 @@ const MOCK = () => {
   t = await page.locator('main').innerText();
   ok('edited prompt survives reload', /Prompt \(edited\)/.test(t));
   ok('Dana still Drafted after reload', /Dana Reed/.test(t) && /Drafted/.test(t), t.slice(0, 500));
-  await page.click('text=Show sent & skipped'); await sleep(400);
+  await page.click('button[role="tab"]:has-text("Followed up")'); await sleep(400);
   t = await page.locator('main').innerText();
   ok('Priya shows as Sent when included', /Priya Shah/.test(t) && /Sent/.test(t));
   ok('Priya last email reads today', /today/.test(await page.locator('tr', { hasText: 'Priya Shah' }).innerText()));
-  await page.click('text=Show sent & skipped'); await sleep(300);
+  await page.click('button[role="tab"]:has-text("Owe an email")'); await sleep(300);
 
   // Row-level Sent button
   await page.locator('tr', { hasText: 'Dana Reed' }).locator('button:has-text("Sent")').click(); await sleep(500);

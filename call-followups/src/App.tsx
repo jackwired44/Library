@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import FollowUps from "./components/FollowUps";
 import { storageMode } from "./lib/store";
-import { checkAccess, type AccessCheck } from "./lib/apolloCalls";
+import { checkAccess, connectionStatus, type AccessCheck, type ConnStatus } from "./lib/apolloCalls";
 
 // Access, per Jack: "make simple access jack and carly". No password. The
 // page asks the viewer's own Apollo connector who they are and only opens
@@ -9,6 +9,17 @@ import { checkAccess, type AccessCheck } from "./lib/apolloCalls";
 export default function App() {
   const [mode, setMode] = useState<"cloud" | "browser" | null>(null);
   const [access, setAccess] = useState<AccessCheck | null>(null);
+
+  const [conns, setConns] = useState<ConnStatus[] | null>(null);
+  function recheck() {
+    connectionStatus().then(setConns).catch(() => setConns(null));
+  }
+  useEffect(() => {
+    if (access?.status !== "ok") return;
+    recheck();
+    const t = setInterval(recheck, 60000);
+    return () => clearInterval(t);
+  }, [access?.status]);
 
   function verify() {
     setAccess(null);
@@ -59,6 +70,23 @@ export default function App() {
           </div>
         )}
       </main>
+      {access?.status === "ok" && conns && (
+        <aside className="fu-conns" aria-label="Connections">
+          {conns.map((c) => {
+            // Apollo just answered the sign-in check, so it is proven working.
+            const state = c.name === "Apollo" && c.state === "pending" ? "ok" : c.state;
+            const detail = c.name === "Apollo" && c.state === "pending" ? "Connected" : c.detail;
+            return (
+              <div key={c.name} className="fu-conn" title={detail}>
+                <span className={`fu-dot fu-dot-${state}`} aria-hidden="true" />
+                <span className="fu-conn-name">{c.name}</span>
+                <span className="fu-conn-detail">{state === "ok" ? "Connected" : state === "broken" ? "Broken" : state === "pending" ? "Not checked" : "Not set up"}</span>
+              </div>
+            );
+          })}
+          <button className="fu-conn-recheck" onClick={recheck} aria-label="Recheck connections">Recheck</button>
+        </aside>
+      )}
     </div>
   );
 }

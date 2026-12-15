@@ -362,3 +362,34 @@ export async function checkAccess(): Promise<AccessCheck> {
     return { status: "error", message: err instanceof FollowUpError ? err.message : describeApolloError(err) };
   }
 }
+
+/* ------------------------------------------------------------------ */
+/* Connection status (bottom-left panel)                               */
+/* ------------------------------------------------------------------ */
+
+export type ConnState = "ok" | "broken" | "pending" | "off";
+export interface ConnStatus { name: string; state: ConnState; detail: string }
+
+// One read of what this page can reach, without calling any tool (listing
+// never asks the viewer anything). Trellus has no connector yet, so it
+// reads "Not set up" until one is added in claude.ai.
+export async function connectionStatus(): Promise<ConnStatus[]> {
+  const mcp = await getMcp();
+  const rows: [string, RegExp][] = [["Apollo", /apollo/i], ["Outlook", /microsoft|outlook|m365|office/i], ["Trellus", /trellus/i]];
+  if (!mcp) return rows.map(([name]) => ({ name, state: "off" as ConnState, detail: "Open from claude.ai to connect" }));
+  let servers: { server: string; authStatus: string; tools: { name: string }[] }[] = [];
+  try {
+    servers = (await mcp.listTools()).servers || [];
+  } catch (err) {
+    const msg = describeConnectorError(err, "the connectors");
+    return rows.map(([name]) => ({ name, state: "broken" as ConnState, detail: msg }));
+  }
+  return rows.map(([name, re]) => {
+    const s = servers.find((x) => re.test(x.server));
+    if (!s) return { name, state: name === "Trellus" ? "off" : "broken", detail: name === "Trellus" ? "Not set up yet" : "Not connected in claude.ai" };
+    if (s.authStatus === "needs_reauth") return { name, state: "broken", detail: "Sign in again in claude.ai Settings, Connectors" };
+    if (!s.tools.length) return { name, state: "broken", detail: "Connected, but not allowed for this page" };
+    if (s.authStatus === "connected") return { name, state: "ok", detail: "Connected" };
+    return { name, state: "pending", detail: "Asks to allow on first use" };
+  });
+}

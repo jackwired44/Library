@@ -157,7 +157,10 @@ export default function FollowUps({ onMarkedSent }: Props) {
   const [pullNote, setPullNote] = useState<string | null>(null);
   const [pullError, setPullError] = useState<string | null>(null);
   const [lastPullKeys, setLastPullKeys] = useState<Set<string> | null>(null);
-  const [showDone, setShowDone] = useState(false);
+  // Step 2: "Owe an email" (not sent yet) or "Followed up" (sent or skipped).
+  const [listView, setListView] = useState<"owe" | "done">("owe");
+  // "Refresh today": switch to Today, then pull once the range has updated.
+  const [refreshQueued, setRefreshQueued] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
   // The last row marked sent, for a few seconds of Undo.
   const [justSent, setJustSent] = useState<FollowUp | null>(null);
@@ -286,7 +289,7 @@ export default function FollowUps({ onMarkedSent }: Props) {
 
   // Rows on screen = what's stored, narrowed to the current selection, so
   // a lead drafted yesterday still shows as Drafted today.
-  const visible = useMemo(() => {
+  const inScope = useMemo(() => {
     if (!range) return [];
     return rows
       .filter((r) => {
@@ -297,11 +300,24 @@ export default function FollowUps({ onMarkedSent }: Props) {
         if (userSel === ALL && r.userId && !repIds.has(r.userId)) return false;
         if (lastPullKeys && !lastPullKeys.has(r.callId)) return false;
         if (r.manual) return false;
-        if (!showDone && (r.status === "sent" || r.status === "skipped")) return false;
         return true;
       })
       .sort((a, b) => Date.parse(b.callAt) - Date.parse(a.callAt));
-  }, [rows, range, outcomeMatch, userSel, resolvedUserId, lastPullKeys, showDone]);
+  }, [rows, range, outcomeMatch, userSel, resolvedUserId, lastPullKeys]);
+  const isFinished = (r: FollowUp) => r.status === "sent" || r.status === "skipped";
+  const oweCount = inScope.filter((r) => !isFinished(r)).length;
+  const doneCount = inScope.length - oweCount;
+  const visible = useMemo(() => inScope.filter((r) => (listView === "owe" ? !isFinished(r) : isFinished(r))), [inScope, listView]);
+
+  // Refresh today: once the preset has switched to Today, pull.
+  useEffect(() => {
+    if (refreshQueued && preset === "today" && range && !pulling) {
+      setRefreshQueued(false);
+      setListView("owe");
+      void pull();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refreshQueued, preset, range]);
 
   const counts = useMemo(() => {
     const todayKey = new Date().toDateString();
@@ -400,22 +416,12 @@ export default function FollowUps({ onMarkedSent }: Props) {
     <div>
       <div className="page-head">
         <div>
-          <h1 className="page-title">Follow-up queue</h1>
-          <p className="page-sub">
-            Pull calls by rep, disposition and date, then draft the follow-up email from what was said on the call.
-          </p>
+          <h1 className="page-title">Call follow-ups</h1>
+          <p className="page-sub">Pick the calls, choose who to email, then draft and copy.</p>
         </div>
-        <div style={{ display: "flex", gap: 8 }}>
-          <button className="btn btn-ghost" onClick={() => setShowPrompt(true)} title="Change how the emails are written">
-            ✎ Prompt{customPrompt || customColdPrompt ? " (edited)" : ""}
-          </button>
-          <button className="btn btn-secondary" onClick={() => checkEmailHistory(visible, users)} disabled={pulling || !!histProgress || visible.length === 0} title="Look up every email already sent to these people in Apollo and your Outlook">
-            {histProgress ? `Checking emails ${histProgress.done}/${histProgress.total}…` : "Check emails"}
-          </button>
-          <button className="btn btn-primary" onClick={pull} disabled={pulling}>
-            {pulling ? "Pulling…" : "Pull calls"}
-          </button>
-        </div>
+        <button className="btn btn-ghost" onClick={() => setShowPrompt(true)} title="Change how the emails are written">
+          ✎ Prompt{customPrompt || customColdPrompt ? " (edited)" : ""}
+        </button>
       </div>
 
       <div className="seg fu-tabs" role="tablist" aria-label="View">
@@ -428,45 +434,58 @@ export default function FollowUps({ onMarkedSent }: Props) {
       {tab === "queue" ? (
         <>
 
-      <div className="control-strip" style={{ flexWrap: "wrap", gap: 10, alignItems: "center" }}>
-        <label className="fu-label">
-          Rep
-          <select className="field" value={userSel} onChange={(e) => { setUserSel(e.target.value); setLastPullKeys(null); }} aria-label="Rep">
-            <option value={ME}>{me ? `Me (${me.name})` : "Me"}</option>
-            {repOptions.map((u) => (
-              <option key={u.id} value={u.id}>{u.name}</option>
+      <section className="fu-step" aria-label="Step 1, pick the calls">
+        <header className="fu-step-head">
+          <span className="fu-step-num" aria-hidden="true">1</span>
+          <h2 className="fu-step-title">Pick the calls</h2>
+        </header>
+        <div className="control-strip" style={{ flexWrap: "wrap", gap: 10, alignItems: "center" }}>
+          <label className="fu-label">
+            Rep
+            <select className="field" value={userSel} onChange={(e) => { setUserSel(e.target.value); setLastPullKeys(null); }} aria-label="Rep">
+              <option value={ME}>{me ? `Me (${me.name})` : "Me"}</option>
+              {repOptions.map((u) => (
+                <option key={u.id} value={u.id}>{u.name}</option>
+              ))}
+              <option value={ALL}>Jack + Carly</option>
+            </select>
+          </label>
+          <DispositionPicker
+            facets={facets}
+            selected={outcomeSel}
+            loading={facetsLoading}
+            error={facetsError}
+            onOpen={ensureFacets}
+            onChange={(next) => { setOutcomeSel(next); setLastPullKeys(null); }}
+          />
+          <div className="seg" role="group" aria-label="Date range">
+            {PRESETS.map((p) => (
+              <button key={p.key} className={`seg-btn${preset === p.key ? " active" : ""}`} onClick={() => { setPreset(p.key); setLastPullKeys(null); }}>
+                {p.label}
+              </button>
             ))}
-            <option value={ALL}>Jack + Carly</option>
-          </select>
-        </label>
-        <DispositionPicker
-          facets={facets}
-          selected={outcomeSel}
-          loading={facetsLoading}
-          error={facetsError}
-          onOpen={ensureFacets}
-          onChange={(next) => { setOutcomeSel(next); setLastPullKeys(null); }}
-        />
-        <div className="seg" role="group" aria-label="Date range">
-          {PRESETS.map((p) => (
-            <button key={p.key} className={`seg-btn${preset === p.key ? " active" : ""}`} onClick={() => { setPreset(p.key); setLastPullKeys(null); }}>
-              {p.label}
+          </div>
+          {preset === "custom" && (
+            <span style={{ display: "inline-flex", gap: 6, alignItems: "center", fontSize: 13 }}>
+              <input type="date" className="field" aria-label="From date" value={fromKey} onChange={(e) => { setFromKey(e.target.value); setLastPullKeys(null); }} />
+              to
+              <input type="date" className="field" aria-label="To date" value={toKey} onChange={(e) => { setToKey(e.target.value); setLastPullKeys(null); }} />
+            </span>
+          )}
+          <span style={{ display: "inline-flex", gap: 8, marginLeft: "auto" }}>
+            <button
+              className="btn btn-secondary"
+              onClick={() => { setPreset("today"); setLastPullKeys(null); setRefreshQueued(true); }}
+              disabled={pulling}
+              title="End of day: pull today's calls and check Outlook for each one"
+            >
+              Refresh today
             </button>
-          ))}
-        </div>
-        {preset === "custom" && (
-          <span style={{ display: "inline-flex", gap: 6, alignItems: "center", fontSize: 13 }}>
-            <input type="date" className="field" aria-label="From date" value={fromKey} onChange={(e) => { setFromKey(e.target.value); setLastPullKeys(null); }} />
-            to
-            <input type="date" className="field" aria-label="To date" value={toKey} onChange={(e) => { setToKey(e.target.value); setLastPullKeys(null); }} />
+            <button className="btn btn-primary" onClick={pull} disabled={pulling}>
+              {pulling ? "Pulling…" : "Pull calls"}
+            </button>
           </span>
-        )}
-        <label style={{ fontSize: 13, display: "inline-flex", gap: 6, alignItems: "center", marginLeft: "auto" }}>
-          <input type="checkbox" checked={showDone} onChange={(e) => setShowDone(e.target.checked)} />
-          Show sent &amp; skipped
-        </label>
-      </div>
-
+        </div>
       {pulling && progress && (
         <p className="fu-note" role="status">
           Scanned {progress.scanned.toLocaleString()} calls
@@ -476,9 +495,32 @@ export default function FollowUps({ onMarkedSent }: Props) {
       {pullNote && !pulling && <p className="fu-note" role="status">{pullNote}</p>}
       {pullError && <p className="fu-error" role="alert">{pullError}</p>}
       {loadError && <p className="fu-error" role="alert">{loadError}</p>}
+      </section>
 
+      <section className="fu-step" aria-label="Step 2, choose who to email">
+        <header className="fu-step-head">
+          <span className="fu-step-num" aria-hidden="true">2</span>
+          <h2 className="fu-step-title">Choose who to email</h2>
+          <div className="seg" role="tablist" aria-label="Follow-up status" style={{ marginLeft: 8 }}>
+            <button role="tab" aria-selected={listView === "owe"} className={`seg-btn${listView === "owe" ? " active" : ""}`} onClick={() => setListView("owe")}>
+              Owe an email ({oweCount})
+            </button>
+            <button role="tab" aria-selected={listView === "done"} className={`seg-btn${listView === "done" ? " active" : ""}`} onClick={() => setListView("done")}>
+              Followed up ({doneCount})
+            </button>
+          </div>
+          <button
+            className="btn btn-ghost btn-sm"
+            style={{ marginLeft: "auto" }}
+            onClick={() => checkEmailHistory(inScope, users)}
+            disabled={pulling || !!histProgress || inScope.length === 0}
+            title="Check Outlook for an email you already sent each person"
+          >
+            {histProgress ? `Checking Outlook ${histProgress.done}/${histProgress.total}…` : "Check Outlook"}
+          </button>
+        </header>
       <div className="fu-counts">
-        <strong>{counts.todo}</strong> to follow up · <strong>{counts.draftedToday}</strong> drafted today · <strong>{counts.sentToday}</strong> sent today
+        <strong>{counts.draftedToday}</strong> drafted today · <strong>{counts.sentToday}</strong> sent today
         {range && <span className="fu-muted"> · {range.label}</span>}
       </div>
 
@@ -510,7 +552,11 @@ export default function FollowUps({ onMarkedSent }: Props) {
               <tr>
                 <td colSpan={8} className="cell-empty" style={{ padding: 28, textAlign: "center" }}>
                   {rows.length === 0
-                    ? "Pick a rep, disposition and dates, then click Pull calls."
+                    ? "Pick a rep, disposition and dates in step 1, then click Pull calls."
+                    : listView === "owe" && doneCount > 0
+                    ? "You're caught up. Everyone in this selection has a follow-up."
+                    : listView === "done"
+                    ? "No follow-ups sent yet for this selection."
                     : "Nothing matches this selection. Try another date range, or click Pull calls to refresh."}
                 </td>
               </tr>
@@ -590,6 +636,12 @@ export default function FollowUps({ onMarkedSent }: Props) {
           </tbody>
         </table>
       </div>
+
+      <p className="fu-muted fu-step3-hint">
+        <span className="fu-step-num fu-step-num-sm" aria-hidden="true">3</span>
+        <span>Click <strong>Draft</strong> on a row to write the email, edit it, then copy it into Outlook.</span>
+      </p>
+      </section>
 
       <div className="fu-sentlog">
         <button className="btn btn-ghost btn-sm" onClick={() => setShowSentLog((v) => !v)} aria-expanded={showSentLog}>
@@ -929,11 +981,15 @@ function DraftPanel({
     }
   }
 
-  async function copy() {
-    const text = `Subject: ${subject}\n\n${normalizeBody(body)}`;
+  async function copy(what: "all" | "to" | "subject" | "body" = "all") {
+    const text =
+      what === "to" ? row.email || "" :
+      what === "subject" ? subject :
+      what === "body" ? normalizeBody(body) :
+      `Subject: ${subject}\n\n${normalizeBody(body)}`;
     try {
       await navigator.clipboard.writeText(text);
-      setMsg("Copied.");
+      setMsg(what === "to" ? "Email address copied." : what === "subject" ? "Subject copied." : what === "body" ? "Email body copied." : "Copied.");
     } catch {
       setErr("Couldn't reach the clipboard here. Select the text and copy it by hand.");
     }
@@ -945,6 +1001,7 @@ function DraftPanel({
       <aside className="fu-drawer" onClick={(e) => e.stopPropagation()} aria-label="Follow-up draft">
         <header className="fu-drawer-head">
           <div>
+            <div className="fu-step-kicker"><span className="fu-step-num fu-step-num-sm" aria-hidden="true">3</span> Draft and copy</div>
             <div style={{ fontWeight: 700 }}>{row.name || "Unknown contact"}</div>
             <div className="fu-muted">
               {[row.title, row.company].filter(Boolean).join(" · ")} · {fmtCall(row.callAt)}
@@ -1042,14 +1099,20 @@ function DraftPanel({
         </section>
 
         <section className="fu-email">
-          <label className="fu-label">
-            To
-            <input className="field" value={row.email || ""} readOnly placeholder="No email on file" />
-          </label>
-          <label className="fu-label">
-            Subject
-            <input className="field" value={subject} onChange={(e) => setSubject(e.target.value)} onBlur={() => commit({})} aria-label="Subject" />
-          </label>
+          <div className="fu-copyrow">
+            <label className="fu-label">
+              To
+              <input className="field" value={row.email || ""} readOnly placeholder="No email on file" aria-label="To" />
+            </label>
+            <button className="btn btn-secondary btn-sm" onClick={() => copy("to")} disabled={!row.email} aria-label="Copy email address">Copy</button>
+          </div>
+          <div className="fu-copyrow">
+            <label className="fu-label">
+              Subject
+              <input className="field" value={subject} onChange={(e) => setSubject(e.target.value)} onBlur={() => commit({})} aria-label="Subject" />
+            </label>
+            <button className="btn btn-secondary btn-sm" onClick={() => copy("subject")} disabled={!subject} aria-label="Copy subject">Copy</button>
+          </div>
           <label className="fu-label" style={{ flex: 1 }}>
             <span>
               Body{" "}
@@ -1084,7 +1147,7 @@ function DraftPanel({
           <button className="btn btn-primary" onClick={toOutlook} disabled={!body || !!busy}>
             {busy === "outlook" ? "Creating…" : "Create Outlook draft"}
           </button>
-          <button className="btn btn-secondary" onClick={copy} disabled={!body || !!busy}>Copy</button>
+          <button className="btn btn-secondary" onClick={() => copy("body")} disabled={!body || !!busy}>Copy body</button>
           <button className="btn btn-secondary" onClick={() => generate("ai")} disabled={!!busy || !canDraft}>
             {transcriptNotUsedYet ? "Redraft from transcript" : body ? "Regenerate" : "Draft"}
           </button>
