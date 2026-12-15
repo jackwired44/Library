@@ -1,7 +1,7 @@
 import {
   parseTrellusNote, resolveRange, filterCalls, latestCallPerContact, toFollowUp, mergeFollowUp,
   findBannedPhrases, checkDraft, templateDraft, buildDraftPrompt, parseDraftJson, findOutcomeByName,
-  hasDraftSource, wordCount, onBoard, boardCards, boardStageOf, touchDue, newManualFollowUp, theyGaveCallbackTiming, applyEmailHistory, emailedBy, fillPromptPlaceholders, DEFAULT_WRITING_INSTRUCTIONS, markSent, lastEmailTouchByContact, contactKeyOf, daysAgoLabel, greetingLine, thanksSentence, CLOSE_OUT_LINE, callWhenPhrase, groupOutcomes, NO_OUTCOME, looksLikeTranscript, draftBasis, type ApolloCall, type CallOutcomeFacet,
+  hasDraftSource, wordCount, undoApolloAutoSent, isColdInfo, canDraftFollowUp, buildColdInfoPrompt, templateColdInfo, maxWordsFor, onBoard, boardCards, boardStageOf, touchDue, newManualFollowUp, theyGaveCallbackTiming, applyEmailHistory, emailedBy, fillPromptPlaceholders, DEFAULT_WRITING_INSTRUCTIONS, markSent, lastEmailTouchByContact, contactKeyOf, daysAgoLabel, greetingLine, thanksSentence, CLOSE_OUT_LINE, callWhenPhrase, groupOutcomes, NO_OUTCOME, looksLikeTranscript, draftBasis, type ApolloCall, type CallOutcomeFacet,
 } from "../../src/lib/followups";
 
 let bad = 0;
@@ -167,9 +167,16 @@ console.log("\nEmail history (Apollo + Outlook)");
   chk("an email after the call marks it sent, dated from the first one after", h2.status === "sent" && h2.sentAt === after.at && h2.sentVia === "outlook" && h2.sentSubject === "solutions follow up", JSON.stringify(h2));
   chk("skipped rows are never auto-marked", applyEmailHistory({ ...call, status: "skipped" }, { checkedAt: "x", emails: [after], errors: [] }).status === "skipped");
   const who = emailedBy({ checkedAt: "x", emails: [later, after, before], errors: [] });
-  chk("emailedBy lists each person with counts and sources", who.length === 2 && who[0].by === "Jack Snellgrove" && who[0].count === 2 && who[0].sources.join() === "Outlook" && who[1].by === "Carly Parks" && who[1].sources.join() === "Apollo", JSON.stringify(who));
-  const touch = lastEmailTouchByContact([h1]).get(contactKeyOf(h1));
-  chk("history counts as a last email touchpoint", touch?.at === before.at && touch?.by === "Carly Parks" && touch?.source === "apollo", JSON.stringify(touch));
+  chk("emailedBy lists each person with counts and sources", who.length === 2 && who[0].by === "Jack Snellgrove" && who[0].count === 2 && who[0].sources.join() === "Outlook" && who[1].by === "Carly Parks" && who[1].sources.join() === "Apollo sequence", JSON.stringify(who));
+  chk("an Apollo sequence email never counts as a last follow-up email", !lastEmailTouchByContact([h1]).get(contactKeyOf(h1)));
+  const seqAfter = { at: "2026-12-02T16:22:00Z", subject: "microsoft solutions", by: "Jack Snellgrove", source: "apollo" as const };
+  chk("an Apollo email after the call does not mark the follow-up sent", applyEmailHistory(call, { checkedAt: "x", emails: [seqAfter], errors: [] }).status === "new");
+  const touch = lastEmailTouchByContact([applyEmailHistory(call, { checkedAt: "x", emails: [after, before], errors: [] })]).get(contactKeyOf(call));
+  const wrong = { ...call, status: "sent" as const, sentAt: "2026-12-03T10:00:00Z", sentSubject: "microsoft solutions", sentVia: "apollo" as const, draftBody: "Hi" };
+  const undone = undoApolloAutoSent(wrong);
+  chk("rows wrongly marked sent from Apollo go back to the queue", !!undone && undone.status === "drafted" && !undone.sentAt && !undone.sentVia && undoApolloAutoSent({ ...wrong, draftBody: undefined })?.status === "new");
+  chk("hand-marked and Outlook sends are left alone", undoApolloAutoSent({ ...wrong, sentVia: "manual" }) === null && undoApolloAutoSent({ ...wrong, sentVia: "outlook" }) === null);
+  chk("an Outlook email counts as the last follow-up email", touch?.at === after.at && touch?.source === "outlook", JSON.stringify(touch));
 }
 
 console.log("\nEditable prompt");
@@ -222,6 +229,34 @@ console.log("\nFollow-up board");
   const older = { ...sent, callId: "s0", callAt: "2026-10-01T10:00:00Z" };
   chk("one card per person, newest call wins", boardCards([older, sent, hand]).length === 2 && boardCards([older, sent]).find((c) => c.callId === "s1"));
   chk("hand-added card is marked manual with a unique id", hand.manual === true && hand.callId.startsWith("manual_") && hand.firstName === "Morgan");
+}
+
+console.log("\nLength and extra details");
+{
+  const ps = buildDraftPrompt({ ...f, draftLength: "short" }, "Jack");
+  const pd = buildDraftPrompt({ ...f, draftLength: "detailed", draftExtra: "Mention the Q1 kickoff they asked about." }, "Jack");
+  const pn = buildDraftPrompt(f, "Jack");
+  chk("short sets a 60 word cap", /Short, up to 60 words/.test(ps) && /60 words maximum/.test(ps), ps.slice(0, 0));
+  chk("detailed sets 130 and allows longer paragraphs", /Detailed, up to 130 words/.test(pd) && /three or four sentences/.test(pd));
+  chk("standard stays at 90 with no length block", /90 words maximum/.test(pn) && !/LENGTH FOR THIS DRAFT/.test(pn));
+  chk("extra details reach the prompt, labeled as from the rep", /EXTRA FROM JACK/.test(pd) && pd.includes("Q1 kickoff"));
+  chk("no extra block when empty", !/EXTRA FROM/.test(pn));
+  chk("checker uses the chosen length", maxWordsFor("short") === 60 && maxWordsFor("detailed") === 130 && maxWordsFor(undefined) === 90);
+  const long = "Hi Dana,\n\n" + Array(100).fill("word").join(" ") + "\n\nJack";
+  chk("100 words flagged on standard, fine on detailed", checkDraft("s", long, f).problems.some((x) => /max 90/.test(x)) && !checkDraft("s", long, { ...f, draftLength: "detailed" }).problems.some((x) => /words/.test(x)));
+  chk("template respects short", wordCount(templateDraft({ ...f, draftLength: "short" }, "Jack").body) <= wordCount(templateDraft(f, "Jack").body));
+}
+
+console.log("\nCold info email (Info Requested, no call notes)");
+{
+  const linkOnly = { ...f, summary: "Recording: https://app.trellus.ai/transcripts?id=abc", pastedNotes: "", outcomeLabel: "Info Requested " };
+  chk("Info Requested with no notes is a cold info email", isColdInfo(linkOnly) && canDraftFollowUp(linkOnly) && draftBasis(linkOnly) === "cold");
+  chk("other outcomes with no notes still need notes", !isColdInfo({ ...linkOnly, outcomeLabel: "Call Back Scheduled" }) && !canDraftFollowUp({ ...linkOnly, outcomeLabel: "Call Back Scheduled" }));
+  chk("Info Requested with real notes drafts from the call", !isColdInfo(f) && draftBasis(f) === "summary");
+  const cp = buildColdInfoPrompt(linkOnly, "Jack", new Date(2026, 11, 2));
+  chk("cold prompt: overview only, nothing invented, no meeting ask, always rules on", /asked for more information/.test(cp) && /Don't invent anything about the call/.test(cp) && /Don't suggest a call/.test(cp) && /No dashes or hyphens/.test(cp) && !/\{\{[a-z_]+\}\}/.test(cp));
+  const ct = templateColdInfo(linkOnly, "Jack", new Date(2026, 11, 2));
+  chk("cold template passes the checker and has no call claims", checkDraft(ct.subject, ct.body, linkOnly).problems.length === 0 && findBannedPhrases(ct.body, "").length === 0, checkDraft(ct.subject, ct.body, linkOnly).problems.join() + "|" + findBannedPhrases(ct.body, "").join());
 }
 
 console.log("\nTemplate draft (Jack's structure)");

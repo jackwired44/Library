@@ -40,6 +40,13 @@ import {
   applyEmailHistory,
   emailedBy,
   DEFAULT_WRITING_INSTRUCTIONS,
+  undoApolloAutoSent,
+  isColdInfo,
+  canDraftFollowUp,
+  buildColdInfoPrompt,
+  templateColdInfo,
+  DRAFT_LENGTHS,
+  type DraftLength,
   boardCards,
   touchDue,
   ALWAYS_RULES,
@@ -172,7 +179,17 @@ export default function FollowUps({ onMarkedSent }: Props) {
   const boardDue = boardList.filter((c) => touchDue(c, now)).length;
 
   useEffect(() => {
-    loadFollowUps().then(setRows).catch((e) => setLoadError(String(e?.message || e)));
+    loadFollowUps()
+      .then((loaded) => {
+        // Put back anything an Apollo sequence email wrongly marked sent.
+        const fixed = loaded.map((r) => {
+          const undone = undoApolloAutoSent(r);
+          if (undone) saveFollowUp(undone).catch(() => {});
+          return undone || r;
+        });
+        setRows(fixed);
+      })
+      .catch((e) => setLoadError(String(e?.message || e)));
     // Load the rep list up front so every rep (Carly included) is pickable
     // before the first pull. Quietly keeps the pinned reps if this fails.
     loadApolloUsers()
@@ -513,7 +530,11 @@ export default function FollowUps({ onMarkedSent }: Props) {
                   {(() => {
                     const t = touches.get(contactKeyOf(r));
                     const ever = emailedBy(r.emailHistory);
-                    if (!t) return <span className="fu-muted">{r.emailHistory ? "Never emailed" : "None sent"}</span>;
+                    if (!t) {
+                      const seq = (r.emailHistory?.emails || []).filter((e) => e.source === "apollo").length;
+                      if (seq) return <div className="fu-muted" title="Apollo sequence emails are cold steps, not follow-ups">No follow-up sent<div>{seq} sequence email{seq === 1 ? "" : "s"}</div></div>;
+                      return <span className="fu-muted">{r.emailHistory ? "Never emailed" : "None sent"}</span>;
+                    }
                     const tip = [
                       t.subject ? `Last subject: ${t.subject}` : "",
                       ever.length ? `Emailed by: ${ever.map((e) => `${e.by} (${e.count}, ${e.sources.join(" + ")})`).join("; ")}` : "",
@@ -535,7 +556,9 @@ export default function FollowUps({ onMarkedSent }: Props) {
                   {hasDraftSource(r) ? (
                     <div className="fu-clamp" title={draftSource(r)}>{draftSource(r)}</div>
                   ) : (
-                    <span className="status-pill warning">No call summary</span>
+                    isColdInfo(r)
+                      ? <span className="status-pill info" title="Info Requested with no call notes, so the draft is a cold info email">Cold info email</span>
+                      : <span className="status-pill warning">No call summary</span>
                   )}
                 </td>
                 <td><span className={`status-pill ${STATUS_META[r.status].cls}`}>{STATUS_META[r.status].label}</span></td>
@@ -584,7 +607,7 @@ export default function FollowUps({ onMarkedSent }: Props) {
                     <td>{r.company || "—"}</td>
                     <td style={{ whiteSpace: "nowrap" }}>{new Date(r.sentAt!).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })} <span className="fu-muted">· {daysAgoLabel(r.sentAt!, now)}</span></td>
                     <td>{r.sentSubject || r.draftSubject || <span className="fu-muted">—</span>}</td>
-                    <td style={{ whiteSpace: "nowrap" }}>{r.sentVia === "outlook" ? "Found in Outlook" : r.sentVia === "apollo" ? "Found in Apollo" : "Sent button"}</td>
+                    <td style={{ whiteSpace: "nowrap" }}>{r.sentVia === "outlook" ? "Found in Outlook" : "Sent button"}</td>
                     <td style={{ whiteSpace: "nowrap" }}>{fmtCall(r.callAt)}</td>
                   </tr>
                 ))}
@@ -761,14 +784,20 @@ function DraftPanel({
   const [body, setBody] = useState(row.draftBody || "");
   const [source, setSource] = useState<"ai" | "template" | undefined>(row.draftSource);
   const [pasted, setPasted] = useState(row.pastedNotes || "");
+  const [length, setLength] = useState<DraftLength>(row.draftLength || "standard");
+  const [extra, setExtra] = useState(row.draftExtra || "");
+  // What the draft on screen was written with, so changes can say "regenerate".
+  const [appliedSettings, setAppliedSettings] = useState(`${row.draftLength || "standard"}|${(row.draftExtra || "").trim()}`);
+  const settingsChanged = !!body && appliedSettings !== `${length}|${extra.trim()}`;
   const [busy, setBusy] = useState<null | "draft" | "outlook">(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [outlookLink, setOutlookLink] = useState<string | null>(row.outlookWebLink || null);
   const started = useRef(false);
 
-  const working: FollowUp = { ...row, pastedNotes: pasted };
-  const canDraft = hasDraftSource(working);
+  const working: FollowUp = { ...row, pastedNotes: pasted, draftLength: length, draftExtra: extra.trim() || undefined };
+  const canDraft = canDraftFollowUp(working);
+  const cold = isColdInfo(working);
   const pastedIsTranscript = looksLikeTranscript(pasted);
   const [basis, setBasis] = useState(row.draftBasis);
   // Pasted a transcript after the first draft was written from the summary.
@@ -776,7 +805,7 @@ function DraftPanel({
   const check = body ? checkDraft(subject, body, working) : null;
 
   function commit(patch: Partial<FollowUp>) {
-    onSave({ ...row, pastedNotes: pasted, draftSubject: subject, draftBody: body, draftSource: source, ...patch });
+    onSave({ ...row, pastedNotes: pasted, draftLength: length, draftExtra: extra.trim() || undefined, draftSubject: subject, draftBody: body, draftSource: source, ...patch });
   }
 
   async function generate(mode: "ai" | "template") {
@@ -790,7 +819,7 @@ function DraftPanel({
       const sample = await getSample();
       if (sample) {
         try {
-          const prompt = buildDraftPrompt(working, senderFirst, new Date(), instructions);
+          const prompt = cold ? buildColdInfoPrompt(working, senderFirst) : buildDraftPrompt(working, senderFirst, new Date(), instructions);
           out = parseDraftJson(await sample.json(prompt, { modelTier: "default", cache: false }));
           if (out) {
             const banned = findBannedPhrases(`${out.subject}\n${out.body}`, `${draftSource(working)}\n${working.summary}`);
@@ -819,17 +848,20 @@ function DraftPanel({
         setMsg("Claude drafting isn't available in this view, so this is the template draft.");
       }
     }
-    if (!out) out = templateDraft(working, senderFirst);
+    if (!out) out = cold ? templateColdInfo(working, senderFirst) : templateDraft(working, senderFirst);
     setSubject(out.subject);
     setBody(out.body);
     setSource(used);
-    const usedBasis = used === "template" && draftBasis(working) === "transcript"
+    const usedBasis = cold ? "cold" : used === "template" && draftBasis(working) === "transcript"
       ? (row.summary.trim() ? "summary" : undefined)
       : draftBasis(working) || undefined;
     setBasis(usedBasis);
+    setAppliedSettings(`${length}|${extra.trim()}`);
     onSave({
       ...row,
       pastedNotes: pasted,
+      draftLength: length,
+      draftExtra: extra.trim() || undefined,
       draftSubject: out.subject,
       draftBody: out.body,
       draftSource: used,
@@ -909,7 +941,7 @@ function DraftPanel({
           {row.leadNote && <p className="fu-muted"><strong>Apollo lead note</strong> (for you only, never used in the draft): {row.leadNote}</p>}
           <label className="fu-label" style={{ display: "block" }}>
             Paste the Trellus transcript or your own notes
-            <span className="fu-muted" style={{ fontWeight: 400 }}>
+            <span className="fu-muted" style={{ fontWeight: 400, display: "block" }}>
               {row.trellusUrl ? "Open the recording, copy its transcript and paste it here. " : ""}
               Whatever you paste is used instead of the summary above.
             </span>
@@ -924,11 +956,57 @@ function DraftPanel({
               style={{ width: "100%", height: "auto", marginTop: 4 }}
             />
           </label>
+          {cold && (
+            <div className="fu-note" role="status" style={{ marginTop: 6 }}>
+              No notes from this call, so this is written as a cold info email. Paste notes above to draft from the call instead.
+            </div>
+          )}
           {pasted.trim() && (
             <div className="fu-muted" style={{ fontSize: 12 }}>
               {pastedIsTranscript ? "Reads as a transcript, so the email will be written from what was said on the call." : "Reads as notes."}
             </div>
           )}
+        </section>
+
+        <section className="fu-settings" aria-label="Draft settings">
+          <div className="fu-settings-row">
+            <span className="fu-label" style={{ margin: 0 }}>Length</span>
+            <div className="seg" role="radiogroup" aria-label="Email length">
+              {DRAFT_LENGTHS.map((d) => (
+                <button
+                  key={d.key}
+                  type="button"
+                  role="radio"
+                  aria-checked={length === d.key}
+                  className={`seg-btn${length === d.key ? " active" : ""}`}
+                  title={d.hint}
+                  onClick={() => { setLength(d.key); commit({ draftLength: d.key }); }}
+                >
+                  {d.label}
+                </button>
+              ))}
+            </div>
+            <span className="fu-muted" style={{ fontSize: 12 }}>{DRAFT_LENGTHS.find((d) => d.key === length)?.hint}</span>
+          </div>
+          <label className="fu-label" style={{ display: "block", marginTop: 10 }}>
+            More details to work in <span className="fu-muted">(optional)</span>
+            <textarea
+              className="field"
+              rows={2}
+              value={extra}
+              onChange={(e) => setExtra(e.target.value)}
+              onBlur={() => commit({})}
+              placeholder="Anything to add: something you promised, a point they raised, who else to loop in"
+              aria-label="More details"
+              style={{ width: "100%", height: "auto", marginTop: 4 }}
+            />
+          </label>
+          {settingsChanged && (
+            <div className="fu-note" role="status" style={{ marginBottom: 0 }}>
+              Changed since this draft was written. Click {transcriptNotUsedYet ? "Redraft from transcript" : "Regenerate"} to apply.
+            </div>
+          )}
+          {extra.trim() && <div className="fu-muted" style={{ fontSize: 12 }}>Claude works these in. The Template button doesn't use them.</div>}
         </section>
 
         <section className="fu-email">
@@ -944,7 +1022,7 @@ function DraftPanel({
             <span>
               Body{" "}
               {source === "template" && <span className="status-pill neutral">Template draft</span>}
-              {source === "ai" && basis && <span className="status-pill info">{DRAFT_BASIS_LABEL[basis]}</span>}
+              {(source === "ai" || basis === "cold") && basis && <span className="status-pill info">{DRAFT_BASIS_LABEL[basis]}</span>}
             </span>
             <textarea
               className="field"

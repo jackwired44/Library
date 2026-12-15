@@ -173,3 +173,6 @@ textarea.field { padding: 8px 10px; resize: vertical; }
 .fu-addcard { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; padding: 12px; border: 1px solid var(--border, #dbe4e6); border-radius: 10px; margin-bottom: 12px; background: var(--surface, #fff); }
 @media (max-width: 900px) { .fu-board { grid-template-columns: repeat(4, 240px); } .fu-addcard { grid-template-columns: 1fr 1fr; } }
 .status-pill.danger { background: var(--danger-bg); color: var(--danger); }
+
+.fu-settings { margin: 14px 18px 0; }
+.fu-settings-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }

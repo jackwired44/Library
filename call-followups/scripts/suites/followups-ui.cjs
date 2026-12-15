@@ -110,7 +110,7 @@ const MOCK = () => {
   ok('disposition defaulted to Info Requested', /^Info Requested/.test(await page.locator('button[aria-label="Dispositions"]').innerText()));
   ok('shows the two Info Requested leads', /Dana Reed/.test(t) && /Priya Shah/.test(t), t.slice(0, 600));
   ok('excludes No Answer and out-of-range calls', !/Omar Lee/.test(t) && !/Old Lead/.test(t));
-  ok('link-only call flagged No call summary', /No call summary/.test(t));
+  ok('Info Requested with no call notes is marked Cold info email', /Cold info email/.test(t) && !/No call summary/.test(t));
   ok('recording link present', await page.locator('a:has-text("Recording ↗")').count() === 2);
   await sleep(800);
   t = await page.locator('main').innerText();
@@ -184,7 +184,16 @@ const MOCK = () => {
   await sleep(200);
   ok('panel recognises the transcript', /Reads as a transcript/.test(await page.locator('.fu-drawer').innerText()));
   ok('button offers to redraft from the transcript', await page.locator('.fu-drawer button:has-text("Redraft from transcript")').count() === 1);
+  // Length and extra details
+  await page.click('.fu-drawer button[role="radio"]:has-text("Detailed")'); await sleep(150);
+  await page.fill('textarea[aria-label="More details"]', 'Mention the Q1 kickoff they asked about.');
+  ok('changing length or details asks for a regenerate', /Changed since this draft was written/.test(await page.locator('.fu-drawer').innerText()));
   await page.click('.fu-drawer button:has-text("Redraft from transcript")'); await sleep(900);
+  {
+    const lp = await page.evaluate(() => window.__prompt || '');
+    ok('regenerate sends the chosen length and the extra details', /Detailed, up to 130 words/.test(lp) && /Q1 kickoff/.test(lp), lp.slice(-400));
+    ok('nudge clears after regenerating', !/Changed since this draft was written/.test(await page.locator('.fu-drawer').innerText()));
+  }
   const tprompt = await page.evaluate(() => window.__prompt || '');
   ok('redraft sent the transcript to Claude', /CALL TRANSCRIPT/.test(tprompt) && /three warehouses/.test(tprompt));
   ok('draft now says it came from the transcript', /Drafted from the transcript/.test(await page.locator('.fu-drawer').innerText()));
@@ -197,9 +206,17 @@ const MOCK = () => {
   t = await page.locator('main').innerText();
   ok('row shows Drafted and Open draft', /Drafted/.test(t) && /Open draft/.test(t));
 
-  // No-summary row: paste notes, then template draft.
-  await page.locator('tr', { hasText: 'Priya Shah' }).locator('button:has-text("Draft")').click(); await sleep(600);
-  ok('no-summary row asks for notes instead of drafting', (await page.locator('textarea[aria-label="Body"]').inputValue()) === '');
+  // Info Requested with no notes: drafts a cold info email straight away.
+  await page.locator('tr', { hasText: 'Priya Shah' }).locator('button:has-text("Draft")').click(); await sleep(900);
+  {
+    const cp = await page.evaluate(() => window.__prompt || '');
+    const dt = await page.locator('.fu-drawer').innerText();
+    ok('no-notes Info Requested drafts a cold info email', /short cold introduction/.test(cp) && /asked for more information/.test(cp) && /Priya/.test(cp), cp.slice(0, 300));
+    ok('panel says it is a cold info email', /written as a cold info email/.test(dt) && /Cold info email \(no call notes\)/.test(dt), dt.slice(0, 400));
+    await page.click('.fu-drawer button:has-text("Template")'); await sleep(400);
+    const ct = await page.locator('textarea[aria-label="Body"]').inputValue();
+    ok('cold template is a plain overview with no invented call details', /^Hi Priya,/.test(ct) && /overview of Wired CIO you asked for/.test(ct) && !/[-–—]/.test(ct), ct);
+  }
   await page.locator('.fu-source textarea').fill('Priya wants pricing for Business Central for 25 users. She asked us to send a quote next week.');
   await page.click('.fu-drawer button:has-text("Template")'); await sleep(500);
   const tb = await page.locator('textarea[aria-label="Body"]').inputValue();
@@ -210,7 +227,10 @@ const MOCK = () => {
   ok('sent row hidden by default', !/Priya Shah/.test(await page.locator('.table-card').first().innerText()));
   ok('sent today counter ticks up', /1 sent today/.test(t), t.slice(0, 300));
   ok('undo offered after marking sent', /Marked Priya Shah as sent/.test(t));
-  ok('Dana shows Carly emailed her from Apollo', /Carly/.test(await page.locator('tr', { hasText: 'Dana Reed' }).innerText()) && /Apollo/.test(await page.locator('tr', { hasText: 'Dana Reed' }).innerText()));
+  {
+    const dr = await page.locator('tr', { hasText: 'Dana Reed' }).innerText();
+    ok('Apollo sequence email is not a follow-up: Dana reads No follow-up sent, 1 sequence email', /No follow-up sent/.test(dr) && /1 sequence email/.test(dr), dr);
+  }
 
   // Persistence across reload
   await page.reload(); await sleep(900);

@@ -284,7 +284,20 @@ export interface FollowUp {
   nextTouchAt?: string; // YYYY-MM-DD, local
   boardNote?: string;
   manual?: boolean; // added by hand, not from an Apollo call
+
+  // Per-draft controls in the draft panel (Jack: "add more details and the
+  // length of the email being drafted").
+  draftLength?: DraftLength;
+  draftExtra?: string; // extra points from the rep to work in
 }
+
+export type DraftLength = "short" | "standard" | "detailed";
+export const DRAFT_LENGTHS: { key: DraftLength; label: string; maxWords: number; hint: string }[] = [
+  { key: "short", label: "Short", maxWords: 60, hint: "about 60 words" },
+  { key: "standard", label: "Standard", maxWords: 90, hint: "about 90 words" },
+  { key: "detailed", label: "Detailed", maxWords: 130, hint: "about 130 words" },
+];
+export const maxWordsFor = (len?: DraftLength) => DRAFT_LENGTHS.find((d) => d.key === len)?.maxWords ?? MAX_WORDS;
 
 export type BoardStage = "waiting" | "next" | "replied" | "closed";
 export const BOARD_STAGES: { key: BoardStage; label: string; hint: string }[] = [
@@ -338,6 +351,7 @@ const STICKY: (keyof FollowUp)[] = [
   "status", "pastedNotes", "draftSubject", "draftBody", "draftSource", "draftBasis",
   "draftedAt", "outlookDraftId", "outlookWebLink", "sentAt", "sentSubject", "sentVia", "emailHistory",
   "boardStage", "nextTouchAt", "boardNote", "manual",
+  "draftLength", "draftExtra",
 ];
 
 // A refresh updates what Apollo knows (summary, contact details, call
@@ -362,13 +376,17 @@ export interface EmailTouch {
 // have been sent to them in total. Only Sent counts (not drafted/skipped).
 export function lastEmailTouchByContact(rows: FollowUp[]): Map<string, EmailTouch> {
   const out = new Map<string, EmailTouch>();
-  // Emails found in Apollo/Outlook count as touchpoints too.
+  // Emails found in Outlook count as follow-up touchpoints too. Apollo
+  // emails are cold sequence steps, not follow-ups, so they never count here
+  // (Jack: "if from apollo thats a cold email apart of the sequence, does
+  // not count"). They still show in the person's history.
   for (const r of rows) {
-    const newest = r.emailHistory?.emails[0];
+    const outlook = (r.emailHistory?.emails || []).filter((e) => e.source === "outlook");
+    const newest = outlook[0];
     if (!newest) continue;
     const k = contactKeyOf(r);
     const prev = out.get(k);
-    if (!prev || newest.at > prev.at) out.set(k, { at: newest.at, subject: newest.subject, callId: r.callId, count: Math.max(prev?.count || 0, r.emailHistory!.emails.length), by: newest.by, source: newest.source });
+    if (!prev || newest.at > prev.at) out.set(k, { at: newest.at, subject: newest.subject, callId: r.callId, count: Math.max(prev?.count || 0, outlook.length), by: newest.by, source: "outlook" });
   }
   for (const r of rows) {
     if (r.status !== "sent" || !r.sentAt || isNaN(new Date(r.sentAt).getTime())) continue;
@@ -408,10 +426,22 @@ export function applyEmailHistory(r: FollowUp, h: EmailHistory): FollowUp {
   const next: FollowUp = { ...r, emailHistory: h };
   if (r.status === "sent" || r.status === "skipped") return next;
   const callMs = Date.parse(r.callAt);
-  const after = h.emails.filter((e) => Number.isFinite(callMs) && Date.parse(e.at) >= callMs);
+  // Only an Outlook email counts as the follow-up. An Apollo email after the
+  // call is the next cold sequence step, not a reply to the conversation.
+  const after = h.emails.filter((e) => e.source === "outlook" && Number.isFinite(callMs) && Date.parse(e.at) >= callMs);
   if (!after.length) return next;
   const first = after[after.length - 1]; // earliest email after the call
   return { ...next, status: "sent", sentAt: first.at, sentSubject: first.subject, sentVia: first.source };
+}
+
+// One-time cleanup: before Dec 15, 2026 an Apollo sequence email after the
+// call auto-marked the follow-up sent. Those were cold sequence steps, not
+// follow-ups (Jack, with the seven rows that showed "Found in Apollo"), so
+// put them back in the queue. A follow-up marked sent by hand or found in
+// Outlook is left alone.
+export function undoApolloAutoSent(r: FollowUp): FollowUp | null {
+  if (r.status !== "sent" || r.sentVia !== "apollo") return null;
+  return { ...r, status: r.draftBody ? "drafted" : "new", sentAt: undefined, sentSubject: undefined, sentVia: undefined };
 }
 
 // Everyone who has ever emailed them, with a count per person and source.
@@ -421,7 +451,7 @@ export function emailedBy(h: EmailHistory | undefined): { by: string; count: num
     const k = e.by.toLowerCase();
     const cur = m.get(k) || { by: e.by, count: 0, sources: new Set<string>(), lastAt: e.at };
     cur.count++;
-    cur.sources.add(e.source === "apollo" ? "Apollo" : "Outlook");
+    cur.sources.add(e.source === "apollo" ? "Apollo sequence" : "Outlook");
     if (e.at > cur.lastAt) cur.lastAt = e.at;
     m.set(k, cur);
   }
@@ -524,7 +554,7 @@ export const hasDraftSource = (f: FollowUp) => draftSource(f).length > 0;
 // A pasted Trellus transcript reads very differently from a few notes:
 // long, and speaker-by-speaker ("Jack: …", "00:41 Neil: …"). Detected so
 // the prompt can treat it as a raw conversation to read, not as notes.
-export type DraftBasis = "transcript" | "notes" | "summary";
+export type DraftBasis = "transcript" | "notes" | "summary" | "cold";
 
 export function looksLikeTranscript(text: string): boolean {
   const t = (text || "").trim();
@@ -536,14 +566,23 @@ export function looksLikeTranscript(text: string): boolean {
 
 export function draftBasis(f: FollowUp): DraftBasis | null {
   const pasted = (f.pastedNotes || "").trim();
-  if (pasted) return looksLikeTranscript(pasted) ? "transcript" : "notes";
-  return f.summary.trim() ? "summary" : null;
+  if (stripLinks(pasted).length >= 15) return looksLikeTranscript(pasted) ? "transcript" : "notes";
+  if (stripLinks(f.summary).length >= 15) return "summary";
+  return isColdInfo(f) ? "cold" : null;
 }
+
+// Info Requested with nothing from the call to draft from means Jack wants
+// to send a cold info email (Jack: "if i select info requested and theres no
+// call tied to it that means i want to send a cold email").
+export const isInfoRequested = (f: FollowUp) => /\binfo(?:rmation)?\b/i.test(f.outcomeLabel || "");
+export const isColdInfo = (f: FollowUp) => !hasDraftSource(f) && isInfoRequested(f);
+export const canDraftFollowUp = (f: FollowUp) => hasDraftSource(f) || isColdInfo(f);
 
 export const DRAFT_BASIS_LABEL: Record<DraftBasis, string> = {
   transcript: "Drafted from the transcript",
   notes: "Drafted from your notes",
   summary: "Drafted from the call summary",
+  cold: "Cold info email (no call notes)",
 };
 
 // Long enough for a 30+ minute call; anything past it is almost always
@@ -687,9 +726,12 @@ export function checkDraft(subject: string, body: string, f: FollowUp): DraftChe
   const hasUrl = /https?:\/\/|www\./i.test(body);
   if (banned.length) problems.push(`Avoid: ${banned.join(", ")}`);
   if (hasUrl) problems.push("Has a link");
-  if (words > MAX_WORDS) problems.push(`${words} words (max ${MAX_WORDS})`);
+  const max = maxWordsFor(f.draftLength);
+  if (words > max) problems.push(`${words} words (max ${max})`);
   const blocks = body.trim().split(/\n{2,}/).length;
-  if (blocks > 4) problems.push(`${blocks - 2} paragraphs (keep it to two)`);
+  // A cold info email has its closing line on its own, like Jack's cold emails.
+  const maxBlocks = isColdInfo(f) ? 5 : 4;
+  if (blocks > maxBlocks) problems.push(`${blocks - 2} paragraphs (keep it to ${maxBlocks - 2})`);
   if (f.firstName && !body.includes(f.firstName)) problems.push(`Doesn't greet ${f.firstName} by name`);
   if (!subject.trim()) problems.push("No subject");
   return { words, banned, hasUrl, problems };
@@ -799,7 +841,7 @@ export function buildDraftPrompt(f: FollowUp, senderFirstName: string, now: Date
     greeting: greetingLine(greetingName),
     thanks: thanksSentence(when),
     close_out: CLOSE_OUT_LINE,
-    max_words: String(MAX_WORDS),
+    max_words: String(maxWordsFor(f.draftLength)),
   };
   const editable = fillPromptPlaceholders((instructions || "").trim() || DEFAULT_WRITING_INSTRUCTIONS, vars);
   const source = transcript
@@ -815,6 +857,18 @@ export function buildDraftPrompt(f: FollowUp, senderFirstName: string, now: Date
     `TODAY IS ${longDate(now)}. The call was ${callDate} ("${when || "recently"}").`,
     ``,
     editable,
+    ...(f.draftLength === "detailed"
+      ? [``, `LENGTH FOR THIS DRAFT: Detailed, up to ${maxWordsFor("detailed")} words. Keep two paragraphs, but each can run three or four sentences so the recap and next steps carry more of the specifics from the call.`]
+      : f.draftLength === "short"
+      ? [``, `LENGTH FOR THIS DRAFT: Short, up to ${maxWordsFor("short")} words. Two very short paragraphs: the thanks and the one thing that mattered most, then the next step.`]
+      : []),
+    ...((f.draftExtra || "").trim()
+      ? [
+          ``,
+          `EXTRA FROM ${(senderFirstName || "THE REP").toUpperCase()} (work these in naturally, they come from the rep and are true; everything in ALWAYS still applies):`,
+          (f.draftExtra || "").trim().slice(0, 2000),
+        ]
+      : []),
     ``,
     `ALWAYS (these override anything above):`,
     ...ALWAYS_RULES,
@@ -832,6 +886,67 @@ export function buildDraftPrompt(f: FollowUp, senderFirstName: string, now: Date
     ``,
     `Respond with ONLY a JSON object: {"subject": "...", "body": "..."} where body uses \\n\\n between paragraphs.`,
   ].filter((l): l is string => l !== null).join("\n");
+}
+
+export const COLD_INFO_INSTRUCTIONS = [
+  `You're {{sender}} from Wired CIO, a Microsoft Solutions Partner that works only with small and midsize businesses. Wired CIO is one partner across the Microsoft platform, from Microsoft 365 and day to day IT support to the business applications and cloud platforms a company runs on, backed by managed support.`,
+  ``,
+  `On a call {{when}}, {{first_name}} asked for more information. There are no notes on anything else that was said, so write a short cold introduction that sends it.`,
+  ``,
+  `Structure.`,
+  `- Greeting on its own line, exactly: "{{greeting}}"`,
+  `- Paragraph 1, two short sentences. Thank them for taking your call {{when}}, then say this is the quick overview of Wired CIO they asked for.`,
+  `- Paragraph 2, two sentences. A plain, high level overview of what we do as one partner across the Microsoft platform, written for the kind of company they are (from their title, company and industry only), and what that means for them.`,
+  `- One closing line on its own: feel free to reach out if it looks worth a conversation. A statement, not a question.`,
+  `- Sign off with just "{{sender}}" on its own line.`,
+  ``,
+  `Writing rules.`,
+  `(1) {{max_words}} words maximum for the whole email.`,
+  `(2) Don't invent anything about the call. No pains, systems, dates, budgets or next steps. The only thing known is that they asked for information.`,
+  `(3) Don't name or assume a platform they use. Don't list Microsoft products.`,
+  `(4) Write the way a real person types a quick email. Vary sentence length.`,
+  `(5) No lists of three. No "whether it's X, Y, or Z." No "not just X but Y."`,
+  `(6) Say Wired CIO once, in paragraph 1. After that say "we."`,
+  `(7) Don't suggest a call, a meeting or a time.`,
+  `(8) Subject, 2 to 4 words, all lowercase, e.g. "wired cio overview" or "the info you asked for".`,
+].join("\n");
+
+export function buildColdInfoPrompt(f: FollowUp, senderFirstName: string, now: Date = new Date()): string {
+  const when = callWhenPhrase(f.callAt, now);
+  const vars: Record<string, string> = {
+    first_name: f.firstName || "they",
+    when: when || "recently",
+    sender: senderFirstName || "Jack",
+    greeting: greetingLine(f.firstName),
+    max_words: String(Math.min(maxWordsFor(f.draftLength), 90)),
+  };
+  return [
+    fillPromptPlaceholders(COLD_INFO_INSTRUCTIONS, vars),
+    ...(f.draftLength === "short" ? [``, `LENGTH FOR THIS DRAFT: Short, up to ${maxWordsFor("short")} words.`] : []),
+    ...((f.draftExtra || "").trim()
+      ? [``, `EXTRA FROM ${(senderFirstName || "THE REP").toUpperCase()} (work these in naturally, they come from the rep and are true):`, (f.draftExtra || "").trim().slice(0, 2000)]
+      : []),
+    ``,
+    `ALWAYS (these override anything above):`,
+    ...ALWAYS_RULES,
+    ``,
+    `TODAY IS ${longDate(now)}.`,
+    `THEM: ${f.name || "unknown"}${f.title ? `, ${f.title}` : ""}${f.company ? ` at ${f.company}` : ""}.`,
+    ``,
+    `Respond with ONLY a JSON object: {"subject": "...", "body": "..."} where body uses \\n\\n between paragraphs.`,
+  ].join("\n");
+}
+
+export function templateColdInfo(f: FollowUp, senderFirstName: string, now: Date = new Date()): { subject: string; body: string } {
+  const when = callWhenPhrase(f.callAt, now);
+  const body = [
+    greetingLine(f.firstName),
+    `Thanks for taking my call${when ? ` ${when}` : ""}. Here's the quick overview of Wired CIO you asked for.`,
+    `We're a Microsoft partner for small and midsize businesses, covering day to day IT support along with the business applications and cloud platforms a company runs on. Having one team across all of it means one place to go when something comes up.`,
+    `If it looks worth a conversation, feel free to reach out.`,
+    senderFirstName || "",
+  ].filter(Boolean).join("\n\n");
+  return { subject: "wired cio overview", body: stripDashes(body) };
 }
 
 export function parseDraftJson(raw: unknown): { subject: string; body: string } | null {
@@ -972,7 +1087,8 @@ export function templateDraft(f: FollowUp, senderFirstName: string, now: Date = 
     [painList, stepList], [painList.slice(0, 1), stepList], [painList.slice(0, 1), stepList.slice(0, 1)], [[], stepList.slice(0, 1)],
   ];
   let body = build(painList, stepList);
-  for (const [pl, sl] of attempts) { body = build(pl, sl); if (wordCount(body) <= MAX_WORDS) break; }
+  const maxW = maxWordsFor(f.draftLength);
+  for (const [pl, sl] of attempts) { body = build(pl, sl); if (wordCount(body) <= maxW) break; }
   return { subject: stripDashes(subject), body };
 }
 
