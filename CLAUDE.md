@@ -10349,3 +10349,66 @@ there was one.
 Regression: apollo-push 33/33, list-folders-live 35/35, list-apollo-live
 56/56, month-lists-live 22/22, list-delete-live 9/9, campaign-lists-live
 11/11.
+
+### 2026-12-15: the live Apollo grant, read rather than remembered (V140)
+
+Per Jack, approving the republish: **"yes push"**. Published **Version 140**
+with `apollo_labels_index` + `apollo_labels_add_entity_ids_to_label_names`
+added, so the list→Apollo-list push works on the live link.
+
+**Reading the artifact's stored declaration corrected this file.** The
+2026-10-27 note said the live set was "downloads + 13 Apollo tools" and then
+listed the wrong thirteen. The REAL stored set, read off the service:
+
+```
+people_match · people_bulk_match · organizations_enrich ·
+organizations_bulk_enrich · emailer_campaigns_search ·
+email_accounts_index · analytics_sync_report · tasks_search ·
+contacts_search · users_search · website_visitors_domain_aggregates ·
+phone_calls_search · emailer_messages_search
+```
+
+**Four things this file claims work live, and do NOT**, because their tool
+is not in the grant. All of them work in the repo bundle run locally; only
+the published page is affected:
+- **`apollo_contacts_update`** — so the push panel's *names & notes* half
+  reports the tool as missing. Only the list-add half is live. (This file's
+  12/04 and 12/15 entries both said it was granted. It is not.)
+- **`apollo_emailer_campaigns_show`** — the Prompts sync cannot read a
+  sequence's steps.
+- **`emailer_campaigns_add_contact_ids`** and
+  **`remove_or_stop_contact_ids`** — the Sequence Scanner's Recycle push,
+  Fresh-check Remove and Finish. `duplicate_contacts_merge` is absent too.
+- **`sample`** is not declared, so Ask for leads uses the built-in reader
+  rather than Claude. Known since 10-21; restated because the publish warns
+  about it every time.
+
+**Nothing was added beyond the two Jack named in that turn.** Adding any of
+the above is a separate access change and needs his word, per 2026-12-02.
+
+**Never restate this list from memory again** — read the artifact and use
+its `<artifact-stored-declaration>`. A republish must carry the FULL set or
+the rest is silently revoked.
+
+### 2026-12-15: pick the exact Apollo list, don't type it
+
+Per Jack: **"i want to go into list select the list here and then click push
+and upload and select the exact csv i want to push it to."**
+
+- **"📋 Pick from my Apollo lists"** calls `loadApolloLists()` (read-only)
+  and swaps the typed name for a dropdown naming each list and its size.
+  The list matching this platform list's own name is pre-selected, since
+  9/10 match.
+- **Picking confirms the target by construction**, which is a stronger
+  version of the exact-name guard than "Find it" ever was: a typo cannot
+  reach the push at all. The typed box plus Find it remains as the fallback
+  before the lists are loaded (and for anyone whose grant lacks
+  `labels_index`).
+- The row menu item reads **"⬆ Push & upload to Apollo"**, matching the
+  words he used for the flow.
+
+`list-to-apollo-live` 27 → 32. **One assertion re-pointed, not loosened**:
+the "Find it" click before "the real list is found" is gone, because
+selecting from the real index is what confirms it now — the assertion
+itself (the panel states the real list and its real size before anything
+can be pushed) is unchanged, with five new checks beside it.
