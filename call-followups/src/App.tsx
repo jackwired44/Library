@@ -1,5 +1,10 @@
 import { useEffect, useState } from "react";
 import FollowUps from "./components/FollowUps";
+import QuickDraft from "./components/QuickDraft";
+
+// Built twice: the full tool, and a one-box "drop the link, draft the
+// email" page (VITE_QUICK=1, npm run build:quick).
+const QUICK = import.meta.env.VITE_QUICK === "1";
 import { storageMode } from "./lib/store";
 import { checkAccess, connectionStatus, checkConnectionHealth, type AccessCheck, type ConnHealth } from "./lib/apolloCalls";
 
@@ -55,7 +60,7 @@ export default function App() {
       <header className="topbar">
         <div className="topbar-brand">
           <span className="brand-mark" aria-hidden="true">W</span>
-          <span className="topbar-name">Call Follow-ups</span>
+          <span className="topbar-name">{QUICK ? "Quick Follow-up" : "Call Follow-ups"}</span>
           <span className="topbar-sub">Wired CIO</span>
         </div>
         <div className="topbar-right">
@@ -69,7 +74,7 @@ export default function App() {
       </header>
       <main className="main">
         {access?.status === "ok" ? (
-          <FollowUps />
+          QUICK ? <QuickDraft senderFirst={(access.user.name || "").split(/\s+/)[0] || ""} /> : <FollowUps />
         ) : (
           <div className="fu-gate">
             {!access && <p>Checking who you are…</p>}

@@ -907,7 +907,7 @@ function DispositionPicker({
 
 /* ------------------------------------------------------------------ */
 
-function DraftPanel({
+export function DraftPanel({
   row,
   senderFirst,
   instructions,

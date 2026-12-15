@@ -7,6 +7,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "build:quick": "tsc --noEmit && VITE_QUICK=1 vite build --outDir dist-quick",
     "preview": "vite preview --port 4174",
     "typecheck": "tsc --noEmit",
     "test:unit": "node scripts/suites/followups.cjs",
