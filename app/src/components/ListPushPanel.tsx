@@ -13,23 +13,35 @@
  * Nothing happens on open, and nothing is written until the second click.
  */
 import { useState } from "react";
-import { previewPush, applyPush, hasChange, type PushPlan, type PushProgress, type PushResult } from "../lib/apolloPush";
+import { previewPush, applyPush, hasChange, splitForListPush, apolloListExists, addToApolloList,
+  type PushPlan, type PushProgress, type PushResult, type ApolloListInfo } from "../lib/apolloPush";
 import { confirmAction } from "../lib/confirmBox";
+import { downloadBlob, toCSV } from "../lib/csv";
+import { EXPORT_LABELS } from "../lib/detection";
+import { listRowForLead } from "./ApolloStatus";
 import type { StoredLead } from "../lib/leadStore";
 
 const cut = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
 
-export default function ListPushPanel({ listName, leads, onClose }: {
+export default function ListPushPanel({ listName, leads, onClose, notesOnly }: {
   listName: string;
   leads: StoredLead[];
   onClose: () => void;
+  /** "Push all of them to update notes" — the Apollo-list half is hidden,
+   *  because a bulk run across every list has no single target list. */
+  notesOnly?: boolean;
 }) {
   const [plans, setPlans] = useState<PushPlan[] | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
-  const [busy, setBusy] = useState<"" | "preview" | "push">("");
+  const [busy, setBusy] = useState<"" | "preview" | "push" | "list">("");
   const [prog, setProg] = useState<PushProgress | null>(null);
   const [err, setErr] = useState("");
   const [results, setResults] = useState<PushResult[] | null>(null);
+  // Per Jack 2026-12-15: "9/10 times the list name here is the apollo name",
+  // so the target defaults to this list's own name and is editable.
+  const [target, setTarget] = useState(listName);
+  const [found, setFound] = useState<ApolloListInfo | null | "none">(null);
+  const [addNote, setAddNote] = useState("");
 
   const changed = (plans ?? []).filter(hasChange);
   const chosen = changed.filter((p) => picked.has(p.key));
@@ -67,6 +79,51 @@ export default function ListPushPanel({ listName, leads, onClose }: {
     } finally { setBusy(""); }
   }
 
+  /** Apollo CREATES a list it has never seen, so a typo would quietly make
+   *  a second one. Nothing is pushed until the real index confirms it. */
+  async function checkList() {
+    setBusy("list"); setErr(""); setAddNote("");
+    try { setFound((await apolloListExists(target)) ?? "none"); }
+    catch (e) { setErr(e instanceof Error ? e.message : String(e)); setFound(null); }
+    finally { setBusy(""); }
+  }
+
+  /** A CSV of only the leads Apollo has never seen — the other half of the
+   *  split. Imported into the SAME Apollo list, it adds exactly those, so
+   *  the whole list never goes through import a second time. */
+  async function downloadMissing() {
+    const want = new Set((split?.missing ?? []).map((p) => p.key));
+    const rows = leads.filter((l) => want.has(l.key)).map((l) => listRowForLead(l, null));
+    if (!rows.length) return;
+    const name = `${(target.trim() || listName).replace(/[^\w .-]+/g, " ").trim()} — not in Apollo.csv`;
+    await downloadBlob(toCSV(rows, EXPORT_LABELS), name);
+  }
+
+  async function runAddToList() {
+    if (!plans || typeof found !== "object" || !found) return;
+    const { addable, missing } = splitForListPush(plans);
+    if (!addable.length) return;
+    const ok = await confirmAction(
+      `Add ${addable.length} contact${addable.length === 1 ? "" : "s"} to the Apollo list "${found.name}"?\n\n` +
+      `It holds ${found.count.toLocaleString()} today. Nobody is created and no contact field changes — anyone already ` +
+      `on the list is skipped by Apollo, so this cannot duplicate them.` +
+      (missing.length ? `\n\n${missing.length} of this list aren't in Apollo at all and can't be added this way; they still need the CSV.` : ""),
+    );
+    if (!ok) return;
+    setBusy("list"); setErr("");
+    try {
+      const r = await addToApolloList({ plans: addable, listName: found.name });
+      setAddNote(
+        r.errors.length
+          ? `Added ${r.added} to "${found.name}", ${r.errors.length} call(s) failed: ${r.errors[0]}`
+          : `Added ${r.added} to "${found.name}".${missing.length ? ` ${missing.length} still need the CSV.` : ""}`,
+      );
+    } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
+    finally { setBusy(""); }
+  }
+
+  const split = plans ? splitForListPush(plans) : null;
+
   const toggle = (k: string) => setPicked((prev) => { const n = new Set(prev); if (n.has(k)) n.delete(k); else n.add(k); return n; });
 
   return (
@@ -93,6 +150,62 @@ export default function ListPushPanel({ listName, leads, onClose }: {
         </button>
         {busy && prog && <span className="muted" style={{ fontSize: 12.5 }}>{prog.done} of {prog.total}…</span>}
       </div>
+
+      {plans && !notesOnly && (
+        <div style={{ marginTop: 10, paddingTop: 10, borderTop: "1px solid var(--border)" }}>
+          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+            <b style={{ fontSize: 13 }}>⬆ Add to an Apollo list</b>
+            <span className="muted" style={{ fontSize: 12.5, width: "100%" }}>
+              Adds the {split?.addable.length ?? 0} contact{(split?.addable.length ?? 0) === 1 ? "" : "s"} Apollo already
+              has straight onto the list, instead of re-importing the CSV. Nobody is created, no field changes, and
+              anyone already on the list is skipped by Apollo — so it can't duplicate them the way a re-import does.
+            </span>
+            <input value={target} onChange={(e) => { setTarget(e.target.value); setFound(null); setAddNote(""); }}
+              aria-label="Apollo list name" placeholder="Apollo list name"
+              style={{ minWidth: 240 }} />
+            <button className="btn btn-sm btn-secondary" onClick={checkList} disabled={!!busy || !target.trim()}
+              aria-label="Find this Apollo list"
+              title="Looks the name up in your Apollo lists. Nothing is written.">
+              {busy === "list" ? "Checking…" : "Find it"}
+            </button>
+            <button className="btn btn-sm btn-primary" onClick={runAddToList}
+              disabled={!!busy || typeof found !== "object" || !found || !split?.addable.length}
+              aria-label={`Add ${listName} to the Apollo list`}
+              title={typeof found === "object" && found ? `Adds them to "${found.name}"` : "Find the Apollo list first"}>
+              Add {split?.addable.length ?? 0} to Apollo list
+            </button>
+          </div>
+          {found === "none" && (
+            <div style={{ color: "#B5443B", fontSize: 12.5, marginTop: 6 }}>
+              No Apollo list is named "{target}". Check the spelling — this will not create a new one for you.
+            </div>
+          )}
+          {typeof found === "object" && found && (
+            <div className="muted" style={{ fontSize: 12.5, marginTop: 6 }}>
+              Found "{found.name}" — {found.count.toLocaleString()} contact{found.count === 1 ? "" : "s"} today.{" "}
+              {found.url && <a href={found.url} target="_blank" rel="noreferrer">Open in Apollo ↗</a>}
+            </div>
+          )}
+          {!!split?.missing.length && (
+            <div className="muted" style={{ fontSize: 12.5, marginTop: 6, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+              <span>
+                {split.missing.length} of this list {split.missing.length === 1 ? "isn't" : "aren't"} in Apollo at all,
+                so they can't be added this way — adding them would mean creating them. They still need a CSV, but only
+                these, not the whole list again.
+              </span>
+              {/* Per Jack 2026-12-15, on 164 freshly scanned leads that were
+                  not on the November Dynamics list: the ones Apollo already
+                  has get pushed, and the rest should come out as a SMALL
+                  import file rather than re-importing the whole list. */}
+              <button className="btn btn-sm btn-secondary" onClick={downloadMissing} disabled={!!busy}
+                aria-label="Download the ones Apollo does not have">
+                ⬇ Download these {split.missing.length}
+              </button>
+            </div>
+          )}
+          {addNote && <div style={{ fontSize: 12.5, marginTop: 6 }}>{addNote}</div>}
+        </div>
+      )}
 
       {!leads.length && <div className="muted" style={{ fontSize: 12.5, marginTop: 8 }}>None of this list's rows are saved in All leads, so there is nothing to push from.</div>}
       {err && <div style={{ color: "#B5443B", fontSize: 12.5, marginTop: 8 }}>{err}</div>}

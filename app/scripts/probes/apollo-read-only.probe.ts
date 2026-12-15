@@ -72,13 +72,31 @@ ok("the normal handle still blocks the scanner writes", r2?.code === "write_bloc
 // REPLACE the contact's Apollo lists.
 {
   const src = srcFile("lib/apolloPush.ts");
-  ok("the push never sends label_names", !/\blabel_names\s*[:=]/.test(src),
+  // 2026-12-15, RE-POINTED and scoped, not loosened. This was a file-wide
+  // "label_names appears nowhere" grep. The file now also holds
+  // addToApolloList, where label_names IS the payload — on labels_add, a
+  // different tool that ADDS a contact to a list and changes no contact
+  // field. The hazard was only ever label_names on contacts_update, which
+  // REPLACES the contact's lists, so that is what is checked now: the
+  // contacts_update half of the file, by itself.
+  const addAt = src.indexOf("export async function addToApolloList");
+  ok("the list-add path is where it should be", addAt > 0);
+  const updateHalf = src.slice(0, addAt > 0 ? addAt : src.length);
+  ok("the contacts_update half is the half being checked",
+    updateHalf.includes("typed_custom_fields"), "the update loop must sit before the list-add path");
+  ok("the push never sends label_names on contacts_update", !/\blabel_names\s*[:=]/.test(updateHalf),
     "passing it replaces the contact's lists in Apollo");
   for (const f of ["email_opt_out", "contact_stage_id", "owner_id", "call_opted_out"]) {
     ok(`  ...nor ${f}`, !src.includes(f));
   }
-  ok("contacts_update is the only write tool it can reach",
-    !/add_contact_ids|remove_or_stop|duplicate_contacts_merge|tasks_|sequences_update/.test(src));
+  // The list-add path's own body, from the other side: it may name the list,
+  // and may never touch a contact FIELD.
+  const addHalf = addAt > 0 ? src.slice(addAt) : "";
+  for (const f of ["first_name", "last_name", "typed_custom_fields", "updateTool"]) {
+    ok(`  the list-add path never sends ${f}`, !addHalf.includes(f));
+  }
+  ok("contacts_update and labels_add are the only write tools it can reach",
+    !/add_contact_ids|remove_or_stop|duplicate_contacts_merge|tasks_|sequences_update|labels_create|labels_update|labels_remove/.test(src));
 }
 
 // --- Prompts tab, 2026-12-02 -----------------------------------------------

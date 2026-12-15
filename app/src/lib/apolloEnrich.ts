@@ -54,6 +54,11 @@ export const SEQUENCE_SCANNER_WRITE_TOOLS = [
   "contacts_update",
   // Added 2026-11-20 for the Recycle tab (Jack: "push to recycled sequences").
   "emailer_campaigns_add_contact_ids",
+  // Added 2026-12-15, per Jack: "the selected list here i will push to a
+  // selected csv file alr in apollo". Adds EXISTING Apollo contacts to a
+  // named list. It creates nothing and changes no contact field, and
+  // Apollo has a matching remove tool, so it is the mildest write here.
+  "labels_add_entity_ids_to_label_names",
 ] as const;
 function isScannerWrite(tool: string): boolean {
   const t = tool.toLowerCase().replace(/^apollo_/, "");

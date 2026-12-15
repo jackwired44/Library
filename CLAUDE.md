@@ -10266,3 +10266,86 @@ reports them as unreachable — honestly, but it does nothing. **That is an
 access change: ask first.**
 
 Suites: `lead-standing` (70) and `lead-standing-live` (24).
+
+### 2026-12-15: push a Lead List into the Apollo list it was built from
+
+Per Jack, over four messages: *"can i match and push leads from lists here
+to named csv files and add them in so i dont have to re import it
+manually into apollo"* … *"i have to select which csv ina pollo that
+is"* … *"the selected list here i will push to a selected csv file alr in
+apollo or i can push all of them to updates notes"* … and the case that
+sets the shape: **"i scanned three files from november and 164 were not
+on the exisiting november dynamics list so i want to see if i can push
+them to that csv in apollo to add them"**.
+
+**This is the 12/02 never-write rule lifted, narrowly — he said so in
+that turn, for this.** `labels_add_entity_ids_to_label_names` joins
+`SEQUENCE_SCANNER_WRITE_TOOLS` (4 → 5). It is the mildest write on that
+list: it adds an EXISTING Apollo contact to a named list, creates
+nothing, changes no contact field, and Apollo has a matching remove tool.
+`getMcp()` still refuses it everywhere else.
+
+**Why this beats re-importing, in Apollo's own words**: the tool's schema
+states that adding a record already on a list is a no-op and creates no
+duplicate. A CSV import CREATES records; adding by contact id cannot. So
+the duplicate problem Jack described is solved by the mechanism, not by
+us tracking what has gone out.
+
+**A list SPLITS, and saying so is most of the feature.** `splitForListPush`
+separates plans Apollo already matched (`contactId` from a
+`contacts_search` **in that same run** — never an id from memory, per
+Apollo's schema) from the ones it has never seen. Only the first can be
+pushed; adding the rest would mean CREATING them. In Jack's own case most
+of 164 freshly scanned leads will be in the second half, so the panel
+names that count and offers **⬇ Download these N** — a CSV of only those,
+named apart (`<list> — not in Apollo.csv`), imported into the SAME Apollo
+list. The whole list never goes through import twice.
+
+**The list-name guard is the other load-bearing half.** Apollo CREATES a
+name it has not seen, so a typo would silently make a second list.
+`apolloListExists` matches the real index EXACTLY (case- and
+space-insensitive, never a substring) and `addToApolloList` refuses a
+blank name; the Add button stays disabled until "Find it" confirms a real
+list, and a near-miss says in red that it will not create one. The target
+defaults to the platform list's own name — per Jack, 9/10 match.
+
+- **The request body is three fields and nothing else**:
+  `entity_ids` / `label_names` / `modality: "contacts"`. Ids are filtered
+  to `/^[a-f0-9]{24}$/`, deduped, and chunked at 100.
+- **`notesOnly`** hides this half for the page-level "every list" push,
+  which has no single target.
+- `LiveHandle` gained `labelsIndexTool` / `labelsAddTool`, discovered by
+  name at call time like every other tool; absent from the grant, each
+  path says exactly which tool is missing rather than appearing to work.
+
+**Republish note:** the live page's Apollo grant needs
+`apollo_labels_index` and `apollo_labels_add_entity_ids_to_label_names`
+added to the existing 13. **That is an access change: ask first** — the
+last capabilities republish was declined. `apollo_contacts_update` IS
+already granted, so the names-and-notes half works live today.
+
+Suites: `list-to-apollo` (36, node — the exact-match guard including the
+partial-name case, the body's three fields, a contact Apollo has never
+seen never sent, a malformed id never sent, dedupe, chunking at 100, the
+missing-grant message, and the allowlist still being exactly five) and
+`list-to-apollo-live` (27, a real browser with a fake connector, reading
+the real request bodies out of `window.__calls`: opening the panel writes
+nothing, the preview only ever searches, a 3-lead list offers 2 and names
+the 1 Apollo lacks, the near-miss name is refused with nothing written,
+the add sends exactly the 2 real ids and touches no contact field, and
+the leftover downloads on its own with only that lead in it).
+
+**One `apollo-read-only` assertion was re-pointed, not loosened** (59 →
+65). It was a file-wide "`label_names` appears nowhere in apolloPush.ts"
+grep, written when `contacts_update` was the only write there — and on
+THAT tool `label_names` REPLACES the contact's lists, which is the real
+hazard. `apolloPush.ts` now also holds `addToApolloList`, where
+`label_names` IS the payload on a different, additive tool. The check is
+now scoped to the `contacts_update` half of the file and gained a mirror
+from the other side: the list-add path may never name `first_name`,
+`last_name`, `typed_custom_fields` or `updateTool`. Six checks where
+there was one.
+
+Regression: apollo-push 33/33, list-folders-live 35/35, list-apollo-live
+56/56, month-lists-live 22/22, list-delete-live 9/9, campaign-lists-live
+11/11.

@@ -100,6 +100,7 @@ export default function ListsView({ lists, loading, error, onRename, onDelete, o
   };
   /** Lists showing only the leads ready for a sequence. */
   const [readyOnly, setReadyOnly] = useState<Set<string>>(new Set());
+  const [pushAll, setPushAll] = useState(false);
   const toggleReady = (id: string) => setReadyOnly((prev) => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   const shownRows = (list: LeadList) => {
     if (!readyOnly.has(list.id)) return list.rows;
@@ -276,6 +277,35 @@ export default function ListsView({ lists, loading, error, onRename, onDelete, o
         Lead Library, which only ever files Strong Signal leads by month/category.
       </p>
       {error && <div style={{ color: "#B5443B", marginBottom: 12, fontSize: 12.5 }}>{error}</div>}
+
+      {(() => {
+        // Per Jack 2026-12-15: "or i can push all of them to updates notes".
+        // One run over every list's stored leads, deduped by key. This uses
+        // contacts_update only — the same write already approved on 12/04,
+        // already in the page's Apollo grant — so it needs no new access.
+        const everyLead = [...new Map(
+          shownLists.flatMap((l: LeadList) => storedLeadsOf(l)).map((l) => [l.key, l]),
+        ).values()];
+        if (!everyLead.length) return null;
+        return (
+          <div className="panel" aria-label="Push notes for every list" style={{ padding: "10px 14px", marginBottom: 12 }}>
+            <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+              <b>Notes across every list</b>
+              <span className="muted" style={{ fontSize: 12.5 }}>
+                Overwrites the Apollo Note with the latest scanned one for all {everyLead.length.toLocaleString()} stored
+                leads across {shownLists.length} list{shownLists.length === 1 ? "" : "s"}, in one run. Same check-then-push as a
+                single list; no contact is created and nothing else on them changes.
+              </span>
+              <button className="btn btn-sm btn-secondary" style={{ marginLeft: "auto" }}
+                aria-label="Push notes for every list"
+                onClick={() => setPushAll((v) => !v)}>
+                {pushAll ? "Close" : `⬆ Push notes for every list (${everyLead.length.toLocaleString()})`}
+              </button>
+            </div>
+            {pushAll && <ListPushPanel listName="every list" leads={everyLead} notesOnly onClose={() => setPushAll(false)} />}
+          </div>
+        );
+      })()}
 
       {onBuildMonthLists && (
         <div className="panel" aria-label="Month and year lists" style={{ padding: "10px 14px", marginBottom: 12 }}>

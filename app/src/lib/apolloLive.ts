@@ -54,6 +54,12 @@ export interface LiveHandle {
    *  email prompts live (lib/apolloPrompts.ts). Null when the page's Apollo
    *  grant doesn't list it. */
   campaignShowTool?: string | null;
+  /** Jack's own Apollo lists ("which csv in apollo"), read-only, and the
+   *  write that adds contacts to one by name. Both null unless the
+   *  published page's Apollo grant lists them — see lib/apolloPush.ts,
+   *  which says so on screen rather than failing silently. */
+  labelsIndexTool?: string | null;
+  labelsAddTool?: string | null;
   /** contacts_update. Null when the page's Apollo grant doesn't list it, in
    *  which case the Lists push (lib/apolloPush.ts) says so rather than
    *  appearing to work. Only ever reached through a WRITE handle. */
@@ -87,9 +93,11 @@ export async function apolloHandleFrom(mcp: ClaudeMcpNamespace | null): Promise<
     const emails = s.tools.find((t) => t.name.toLowerCase().endsWith("emailer_messages_search"));
     const show = s.tools.find((t) => t.name.toLowerCase().endsWith("emailer_campaigns_show"));
     const upd = s.tools.find((t) => t.name.toLowerCase().endsWith("contacts_update"));
+    const labels = s.tools.find((t) => t.name.toLowerCase().endsWith("labels_index"));
+    const labelAdd = s.tools.find((t) => t.name.toLowerCase().endsWith("labels_add_entity_ids_to_label_names"));
     return { mcp, server: s.server, contactsTool: contacts.name, sequencesTool: seqs?.name ?? null,
       callsTool: calls?.name ?? null, emailsTool: emails?.name ?? null, campaignShowTool: show?.name ?? null,
-      updateTool: upd?.name ?? null };
+      updateTool: upd?.name ?? null, labelsIndexTool: labels?.name ?? null, labelsAddTool: labelAdd?.name ?? null };
   }
   throw new Error("Apollo isn't connected for this page — connect it in claude.ai Settings → Connectors, then try again.");
 }

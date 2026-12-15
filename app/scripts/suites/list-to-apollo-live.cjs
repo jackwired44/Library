@@ -1,0 +1,181 @@
+// Push a Lead List into the Apollo list it was the building block for.
+//
+// Per Jack, 2026-12-15: "i scanned three files from november and 164 were
+// not on the exisiting november dynamics list so i want to see if i can
+// push them to that csv in apollo to add them."
+//
+// So the shape this reads is exactly his: a list whose people SPLIT —
+// some Apollo already has (push them straight onto the list, no import,
+// no duplicates) and some it has never seen (they can only go in as a
+// CSV, and only THOSE, not the whole list again).
+//
+// Apollo is a fake connector. The suite reads the real request bodies out
+// of window.__calls, so "nothing was written" is proven, not assumed.
+const BASE = process.env.BASE || 'http://localhost:4173';
+const EXE = (require('fs').existsSync('/opt/pw-browsers/chromium-1194/chrome-linux/chrome') ? '/opt/pw-browsers/chromium-1194/chrome-linux/chrome' : undefined);
+const { chromium } = require('playwright');
+const os = require('os'); const fs = require('fs'); const path = require('path');
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const q = v => `"${String(v).replace(/"/g, '""')}"`;
+const csv = (head, rows) => [head.join(',')].concat(rows.map(r => r.map(q).join(','))).join('\n');
+const HEAD = ['Company', 'Full Name', 'Title', 'Email', 'Phone', 'Comments'];
+const SIG = 'Evaluating Dynamics 365 Business Central for 40 users and want a partner to run the implementation.';
+const FILE = path.join(os.tmpdir(), 'l2a-leads.csv');
+fs.writeFileSync(FILE, csv(HEAD, [
+  // Apollo already has these two — they are the push.
+  ['KNOWN CO', 'Ada Brant', 'IT Director', 'ada@known.com', '312-555-0101', SIG],
+  ['SEEN CO', 'Ben Cole', 'CFO', 'ben@seen.com', '312-555-0102', SIG],
+  // Apollo has never seen this one — it can only go in as a CSV.
+  ['NEW CO', 'Nia Rowe', 'CIO', 'nia@new.com', '312-555-0103', SIG],
+]));
+
+const FAKE = () => {
+  window.__calls = [];
+  const known = {
+    'ada@known.com': { id: '66e34b81740c50074e3d1bd4', first_name: 'Ada', last_name: 'Brant', name: 'Ada Brant', email: 'ada@known.com' },
+    'ben@seen.com': { id: '66e34b81740c50074e3d1bd5', first_name: 'Ben', last_name: 'Cole', name: 'Ben Cole', email: 'ben@seen.com' },
+  };
+  const perms = { state: async () => 'granted', request: async () => ({}) };
+  window.__saved = [];
+  const downloads = { save: async ({ filename, data }) => { window.__saved.push({ filename, data: String(data) }); } };
+  window.claude = {
+    use: async name => name === 'permissions' ? perms : name === 'downloads' ? downloads : name !== 'mcp' ? null : {
+      listTools: async () => ({ servers: [{ server: 'Apollo.io', tools: [
+        { name: 'apollo_contacts_search' }, { name: 'apollo_contacts_update' },
+        { name: 'apollo_labels_index' }, { name: 'apollo_labels_add_entity_ids_to_label_names' },
+        { name: 'apollo_emailer_campaigns_search' },
+      ] }] }),
+      callTool: async (server, tool, args) => {
+        window.__calls.push({ tool, args });
+        if (tool.endsWith('labels_index')) {
+          const all = [{ id: '6aeba24e00570e001881737e', name: 'November Dynamics', cached_count: 412, app_url: 'https://app.apollo.io/#/lists/6aeba24e00570e001881737e' }];
+          const qn = String(args.q_name || '').toLowerCase();
+          return { payload: { labels: qn ? all.filter(l => l.name.toLowerCase().includes(qn)) : all } };
+        }
+        if (tool.endsWith('labels_add_entity_ids_to_label_names')) {
+          return { payload: { labels: [{ id: '6aeba24e00570e001881737e', app_url: 'https://app.apollo.io/#/lists/6aeba24e00570e001881737e' }] } };
+        }
+        if (tool.endsWith('emailer_campaigns_search')) return { payload: { emailer_campaigns: [], pagination: { total_pages: 1 } } };
+        const hit = known[String(args.q_keywords || '').toLowerCase()];
+        return { payload: { contacts: hit ? [hit] : [] } };
+      },
+    },
+  };
+};
+
+let pass = 0, fail = 0;
+const ok = (n, c, d = '') => { c ? (pass++, console.log('  ok   ' + n)) : (fail++, console.log(`  FAIL ${n}${d ? ' — ' + d : ''}`)); };
+
+(async () => {
+  const b = await chromium.launch({ executablePath: EXE });
+  const ctx = await b.newContext({ viewport: { width: 1600, height: 950 } });
+  await ctx.addInitScript(FAKE);
+  const page = await ctx.newPage();
+  await page.addInitScript(() => { try { localStorage.setItem('skipFileNameBox', '1'); localStorage.setItem('apolloAutoSync', 'off'); } catch { /* ignore */ } });
+  const errs = [];
+  page.on('pageerror', e => errs.push('PAGEERROR ' + e.message));
+  page.on('dialog', d => d.accept());
+  page.setDefaultTimeout(60000);
+  const nav = async name => { await page.locator('.side-nav-btn', { hasText: name }).first().click(); await sleep(700); };
+  const calls = () => page.evaluate(() => window.__calls);
+
+  await page.goto(BASE); await sleep(700);
+  await page.fill('input[aria-label="Email"]', 'jack@wiredcio.com');
+  await page.fill('input[type=password]', 'changeme');
+  await page.click('button:has-text("Unlock")'); await sleep(1200);
+
+  // Scan the file and put all three on a list named like the Apollo one.
+  await nav('Main Scanner');
+  await page.setInputFiles('input[type=file]', FILE);
+  await page.waitForFunction(() => !!document.querySelector('.data-table tbody tr'), null, { timeout: 60000 });
+  await sleep(900);
+  const strip = page.locator('[role=group][aria-label="Add to list"]');
+  await strip.locator('select').selectOption('__new__');
+  await strip.locator('input[aria-label="New list name"]').fill('November Dynamics');
+  await strip.locator('button').click(); await sleep(500);
+  await page.locator('button[aria-label="Save to platform"]').first().click(); await sleep(1500);
+
+  await nav('Lists'); await sleep(900);
+  const card = () => page.locator('[aria-label="List November Dynamics"]');
+  ok('the list is there', await card().count() === 1);
+
+  // Open the push panel from the row menu.
+  await card().locator('button[aria-label="Actions for November Dynamics"]').first().click().catch(() => {});
+  await sleep(300);
+  const menuBtn = page.locator('button[aria-label="Push November Dynamics names and notes to Apollo"]');
+  await menuBtn.click(); await sleep(600);
+  const panel = page.locator('[aria-label="Push panel for November Dynamics"]');
+  ok('the push panel opens', await panel.count() === 1);
+
+  // Nothing is written on open — that is the whole posture of this screen.
+  ok('opening it writes nothing', (await calls()).every(c => !/update|labels_add/.test(c.tool)),
+    JSON.stringify(await calls()));
+
+  // Preview: read-only, and it is what works out the split.
+  await panel.locator('button[aria-label="Check what would change for November Dynamics"]').click();
+  await page.waitForFunction(() => /would change/.test(document.body.innerText), null, { timeout: 60000 });
+  await sleep(600);
+  const body = () => panel.innerText().then(t => t.replace(/\s+/g, ' '));
+  ok('the preview only ever searched', (await calls()).every(c => c.tool.endsWith('contacts_search')),
+    (await calls()).map(c => c.tool).join(', '));
+  ok('it reports who Apollo does not have', /1 not in Apollo/.test(await body()), await body());
+
+  // The Apollo-list half.
+  const target = panel.locator('input[aria-label="Apollo list name"]');
+  ok('the target defaults to this list\'s own name', (await target.inputValue()) === 'November Dynamics',
+    await target.inputValue());
+  ok('it offers the 2 Apollo already has', /Add 2 to Apollo list/.test(await body()), await body());
+  ok('and says the third needs a CSV', /1 of this list isn't in Apollo at all/.test(await body()), await body());
+  ok('the add button is refused before the name is confirmed',
+    await panel.locator('button[aria-label="Add November Dynamics to the Apollo list"]').isDisabled());
+
+  // A name Apollo does not have must NOT be created.
+  await target.fill('November Dynamic');
+  await panel.locator('button[aria-label="Find this Apollo list"]').click(); await sleep(700);
+  ok('a near-miss name is refused', /No Apollo list is named/.test(await body()), await body());
+  ok('  ...and says it will not create one', /will not create a new one/.test(await body()));
+  ok('  ...and nothing was written', (await calls()).every(c => !/labels_add|contacts_update/.test(c.tool)));
+
+  await target.fill('November Dynamics');
+  await panel.locator('button[aria-label="Find this Apollo list"]').click(); await sleep(700);
+  ok('the real list is found, with its size', /Found "November Dynamics" — 412 contacts today/.test(await body()), await body());
+  ok('reading the lists asked for CONTACT lists only',
+    (await calls()).filter(c => c.tool.endsWith('labels_index')).every(c => c.args.label_modality === 'contacts'));
+
+  // The push itself.
+  await panel.locator('button[aria-label="Add November Dynamics to the Apollo list"]').click();
+  await page.waitForFunction(() => /Added \d+ to/.test(document.body.innerText), null, { timeout: 60000 }).catch(() => {});
+  await sleep(900);
+  const adds = (await calls()).filter(c => c.tool.endsWith('labels_add_entity_ids_to_label_names'));
+  ok('one add call was made', adds.length === 1, String(adds.length));
+  if (adds.length) {
+    const a = adds[0].args;
+    ok('it carries exactly three fields', Object.keys(a).sort().join(',') === 'entity_ids,label_names,modality', Object.keys(a).join(','));
+    ok('it names the list Jack confirmed', a.label_names[0] === 'November Dynamics');
+    ok('it sends the 2 Apollo has, not the 3 on the list', a.entity_ids.length === 2, String(a.entity_ids.length));
+    ok('every id came from this run\'s own searches',
+      a.entity_ids.every(id => /^[a-f0-9]{24}$/.test(id)) &&
+      a.entity_ids.includes('66e34b81740c50074e3d1bd4') && a.entity_ids.includes('66e34b81740c50074e3d1bd5'));
+    ok('no contact field is touched',
+      !('first_name' in a) && !('last_name' in a) && !('typed_custom_fields' in a) && !('email' in a));
+  }
+  ok('no contact was updated by the list push', !(await calls()).some(c => c.tool.endsWith('contacts_update')));
+  ok('it says how many went over', /Added 2 to "November Dynamics"/.test(await body()), await body());
+
+  // The other half of Jack's 164: the ones Apollo has never seen, as their
+  // own small CSV — not the whole list a second time.
+  await panel.locator('button[aria-label="Download the ones Apollo does not have"]').click(); await sleep(900);
+  const saved = await page.evaluate(() => window.__saved);
+  ok('the leftovers download on their own', saved.length === 1, String(saved.length));
+  if (saved.length) {
+    const f = saved[0];
+    ok('  ...named apart from the full list', /not in Apollo\.csv$/.test(f.filename), f.filename);
+    ok('  ...holding only the one Apollo lacks', /NEW CO/.test(f.data) && !/KNOWN CO/.test(f.data) && !/SEEN CO/.test(f.data));
+    ok('  ...with the normal export columns', /First Name/.test(f.data) && /Email/.test(f.data) && /Notes/.test(f.data), f.data.split('\n')[0]);
+  }
+
+  ok('no page errors', errs.length === 0, errs.join(' | '));
+  console.log(`\n${pass} passed, ${fail} failed`);
+  await b.close();
+  process.exit(fail ? 1 : 0);
+})().catch(e => { console.error(e); process.exit(1); });

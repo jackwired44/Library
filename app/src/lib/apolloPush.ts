@@ -236,3 +236,128 @@ export async function applyPush(opts: {
   opts.onProgress({ ...p });
   return { results, progress: p };
 }
+
+/* ---------------------------------------------------------------------
+ * Pushing a Lead List into the Apollo list it was the building block for.
+ *
+ * Per Jack, 2026-12-15: "i create list here download then upload to apollo
+ * still will do that for a new csv but i dont want to keep re importing the
+ * same batch of leads causing duplicates when i can just push a select
+ * amount to apollo that are not there but our now added to the list here".
+ *
+ * Re-importing the CSV is what creates the duplicates: an import CREATES
+ * records. This path never creates a contact. It takes contacts Apollo
+ * ALREADY has, by the id its own search returned this run, and adds them to
+ * a list by name — and Apollo's own schema says adding a record already on
+ * a list is a no-op. So running it twice is harmless by construction, which
+ * is the whole point.
+ *
+ * Anyone Apollo has never seen cannot be added this way (that would be a
+ * creation). They are reported by name and still need the CSV.
+ * ------------------------------------------------------------------ */
+
+export interface ApolloListInfo { id: string; name: string; count: number; url: string }
+
+/** Jack's own Apollo lists, newest first. Read-only. */
+export async function loadApolloLists(q?: string): Promise<ApolloListInfo[]> {
+  const h = await apolloHandleFrom(await getSequenceScannerMcp());
+  if (!h.labelsIndexTool) {
+    throw new Error(
+      "This page's Apollo access doesn't include labels_index, so your Apollo lists can't be read. " +
+      "Add apollo_labels_index to the published page's Apollo tools.",
+    );
+  }
+  const input: Record<string, unknown> = { label_modality: "contacts", per_page: 100 };
+  if (q && q.trim()) input.q_name = q.trim();
+  const res = await h.mcp.callTool(h.server, h.labelsIndexTool, input, { cache: false });
+  const rows = Array.isArray((res.payload as Rec | undefined)?.labels) ? ((res.payload as Rec).labels as Rec[]) : [];
+  return rows.map((r) => ({
+    id: String(r.id ?? ""),
+    name: String(r.name ?? ""),
+    count: typeof r.cached_count === "number" ? r.cached_count : 0,
+    url: String(r.app_url ?? ""),
+  })).filter((r) => r.id && r.name);
+}
+
+/** Apollo creates a list it has never seen, so a typo would silently make a
+ *  new one. Every push is checked against the real index first. */
+export async function apolloListExists(name: string): Promise<ApolloListInfo | null> {
+  const want = name.trim().toLowerCase();
+  if (!want) return null;
+  const hits = await loadApolloLists(name);
+  return hits.find((l) => l.name.trim().toLowerCase() === want) ?? null;
+}
+
+export interface ListPushPlan {
+  /** Plans whose contact Apollo already has — these are what gets added. */
+  addable: PushPlan[];
+  /** On the Lead List but unknown to Apollo: a CSV import is the only way
+   *  in, because adding them would mean CREATING them. */
+  missing: PushPlan[];
+}
+
+/** Split a preview's plans into what this path can and cannot do. */
+export function splitForListPush(plans: PushPlan[]): ListPushPlan {
+  const addable: PushPlan[] = [];
+  const missing: PushPlan[] = [];
+  for (const p of plans) (p.contactId ? addable : missing).push(p);
+  return { addable, missing };
+}
+
+export interface ListPushResult {
+  added: number;
+  /** Apollo's own link to the list it put them on. */
+  url: string;
+  errors: string[];
+}
+
+const ADD_CHUNK = 100;
+
+/**
+ * Adds already-known Apollo contacts to a named Apollo list.
+ *
+ * `listName` MUST have been confirmed with apolloListExists first — this
+ * refuses to be the thing that invents a list off a typo.
+ */
+export async function addToApolloList(opts: {
+  plans: PushPlan[];
+  listName: string;
+  onProgress?: (done: number, total: number) => void;
+  signal?: AbortSignal;
+}): Promise<ListPushResult> {
+  const h = await apolloHandleFrom(await getSequenceScannerMcp());
+  if (!h.labelsAddTool) {
+    throw new Error(
+      "This page's Apollo access doesn't include labels_add_entity_ids_to_label_names, so leads can't be " +
+      "pushed into an Apollo list. Add apollo_labels_add_entity_ids_to_label_names to the published page's Apollo tools.",
+    );
+  }
+  const name = opts.listName.trim();
+  if (!name) throw new Error("No Apollo list named.");
+
+  // Ids only from this run's own searches, per Apollo's schema.
+  const ids = [...new Set(opts.plans.map((p) => p.contactId).filter((id) => /^[a-f0-9]{24}$/.test(id)))];
+  if (!ids.length) return { added: 0, url: "", errors: [] };
+
+  const errors: string[] = [];
+  let added = 0;
+  let url = "";
+  for (let i = 0; i < ids.length; i += ADD_CHUNK) {
+    if (opts.signal?.aborted) break;
+    const chunk = ids.slice(i, i + ADD_CHUNK);
+    try {
+      const res = await h.mcp.callTool(
+        h.server, h.labelsAddTool,
+        { entity_ids: chunk, label_names: [name], modality: "contacts" },
+        { cache: false, signal: opts.signal },
+      );
+      const labels = Array.isArray((res.payload as Rec | undefined)?.labels) ? ((res.payload as Rec).labels as Rec[]) : [];
+      if (!url && labels.length) url = String(labels[0].app_url ?? "");
+      added += chunk.length;
+    } catch (err) {
+      errors.push(describeApolloError(err));
+    }
+    opts.onProgress?.(Math.min(i + ADD_CHUNK, ids.length), ids.length);
+  }
+  return { added, url, errors };
+}
