@@ -13,6 +13,16 @@ Artifact's database under the viewer's private path.
 
 ## Screens
 
+- **Follow-ups (v60, under Calls)**: the Call Follow-ups tool, built in from `followups/` (its own
+  README has the full detail). Pick a rep, dispositions and dates, pull the calls from Apollo, and Draft
+  writes the follow-up from the full Trellus transcript, never the summary Trellus leaves in the Apollo
+  call note. **Create Outlook draft** saves a draft on a click; there is no send tool. A Board tracks who
+  was emailed, and a Connections panel (the sources agent) makes one real read-only call to Apollo,
+  Outlook and Trellus on open and every 5 minutes, with the fix for anything broken. It renders in a
+  shadow root kept alive across re-renders, so a draft in progress survives a check running in the
+  background, and its styles and Sequence Control's never touch. Its rows are saved privately with
+  `kind: "fu"`, apart from checks. Trellus must be added in claude.ai (Settings, Connectors, Add custom
+  connector, `https://mcp.trellus.ai/rpt/mcp`, named exactly **Trellus**).
 - **Run a check**: pick a sequence, or add several to the queue. Only people still active or paused in
   the sequence are checked; anyone already finished is skipped.
 - **Live Prompt library (v43)**: "↻ Refresh all from Apollo" re-reads the sequence list first, then the steps and live
@@ -187,6 +197,9 @@ rules 13 and 14 (shown on the Run a check screen).
 - `src/prompts.js`: the Prompts model. Pure functions: read one sequence's email prompts, fold a sync into
   the history (retire, never overwrite), group into files, steps and A/B variants. `src/promptSeeds.js`: the 2026-11-23 copies.
 - `src/demo.js`: made-up example data, shown only when no connector is reachable.
+- `followups/`: the Follow-ups tab's source (React + TypeScript, from the Call Follow-ups tool). `npm install`
+  then `npm run build:embed` there writes `src/followups.bundle.js` (generated, committed so `node build.js`
+  needs no dependencies). `npm test` there runs its own unit and browser suites against its standalone page.
 - `test/prompts.test.js`: Prompts model tests (retire not overwrite, renames, failed reads, A/B, seeds).
 - `src/generator.js` / `test/generator.test.js`: the Generator model and its tests (one focus block, no stacking, copy check, angle merge).
 - `src/seqbuild.js` / `test/seqbuild.test.js`: the Sequence builder model (presets, touchpoints, the Apollo payload and its checks).
@@ -221,12 +234,16 @@ Republish `dist/sequence-hygiene.html` to the same Artifact URL, always with the
   - Apollo.io: apollo_emailer_campaigns_search, apollo_contacts_search, apollo_phone_calls_search,
     apollo_emailer_messages_search, apollo_emailer_campaigns_remove_or_stop_contact_ids,
     apollo_emailer_campaigns_add_contact_ids, apollo_tasks_search, apollo_tasks_skip, apollo_tasks_complete, apollo_users_search,
-    apollo_emailer_campaigns_show
+    apollo_emailer_campaigns_show, apollo_users_api_profile, apollo_contacts_activity_history
   - HubSpot: search_crm_objects
   - Echo MCP: search_meetings
   - WiredCIO Switchboard: get_company
-  - Microsoft 365: outlook_email_search, outlook_calendar_search, chat_message_search
-- `db: {}`, `user: {}`, `downloads: true`
+  - Microsoft 365: outlook_email_search, outlook_calendar_search, chat_message_search, outlook_create_draft,
+    get_granted_scopes
+  - Trellus: trellus_get_session, trellus_bootstrap
+- `db: {}`, `user: {}`, `downloads: true`, `sample: {}` (Follow-ups drafts with Claude)
+
+The Follow-ups tools are listed in `FOLLOWUPS_MANIFEST` in `src/collect.js`.
 
 Leaving any of these out of a republish silently removes it.
 

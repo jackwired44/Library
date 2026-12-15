@@ -31,6 +31,14 @@
     { server: SERVERS.m365, tools: ["outlook_email_search", "outlook_calendar_search", "chat_message_search"] },
   ];
   const APOLLO_ALLOWED = new Set(MANIFEST[0].tools);
+  // The Follow-ups tab (followups/) calls the viewer's connectors on its own, outside the Collector.
+  // These are the extra tools it needs on top of MANIFEST; the page's publish grants both lists.
+  // outlook_create_draft only saves a draft in Outlook, on a click. No send tool is granted, ever.
+  const FOLLOWUPS_MANIFEST = [
+    { server: SERVERS.apollo, tools: ["apollo_phone_calls_search", "apollo_users_search", "apollo_users_api_profile", "apollo_contacts_activity_history"] },
+    { server: SERVERS.m365, tools: ["outlook_email_search", "outlook_create_draft", "get_granted_scopes"] },
+    { server: "Trellus", tools: ["trellus_get_session", "trellus_bootstrap"] },
+  ];
   // Data this tool cannot read, listed on every run. Trellus is not here: it is read from Apollo call notes.
   const ALWAYS_UNAVAILABLE = [
     { source: "HubSpot logged activity", reason: "Your HubSpot connection can read contacts, companies and deals, but not logged emails, calls, meetings and notes. Reconnect HubSpot in claude.ai Settings, Connectors, and approve the activity permissions to add them." },
@@ -734,7 +742,7 @@
   }
 
   root.SH_COLLECT = {
-    SERVERS, MANIFEST, ALWAYS_UNAVAILABLE, OWN_DOMAINS, Collector, pool, SourceDown, BudgetHit, Stopped, blocks,
+    SERVERS, MANIFEST, FOLLOWUPS_MANIFEST, ALWAYS_UNAVAILABLE, OWN_DOMAINS, Collector, pool, SourceDown, BudgetHit, Stopped, blocks,
     listSequences, sequenceContacts, apolloPerson, companySources, bulkEcho, bulkHubspot, bulkCalls, bulkCallsFromItems, bulkMessageFlags, bulkStageContacts, hubspotPerson, calendarIndex, removeOrStop, liveEnrollments, addToSequence, sequenceTasks, skipTask, completeTask, listUsers, sequenceDetail, CREDIT_TOOL_RE, APOLLO_ALLOWED, creditsSpent,
   };
 })(typeof window !== "undefined" ? window : globalThis);

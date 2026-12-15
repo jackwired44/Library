@@ -1328,12 +1328,40 @@
   function render() {
     const el = $("#app");
     if (!el) return;
+    const banners = `${S.demo ? demoBanner() : ""}${S.creditAlert ? `<div class="alert">${icon("alert")}<div><strong>Apollo reported ${S.creditAlert.n} credit${S.creditAlert.n === 1 ? "" : "s"} spent by ${esc(S.creditAlert.tool)}</strong><span>This tool should never spend credits, so Apollo reads were stopped for this check. Nothing else will be spent. Tell Claude which check this was.</span></div><button class="icon-btn" data-act="credit-x" aria-label="Dismiss">${icon("x")}</button></div>` : ""}${S.toast ? `<div class="toast" role="status">${icon("check")}<span>${esc(S.toast)}</span><button class="icon-btn" data-act="toast-x" aria-label="Dismiss">${icon("x")}</button></div>` : ""}`;
+    const overlays = `${S.detail ? drawer() : ""}${S.confirm ? confirmBox() : ""}${S.actorAsk && !S.demo ? actorPicker() : ""}${S.push ? pushPanel() : ""}`;
+    // Follow-ups is its own app in a kept-alive element. While it's open, a re-render (a check
+    // running in the background ticks this often) updates everything around it and leaves it
+    // untouched, so a draft being typed never loses focus or text.
+    const shell = el.querySelector(":scope > .shell");
+    if (S.view === "followups" && shell && el.querySelector("#cfu-slot")) {
+      shell.className = `shell ${S.sideMini ? "mini" : ""}`;
+      shell.querySelector("aside.side").outerHTML = sidebar();
+      const pb = shell.querySelector(".pagebar"); if (pb) pb.outerHTML = pagebar();
+      const bn = el.querySelector("#cfu-banners"); if (bn) bn.innerHTML = banners;
+      [...el.children].forEach((c) => { if (c !== shell) c.remove(); });
+      el.insertAdjacentHTML("beforeend", overlays);
+      return;
+    }
     const tw = el.querySelector(".table-wrap"), scroll = tw ? tw.scrollTop : 0;
     const db = el.querySelector(".drawer-body"), dscroll = db ? db.scrollTop : 0;
-    el.innerHTML = `<div class="shell ${S.sideMini ? "mini" : ""}">${sidebar()}<div class="main">${pagebar()}<div class="content">${S.demo ? demoBanner() : ""}${S.creditAlert ? `<div class="alert">${icon("alert")}<div><strong>Apollo reported ${S.creditAlert.n} credit${S.creditAlert.n === 1 ? "" : "s"} spent by ${esc(S.creditAlert.tool)}</strong><span>This tool should never spend credits, so Apollo reads were stopped for this check. Nothing else will be spent. Tell Claude which check this was.</span></div><button class="icon-btn" data-act="credit-x" aria-label="Dismiss">${icon("x")}</button></div>` : ""}${S.toast ? `<div class="toast" role="status">${icon("check")}<span>${esc(S.toast)}</span><button class="icon-btn" data-act="toast-x" aria-label="Dismiss">${icon("x")}</button></div>` : ""}${
-      S.view === "check" ? viewCheck() : S.view === "review" ? viewReview() : S.view === "apply" ? viewApply() : S.view === "skip" ? viewSkip() : S.view === "rules" ? viewRules() : S.view === "history" ? viewHistory() : S.view === "prompts" ? viewPrompts() : S.view === "generator" ? viewGenerator() : S.view === "builder" ? viewBuilder() : S.view === "docs" ? viewDocs() : viewSettings()}</div></div></div>${S.detail ? drawer() : ""}${S.confirm ? confirmBox() : ""}${S.actorAsk && !S.demo ? actorPicker() : ""}${S.push ? pushPanel() : ""}`;
+    el.innerHTML = `<div class="shell ${S.sideMini ? "mini" : ""}">${sidebar()}<div class="main">${pagebar()}<div class="content">${S.view === "followups" ? `<div id="cfu-banners">${banners}</div>` : banners}${
+      S.view === "check" ? viewCheck() : S.view === "review" ? viewReview() : S.view === "apply" ? viewApply() : S.view === "skip" ? viewSkip() : S.view === "rules" ? viewRules() : S.view === "history" ? viewHistory() : S.view === "prompts" ? viewPrompts() : S.view === "generator" ? viewGenerator() : S.view === "builder" ? viewBuilder() : S.view === "docs" ? viewDocs() : S.view === "followups" ? viewFollowups() : viewSettings()}</div></div></div>${overlays}`;
+    if (S.view === "followups") mountFollowUps();
     const tw2 = el.querySelector(".table-wrap"); if (tw2) tw2.scrollTop = scroll;
     const db2 = el.querySelector(".drawer-body"); if (db2) db2.scrollTop = dscroll;
+  }
+  // ----- Follow-ups (Call Follow-ups, built from followups/ into followups.bundle.js) -----
+  let cfuHost = null;
+  function viewFollowups() {
+    if (!window.SH_FOLLOWUPS) return `<section class="card"><p class="muted">The Follow-ups tab didn't load with this build.</p></section>`;
+    return `<div id="cfu-slot"></div>`;
+  }
+  function mountFollowUps() {
+    const slot = $("#cfu-slot");
+    if (!slot || !window.SH_FOLLOWUPS) return;
+    if (!cfuHost) { cfuHost = document.createElement("div"); cfuHost.className = "cfu-host"; window.SH_FOLLOWUPS.mount(cfuHost); }
+    slot.appendChild(cfuHost);
   }
   function renderProgress() { const el = $("#progress"); if (el) el.outerHTML = progressCard(); }
   function renderSaved() { const el = $("#saved"); if (el) el.textContent = S.saved; }
@@ -1349,6 +1377,8 @@
       ["apply", "send", "Apply", toWrite ? `<span class="badge">${toWrite}</span>` : "", !S.result],
       ["skip", "skip", "Skip steps", S.skip.running ? `<span class="badge live">running</span>` : ""],
       ["history", "clock", "History", ""],
+      { group: "Calls" },
+      ["followups", "send", "Follow-ups", ""],
       { group: "Prompts" },
       ["prompts", "prompt", "Prompt library", S.prompts ? `<span class="badge quiet">${S.prompts.filter(P.isActive).length} live</span>` : ""],
       ["generator", "spark", "Generator", ""],
@@ -1404,6 +1434,7 @@
       generator: ["Generator", "Make a version of any prompt aimed at one Dynamics, M365/Azure or Wired CIO service angle, then save it as a draft."],
       builder: ["Sequence builder", "Turn an area like CSP or licensing into a whole sequence, with a prompt on every email step."],
       history: ["History", "Every check you've run, and everyone removed, finished, skipped or re-added, with why."],
+      followups: ["Follow-ups", "Calls by rep, disposition and date, each drafted into a follow-up email from the Trellus transcript. Create Outlook draft only saves a draft; nothing is ever sent from here."],
     };
     const [t, sub] = titles[S.view];
     let right = "";
@@ -3128,6 +3159,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
     ["v37", "Dec 8, 2026", ["Generator: How it closes is a choice under Tune: Open statement, Statement + question, Question (the default), Soft offer, or Propose a call. The rules panel shows the exact wording each one adds.", "Generator: Length is defined in words. Short is 50 to 70 words in two short paragraphs, Standard is 70 to 90 words in three, and both replace any word count the starting prompt sets. As is keeps the starting prompt's own limit and shows it, read from the prompt itself."]],
     ["v36", "Dec 8, 2026", ["Generator: Copy system prompt and Copy full user prompt buttons on the generated version, alongside Copy all.", "Generator: the generated version now shows read only. Edit opens edit mode: the subject and system prompt as text, and the user prompt by paragraph (edit, swap, remove, add) or as one block. Hand edits are what Copy and Save as draft use, and what the Generation audit records. Changing the angle or Tune doesn't overwrite them; Rebuild from settings drops them."]],
     ["v35", "Dec 8, 2026", ["Generator: a Generation audit under the Generator. Every time a version is saved as a draft or copied, an entry is kept with the date and time, who made it, what it was aimed at (each angle and its wording at the time), the starting prompt, the Tune settings, the subject, and the exact system and user prompts. Filter by what it was aimed at. Entries can't be edited or deleted."]],
+    ["v60", "Dec 15, 2026", ["New Follow-ups tab under Calls: the Call Follow-ups tool, built in. Pick a rep, dispositions and dates, pull the calls from Apollo, and Draft writes the follow-up email from the full Trellus transcript (never the summary in the Apollo call note). Create Outlook draft saves a draft in your Outlook on a click; nothing is ever sent from here. A Board tracks who was emailed, and a Connections panel checks Apollo, Outlook and Trellus with the fix for anything broken.", "Follow-up statuses, drafts and the edited prompt are saved privately to you, apart from your checks. Ones saved in the separate Call Follow-ups page don't carry over."]],
     ["v59", "Dec 15, 2026", ["Review has a Why and Date bar above the list. Why: pick one or more reasons (what put them in this bucket, like Call outcome: Not interested or Deal: Closed lost, and any call dispositions logged on them, like Wrong number) and show only those people or hide them. Each reason shows how many people in the bucket have it.", "Date: filter on Last touch or on the Why date, by Last 7, 30 or 90 days, this month, last month, a month you pick, or custom dates, and show only that range or hide it. The old Last touch from / to fields moved here."]],
     ["v58", "Dec 11, 2026", ["PSA is no longer a source. Checks stop asking it about each company, it leaves the Sources list, and its connector permission is dropped. Past checks still show any PSA findings they recorded."]],
     ["v57", "Dec 11, 2026", ["Deals from HubSpot, Switchboard and Apollo now say whether they are Open or Closed (won or lost) and when: the close date for a closed deal, the date it opened for an open one. HubSpot's expected close date on an open deal is never shown as a close. HubSpot companies and contacts with deals now have each deal read instead of only counted. Buckets are unchanged; you decide from the status."]],

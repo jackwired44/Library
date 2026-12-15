@@ -183,3 +183,12 @@ test("deals: a HubSpot contact's deals are read with their status, not just coun
   assert.equal(R2().dealReason(p.deals[0]), 'HubSpot deal "Acme CRM": Closed lost Dec 9, 2025 (stage: closedlost)');
 });
 function R2() { return globalThis.SH_RULES; }
+
+test("follow-ups tab: its extra tools spend no Apollo credits and include no send tool", () => {
+  const all = C.FOLLOWUPS_MANIFEST.flatMap((m) => m.tools.map((t) => [m.server, t]));
+  for (const [server, tool] of all) {
+    if (server === "Apollo.io") assert.ok(!C.CREDIT_TOOL_RE.test(tool), `${tool} looks like a credit tool`);
+    assert.ok(!/send|forward|reply|delete|update|create_event|_create$|add_|remove|skip|complete/.test(tool) || tool === "outlook_create_draft", `${tool} writes`);
+  }
+  assert.ok(all.some(([s, t]) => s === "Trellus" && t === "trellus_get_session"));
+});
