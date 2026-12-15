@@ -1,0 +1,9 @@
+name = "trellus-connector"
+main = "src/index.ts"
+compatibility_date = "2025-06-01"
+workers_dev = true
+
+# Secrets (never in this file):
+#   TRELLUS_API_KEY  Trellus Call Data API key (Settings > Integrations > API in Trellus)
+#   ACCESS_PASSWORD  the sign-in password Jack and Carly type when connecting it in claude.ai
+#   SIGNING_KEY      random string used to sign sign-in codes and tokens

@@ -1,0 +1,14 @@
+{
+  "name": "trellus-connector",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Read-only MCP connector that gives the Call Follow-ups page the full Trellus transcript and Trellus disposition for a call.",
+  "scripts": {
+    "test": "node test/run.cjs",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "esbuild": "^0.24.0",
+    "wrangler": "4.173.1"
+  }
+}
