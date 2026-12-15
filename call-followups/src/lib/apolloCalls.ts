@@ -393,3 +393,35 @@ export async function connectionStatus(): Promise<ConnStatus[]> {
     return { name, state: "pending", detail: "Asks to allow on first use" };
   });
 }
+
+/* ------------------------------------------------------------------ */
+/* Trellus (official connector: mcp.trellus.ai/rpt/mcp)                */
+/* ------------------------------------------------------------------ */
+
+import { parseTrellusSession, trellusSessionId, type TrellusCall } from "./trellus";
+
+// Pulls the full Trellus record for one call through the viewer's own
+// Trellus connector (trellus_get_session), and shapes the transcript.
+// Read only. Phone numbers stay redacted.
+export async function loadTrellusCall(trellusUrl: string | null, repLabel: string, prospectLabel: string): Promise<TrellusCall> {
+  const id = trellusSessionId(trellusUrl);
+  if (!id) throw new FollowUpError("This call has no Trellus recording link.");
+  const mcp = await getMcp();
+  if (!mcp) throw new FollowUpError("Trellus isn't available in this view. Open the page from claude.ai.");
+  let h: ServerHandle | null;
+  try {
+    h = await findTool(mcp, /trellus/i, "get_session");
+  } catch (err) {
+    throw new FollowUpError(describeConnectorError(err, "Trellus"));
+  }
+  if (!h) throw new FollowUpError("Trellus isn't connected. Add it in claude.ai Settings, Connectors (https://mcp.trellus.ai/rpt/mcp), named Trellus.");
+  let result: { payload?: unknown; content?: unknown };
+  try {
+    result = await mcp.callTool(h.server, h.tool, { session_id: id, redact_phone_numbers: true });
+  } catch (err) {
+    throw new FollowUpError(describeConnectorError(err, "Trellus"));
+  }
+  const parsed = parseTrellusSession(result, repLabel, prospectLabel);
+  if (!parsed) throw new FollowUpError("Trellus answered, but the call record couldn't be read.");
+  return parsed;
+}

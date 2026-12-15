@@ -60,7 +60,8 @@ through the Artifact `sample` capability. Without it, a labeled
 
 - `mcp`: Apollo.io `apollo_phone_calls_search`, `apollo_users_api_profile`,
   `apollo_users_search`, `apollo_contacts_activity_history`; Microsoft 365
-  `outlook_create_draft`, `outlook_email_search`. No send tool, ever.
+  `outlook_create_draft`, `outlook_email_search`; Trellus
+  `trellus_get_session`. No send tool, ever.
 - `sample`: Claude drafting.
 - `db` + `user`: statuses, drafts and pasted notes saved under the
   viewer's private path, so they follow you across devices. Outside a
@@ -120,6 +121,20 @@ path (`setting_writing_instructions`). The rules Jack made non-negotiable
 `ALWAYS_RULES` and are appended to every prompt regardless of edits.
 
 ## Trellus transcripts
+
+**Live path: Trellus's official connector** (`https://mcp.trellus.ai/rpt/mcp`,
+OAuth with each person's own Trellus sign-in, `rpt:read`). Each person adds
+it in claude.ai, Settings, Connectors, named exactly **Trellus**. Opening a
+call's draft calls `trellus_get_session` with the id from the Apollo
+recording link (phone numbers redacted), saves the transcript on the row,
+drafts from it, and shows Apollo's disposition beside Trellus's (Match or
+Different). Pasted notes still win. `lib/trellus.ts` reads the record in
+camelCase or snake_case, from the payload, structured content or JSON text,
+because the connector's exact wrapping had not been observed from a viewer
+when this shipped. `trellus-connector/` in this repo is a self-hosted
+fallback that is no longer needed.
+
+Older notes:
 
 Apollo holds none. The Trellus Call Data API does: the id in the
 `app.trellus.ai/transcripts?id=` link Apollo stores IS the Trellus

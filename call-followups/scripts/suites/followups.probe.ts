@@ -1,7 +1,8 @@
+import { parseTrellusSession, trellusSessionId, sameDisposition } from "../../src/lib/trellus";
 import {
   parseTrellusNote, resolveRange, filterCalls, latestCallPerContact, toFollowUp, mergeFollowUp,
   findBannedPhrases, checkDraft, templateDraft, buildDraftPrompt, parseDraftJson, findOutcomeByName,
-  hasDraftSource, wordCount, undoApolloAutoSent, isColdInfo, canDraftFollowUp, buildColdInfoPrompt, templateColdInfo, maxWordsFor, onBoard, boardCards, boardStageOf, touchDue, newManualFollowUp, theyGaveCallbackTiming, applyEmailHistory, emailedBy, fillPromptPlaceholders, DEFAULT_WRITING_INSTRUCTIONS, markSent, lastEmailTouchByContact, contactKeyOf, daysAgoLabel, greetingLine, thanksSentence, CLOSE_OUT_LINE, callWhenPhrase, groupOutcomes, NO_OUTCOME, looksLikeTranscript, draftBasis, type ApolloCall, type CallOutcomeFacet,
+  hasDraftSource, draftSource, wordCount, undoApolloAutoSent, isColdInfo, canDraftFollowUp, buildColdInfoPrompt, templateColdInfo, maxWordsFor, onBoard, boardCards, boardStageOf, touchDue, newManualFollowUp, theyGaveCallbackTiming, applyEmailHistory, emailedBy, fillPromptPlaceholders, DEFAULT_WRITING_INSTRUCTIONS, markSent, lastEmailTouchByContact, contactKeyOf, daysAgoLabel, greetingLine, thanksSentence, CLOSE_OUT_LINE, callWhenPhrase, groupOutcomes, NO_OUTCOME, looksLikeTranscript, draftBasis, type ApolloCall, type CallOutcomeFacet,
 } from "../../src/lib/followups";
 
 let bad = 0;
@@ -257,6 +258,22 @@ console.log("\nCold info email (Info Requested, no call notes)");
   chk("cold prompt: overview only, nothing invented, no meeting ask, always rules on", /asked for more information/.test(cp) && /Don't invent anything about the call/.test(cp) && /Don't suggest a call/.test(cp) && /No dashes or hyphens/.test(cp) && !/\{\{[a-z_]+\}\}/.test(cp));
   const ct = templateColdInfo(linkOnly, "Jack", new Date(2026, 11, 2));
   chk("cold template passes the checker and has no call claims", checkDraft(ct.subject, ct.body, linkOnly).problems.length === 0 && findBannedPhrases(ct.body, "").length === 0, checkDraft(ct.subject, ct.body, linkOnly).problems.join() + "|" + findBannedPhrases(ct.body, "").join());
+}
+
+console.log("\nTrellus record parsing");
+{
+  const camel = { payload: { sessionId: "x1", userLog: { disposition: "Info Requested ", source: "DISPOSITION_SOURCE_AI_EVAL", notes: "n" }, dialMetric: { isConnected: true, connectedDuration: 72.8 }, turnData: { texts: ["Hello.", "Hi Dana."], isCustomers: [true, false], starts: [0, 2.5] } } };
+  const c = parseTrellusSession(camel, "Jack", "Dana");
+  chk("camelCase record parses with speaker labels", !!c && c.transcript === "0:00 Dana: Hello.\n0:02 Jack: Hi Dana." && c.disposition === "Info Requested" && c.dispositionSource === "ai eval" && c.talkSeconds === 73, JSON.stringify(c));
+  const snake = { content: [{ type: "text", text: JSON.stringify({ session: { session_id: "x2", user_log: { disposition: "Call Back" }, turn_data: { texts: ["a", "b"], is_customers: [false, true] } } }) }] };
+  const sn = parseTrellusSession(snake, "Jack", "Omar");
+  chk("snake_case record inside JSON text parses", !!sn && sn.turns.length === 2 && sn.turns[1].speaker === "prospect" && sn.disposition === "Call Back", JSON.stringify(sn));
+  chk("junk gives null, no throw", parseTrellusSession({ content: [{ type: "text", text: "nope" }] }, "a", "b") === null);
+  chk("session id from the Apollo recording link", trellusSessionId("https://app.trellus.ai/transcripts?id=00302a46cb852b449a955a9fe836e5f6a66b0479a5c85f7a72394a") === "00302a46cb852b449a955a9fe836e5f6a66b0479a5c85f7a72394a" && trellusSessionId("https://app.trellus.ai/transcripts?id=aaa") === null);
+  chk("dispositions compare loosely", sameDisposition("Info Requested ", "info requested") && !sameDisposition("Info Requested", "Call Back Scheduled") && !sameDisposition(null, "x"));
+  const withTx = { ...f, trellusTranscript: "0:00 Dana: Our close takes three weeks.\n0:05 Jack: Got it." };
+  chk("a pulled transcript becomes the draft source and the prompt uses it", draftBasis(withTx) === "transcript" && /three weeks/.test(buildDraftPrompt(withTx, "Jack")) && /CALL TRANSCRIPT/.test(buildDraftPrompt(withTx, "Jack")));
+  chk("your own pasted notes still win over the pulled transcript", draftSource({ ...withTx, pastedNotes: "Wants a BC quote by Friday, call after the demo." }).startsWith("Wants a BC quote"));
 }
 
 console.log("\nTemplate draft (Jack's structure)");

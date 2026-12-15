@@ -289,6 +289,13 @@ export interface FollowUp {
   // length of the email being drafted").
   draftLength?: DraftLength;
   draftExtra?: string; // extra points from the rep to work in
+
+  // Pulled from the Trellus connector (trellus_get_session).
+  trellusTranscript?: string;
+  trellusDisposition?: string;
+  trellusDispositionSource?: string;
+  trellusTalkSeconds?: number;
+  trellusFetchedAt?: string;
 }
 
 export type DraftLength = "short" | "standard" | "detailed";
@@ -352,6 +359,7 @@ const STICKY: (keyof FollowUp)[] = [
   "draftedAt", "outlookDraftId", "outlookWebLink", "sentAt", "sentSubject", "sentVia", "emailHistory",
   "boardStage", "nextTouchAt", "boardNote", "manual",
   "draftLength", "draftExtra",
+  "trellusTranscript", "trellusDisposition", "trellusDispositionSource", "trellusTalkSeconds", "trellusFetchedAt",
 ];
 
 // A refresh updates what Apollo knows (summary, contact details, call
@@ -546,7 +554,17 @@ export const stripLinks = (t: string) =>
 export function draftSource(f: FollowUp): string {
   const pasted = (f.pastedNotes || "").trim();
   if (stripLinks(pasted).length >= 15) return pasted;
+  // The full transcript pulled from Trellus beats Trellus's short summary.
+  if ((f.trellusTranscript || "").trim()) return f.trellusTranscript!.trim();
   return stripLinks(f.summary).length >= 15 ? f.summary.trim() : "";
+}
+
+// The conversation itself, when there is one: pasted transcript first, then
+// the one pulled from Trellus.
+export function transcriptText(f: FollowUp): string {
+  const pasted = (f.pastedNotes || "").trim();
+  if (pasted && looksLikeTranscript(pasted)) return pasted;
+  return (f.trellusTranscript || "").trim();
 }
 
 export const hasDraftSource = (f: FollowUp) => draftSource(f).length > 0;
@@ -567,6 +585,7 @@ export function looksLikeTranscript(text: string): boolean {
 export function draftBasis(f: FollowUp): DraftBasis | null {
   const pasted = (f.pastedNotes || "").trim();
   if (stripLinks(pasted).length >= 15) return looksLikeTranscript(pasted) ? "transcript" : "notes";
+  if ((f.trellusTranscript || "").trim()) return "transcript";
   if (stripLinks(f.summary).length >= 15) return "summary";
   return isColdInfo(f) ? "cold" : null;
 }
@@ -847,7 +866,7 @@ export function buildDraftPrompt(f: FollowUp, senderFirstName: string, now: Date
   const source = transcript
     ? [
         `CALL TRANSCRIPT (raw and word for word; ${senderFirstName || "the rep"} is the rep, ${greetingName || "the prospect"} is the prospect):`,
-        (f.pastedNotes || "").trim().slice(0, MAX_TRANSCRIPT_CHARS),
+        transcriptText(f).slice(0, MAX_TRANSCRIPT_CHARS),
         f.summary.trim() ? `\nTRELLUS SUMMARY (orientation only; where it disagrees with the transcript, the transcript wins):\n${f.summary.trim()}` : null,
       ]
     : [`CALL NOTES (${basis === "notes" ? "written by the rep after the call" : "from the call recording summary"}):`, draftSource(f)];

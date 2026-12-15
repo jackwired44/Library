@@ -203,3 +203,10 @@ textarea.field { padding: 8px 10px; resize: vertical; }
 .fu-conn-recheck { justify-self: start; background: none; border: 0; padding: 2px 0 0; color: var(--brand, #0e7a72); font: inherit; font-size: 12px; cursor: pointer; }
 @media (max-width: 700px) { .fu-conns { position: static; margin: 16px; } }
 .main { padding-bottom: 130px; }
+
+/* Trellus transcript block in the draft panel */
+.fu-trellus { margin: 10px 0; padding: 10px 12px; border: 1px solid var(--line, #dbe4e6); border-radius: 8px; background: var(--surface, #fff); display: grid; gap: 6px; font-size: 13px; }
+.fu-trellus-head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.fu-transcript { white-space: pre-wrap; font: 12px/1.5 var(--font-mono, monospace); max-height: 260px; overflow: auto; margin: 6px 0 0; padding: 8px; background: var(--surface-sunken, #f3f8f8); border-radius: 6px; }
+.fu-dispo-check { font-size: 13px; }
+.fu-trellus .btn { justify-self: start; }

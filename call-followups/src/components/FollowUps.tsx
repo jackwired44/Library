@@ -62,11 +62,13 @@ import {
   getSample,
   loadApolloUsers,
   loadEmailHistory,
+  loadTrellusCall,
   KNOWN_REPS,
   loadOutcomes,
   pullCallsSince,
 } from "../lib/apolloCalls";
 import LocalTime from "./LocalTime";
+import { sameDisposition } from "../lib/trellus";
 import FollowUpBoard from "./FollowUpBoard";
 import { loadSetting, saveSetting, deleteRow } from "../lib/store";
 import { useNow } from "../lib/useNow";
@@ -879,7 +881,42 @@ function DraftPanel({
   const [outlookLink, setOutlookLink] = useState<string | null>(row.outlookWebLink || null);
   const started = useRef(false);
 
-  const working: FollowUp = { ...row, pastedNotes: pasted, draftLength: length, draftExtra: extra.trim() || undefined };
+  // Full transcript + disposition pulled from the Trellus connector.
+  const [tx, setTx] = useState({
+    trellusTranscript: row.trellusTranscript,
+    trellusDisposition: row.trellusDisposition,
+    trellusDispositionSource: row.trellusDispositionSource,
+    trellusTalkSeconds: row.trellusTalkSeconds,
+    trellusFetchedAt: row.trellusFetchedAt,
+  });
+  const [txState, setTxState] = useState<"idle" | "loading" | "error">("idle");
+  const [txErr, setTxErr] = useState<string | null>(null);
+  const working: FollowUp = { ...row, ...tx, pastedNotes: pasted, draftLength: length, draftExtra: extra.trim() || undefined };
+
+  async function pullTranscript(): Promise<FollowUp | null> {
+    if (!row.trellusUrl) return null;
+    setTxState("loading");
+    setTxErr(null);
+    try {
+      const call = await loadTrellusCall(row.trellusUrl, senderFirst || "Rep", row.firstName || "Prospect");
+      const next = {
+        trellusTranscript: call.hasTranscript ? call.transcript : undefined,
+        trellusDisposition: call.disposition || undefined,
+        trellusDispositionSource: call.dispositionSource || undefined,
+        trellusTalkSeconds: call.talkSeconds ?? undefined,
+        trellusFetchedAt: new Date().toISOString(),
+      };
+      setTx(next);
+      setTxState("idle");
+      if (!call.hasTranscript) setTxErr("Trellus has no transcript on this call, so the draft uses the summary.");
+      onSave({ ...row, pastedNotes: pasted, draftLength: length, draftExtra: extra.trim() || undefined, ...next });
+      return { ...working, ...next };
+    } catch (e) {
+      setTxState("error");
+      setTxErr(String((e as Error)?.message || e));
+      return null;
+    }
+  }
   const canDraft = canDraftFollowUp(working);
   const cold = isColdInfo(working);
   const pastedIsTranscript = looksLikeTranscript(pasted);
@@ -889,11 +926,13 @@ function DraftPanel({
   const check = body ? checkDraft(subject, body, working) : null;
 
   function commit(patch: Partial<FollowUp>) {
-    onSave({ ...row, pastedNotes: pasted, draftLength: length, draftExtra: extra.trim() || undefined, draftSubject: subject, draftBody: body, draftSource: source, ...patch });
+    onSave({ ...row, ...tx, pastedNotes: pasted, draftLength: length, draftExtra: extra.trim() || undefined, draftSubject: subject, draftBody: body, draftSource: source, ...patch });
   }
 
-  async function generate(mode: "ai" | "template") {
-    if (!canDraft) { setErr("There's nothing from the call to draft from yet. Open the recording and paste a few notes below."); return; }
+  async function generate(mode: "ai" | "template", override?: FollowUp) {
+    const w = override || working;
+    const coldNow = isColdInfo(w);
+    if (!canDraftFollowUp(w)) { setErr("There's nothing from the call to draft from yet. Open the recording and paste a few notes below."); return; }
     setBusy("draft");
     setErr(null);
     setMsg(null);
@@ -903,10 +942,10 @@ function DraftPanel({
       const sample = await getSample();
       if (sample) {
         try {
-          const prompt = cold ? buildColdInfoPrompt(working, senderFirst, new Date(), coldInstructions) : buildDraftPrompt(working, senderFirst, new Date(), instructions);
+          const prompt = coldNow ? buildColdInfoPrompt(w, senderFirst, new Date(), coldInstructions) : buildDraftPrompt(w, senderFirst, new Date(), instructions);
           out = parseDraftJson(await sample.json(prompt, { modelTier: "default", cache: false }));
           if (out) {
-            const banned = findBannedPhrases(`${out.subject}\n${out.body}`, `${draftSource(working)}\n${working.summary}`);
+            const banned = findBannedPhrases(`${out.subject}\n${out.body}`, `${draftSource(w)}\n${w.summary}`);
             if (banned.length) {
               const retry = parseDraftJson(
                 await sample.json(`${prompt}\n\nYour last draft used these, which are not allowed: ${banned.join(", ")}. Rewrite it without them.`, { modelTier: "default", cache: false })
@@ -915,7 +954,7 @@ function DraftPanel({
             }
             // A draft that still talks about its own notes/recording never
             // reaches the editor. Jack: "never say this".
-            const stillBad = findBannedPhrases(`${out.subject}\n${out.body}`, `${draftSource(working)}\n${working.summary}`);
+            const stillBad = findBannedPhrases(`${out.subject}\n${out.body}`, `${draftSource(w)}\n${w.summary}`);
             if (stillBad.some((h) => h === "talks about the notes/recording" || h === "timed call ask" || h === "suggests a call they didn't time")) {
               out = null;
               setMsg(`Claude's draft broke one of your rules (${stillBad.join(", ")}), so this is the template draft. Regenerate to try again.`);
@@ -932,17 +971,22 @@ function DraftPanel({
         setMsg("Claude drafting isn't available in this view, so this is the template draft.");
       }
     }
-    if (!out) out = cold ? templateColdInfo(working, senderFirst) : templateDraft(working, senderFirst);
+    if (!out) out = coldNow ? templateColdInfo(w, senderFirst) : templateDraft(w, senderFirst);
     setSubject(out.subject);
     setBody(out.body);
     setSource(used);
-    const usedBasis = cold ? "cold" : used === "template" && draftBasis(working) === "transcript"
+    const usedBasis = coldNow ? "cold" : used === "template" && draftBasis(w) === "transcript"
       ? (row.summary.trim() ? "summary" : undefined)
-      : draftBasis(working) || undefined;
+      : draftBasis(w) || undefined;
     setBasis(usedBasis);
     setAppliedSettings(`${length}|${extra.trim()}`);
     onSave({
       ...row,
+      trellusTranscript: w.trellusTranscript,
+      trellusDisposition: w.trellusDisposition,
+      trellusDispositionSource: w.trellusDispositionSource,
+      trellusTalkSeconds: w.trellusTalkSeconds,
+      trellusFetchedAt: w.trellusFetchedAt,
       pastedNotes: pasted,
       draftLength: length,
       draftExtra: extra.trim() || undefined,
@@ -961,7 +1005,15 @@ function DraftPanel({
   useEffect(() => {
     if (started.current) return;
     started.current = true;
-    if (!row.draftBody && canDraft) generate("ai");
+    (async () => {
+      let w: FollowUp = working;
+      // No transcript yet: pull it from Trellus before the first draft.
+      if (row.trellusUrl && !row.trellusTranscript && !looksLikeTranscript(pasted)) {
+        const got = await pullTranscript();
+        if (got) w = got;
+      }
+      if (!row.draftBody && canDraftFollowUp(w)) generate("ai", w);
+    })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -1018,6 +1070,41 @@ function DraftPanel({
             )}
           </div>
           {row.summary ? <p>{row.summary}</p> : <p className="fu-muted">Trellus didn't leave a summary on this call.</p>}
+          {row.trellusUrl && (
+            <div className="fu-trellus" aria-label="Trellus transcript">
+              {txState === "loading" && <div className="fu-muted">Pulling the full transcript from Trellus…</div>}
+              {txState !== "loading" && tx.trellusTranscript && (
+                <>
+                  <div className="fu-trellus-head">
+                    <strong>Full transcript from Trellus</strong>
+                    <span className="fu-muted">
+                      {tx.trellusTranscript.split("\n").length} lines{tx.trellusTalkSeconds ? ` · talked ${Math.floor(tx.trellusTalkSeconds / 60)}m ${tx.trellusTalkSeconds % 60}s` : ""}
+                    </span>
+                  </div>
+                  <details>
+                    <summary>Show transcript</summary>
+                    <pre className="fu-transcript">{tx.trellusTranscript}</pre>
+                  </details>
+                </>
+              )}
+              {txState !== "loading" && (tx.trellusDisposition || row.outcomeLabel) && tx.trellusFetchedAt && (
+                <div className="fu-dispo-check">
+                  Apollo: <strong>{row.outcomeLabel.trim() || "none"}</strong> · Trellus: <strong>{tx.trellusDisposition || "none logged"}</strong>
+                  {tx.trellusDispositionSource ? <span className="fu-muted"> ({tx.trellusDispositionSource})</span> : null}{" "}
+                  {sameDisposition(row.outcomeLabel, tx.trellusDisposition)
+                    ? <span className="status-pill success">Match</span>
+                    : <span className="status-pill warning">Different</span>}
+                </div>
+              )}
+              {txErr && <div className={txState === "error" ? "fu-error" : "fu-muted"} role="status">{txErr}</div>}
+              {txState === "error" && (
+                <button className="btn btn-ghost btn-sm" onClick={() => void pullTranscript()}>Try again</button>
+              )}
+              {txState === "idle" && !tx.trellusFetchedAt && (
+                <button className="btn btn-secondary btn-sm" onClick={() => void pullTranscript()}>Pull transcript from Trellus</button>
+              )}
+            </div>
+          )}
           {row.emailHistory && (
             <div className="fu-muted" style={{ marginBottom: 8 }}>
               <strong>Emailed before:</strong>{" "}
@@ -1031,8 +1118,8 @@ function DraftPanel({
           <label className="fu-label" style={{ display: "block" }}>
             Paste the Trellus transcript or your own notes
             <span className="fu-muted" style={{ fontWeight: 400, display: "block" }}>
-              {row.trellusUrl ? "Open the recording, copy its transcript and paste it here. " : ""}
-              Whatever you paste is used instead of the summary above.
+              {tx.trellusTranscript ? "Only needed for your own notes. " : row.trellusUrl ? "Only needed if Trellus isn't connected: open the recording, copy its transcript and paste it here. " : ""}
+              Whatever you paste is used first.
             </span>
             <textarea
               className="field"
