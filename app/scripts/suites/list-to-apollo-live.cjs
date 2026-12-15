@@ -136,8 +136,24 @@ const ok = (n, c, d = '') => { c ? (pass++, console.log('  ok   ' + n)) : (fail+
   ok('  ...and says it will not create one', /will not create a new one/.test(await body()));
   ok('  ...and nothing was written', (await calls()).every(c => !/labels_add|contacts_update/.test(c.tool)));
 
-  await target.fill('November Dynamics');
-  await panel.locator('button[aria-label="Find this Apollo list"]').click(); await sleep(700);
+  // Per Jack 2026-12-15: "select the exact csv i want to push it to."
+  // Picking from his real Apollo lists, rather than typing the name.
+  await panel.locator('button[aria-label="Load my Apollo lists"]').click(); await sleep(900);
+  const pick = panel.locator('select[aria-label="Pick the Apollo list"]');
+  ok('his Apollo lists can be picked from', await pick.count() === 1);
+  ok('  ...the typed box is gone once they load',
+    await panel.locator('input[aria-label="Apollo list name"]').count() === 0);
+  ok('  ...each option names the list and its size',
+    /November Dynamics \(412\)/.test(await pick.innerText()), await pick.innerText());
+  ok('  ...the matching list is pre-picked', (await pick.inputValue()) === 'November Dynamics',
+    await pick.inputValue());
+  ok('  ...and reading them wrote nothing',
+    (await calls()).every(c => !/labels_add|contacts_update/.test(c.tool)));
+  await pick.selectOption('November Dynamics'); await sleep(400);
+  // 2026-12-15: re-pointed, not loosened. "Find it" was the only way to
+  // confirm a TYPED name; picking one confirms it by construction. The
+  // assertion below — the panel states the real list and its real size
+  // before anything can be pushed — is unchanged.
   ok('the real list is found, with its size', /Found "November Dynamics" — 412 contacts today/.test(await body()), await body());
   ok('reading the lists asked for CONTACT lists only',
     (await calls()).filter(c => c.tool.endsWith('labels_index')).every(c => c.args.label_modality === 'contacts'));

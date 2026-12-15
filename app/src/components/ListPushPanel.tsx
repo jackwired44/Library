@@ -14,7 +14,7 @@
  */
 import { useState } from "react";
 import { previewPush, applyPush, hasChange, splitForListPush, apolloListExists, addToApolloList,
-  type PushPlan, type PushProgress, type PushResult, type ApolloListInfo } from "../lib/apolloPush";
+  loadApolloLists, type PushPlan, type PushProgress, type PushResult, type ApolloListInfo } from "../lib/apolloPush";
 import { confirmAction } from "../lib/confirmBox";
 import { downloadBlob, toCSV } from "../lib/csv";
 import { EXPORT_LABELS } from "../lib/detection";
@@ -33,7 +33,9 @@ export default function ListPushPanel({ listName, leads, onClose, notesOnly }: {
 }) {
   const [plans, setPlans] = useState<PushPlan[] | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
-  const [busy, setBusy] = useState<"" | "preview" | "push" | "list">("");
+  const [busy, setBusy] = useState<"" | "preview" | "push" | "list" | "lists">("");
+  /** His real Apollo lists, once loaded — the picker Jack asked for. */
+  const [lists, setLists] = useState<ApolloListInfo[] | null>(null);
   const [prog, setProg] = useState<PushProgress | null>(null);
   const [err, setErr] = useState("");
   const [results, setResults] = useState<PushResult[] | null>(null);
@@ -85,6 +87,24 @@ export default function ListPushPanel({ listName, leads, onClose, notesOnly }: {
     setBusy("list"); setErr(""); setAddNote("");
     try { setFound((await apolloListExists(target)) ?? "none"); }
     catch (e) { setErr(e instanceof Error ? e.message : String(e)); setFound(null); }
+    finally { setBusy(""); }
+  }
+
+  /**
+   * Per Jack 2026-12-15: "select the exact csv i want to push it to."
+   * Reads his real Apollo lists so the target is PICKED, not typed — which
+   * also makes the exact-name guard unmissable, since a picked list is by
+   * definition one Apollo already has.
+   */
+  async function loadLists() {
+    setBusy("lists"); setErr(""); setAddNote("");
+    try {
+      const got = await loadApolloLists();
+      setLists(got.slice().sort((a, b) => a.name.localeCompare(b.name)));
+      // Pre-select the one matching this list's own name, if there is one.
+      const hit = got.find((l) => l.name.trim().toLowerCase() === listName.trim().toLowerCase());
+      if (hit) { setTarget(hit.name); setFound(hit); }
+    } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(""); }
   }
 
@@ -160,13 +180,36 @@ export default function ListPushPanel({ listName, leads, onClose, notesOnly }: {
               has straight onto the list, instead of re-importing the CSV. Nobody is created, no field changes, and
               anyone already on the list is skipped by Apollo — so it can't duplicate them the way a re-import does.
             </span>
-            <input value={target} onChange={(e) => { setTarget(e.target.value); setFound(null); setAddNote(""); }}
-              aria-label="Apollo list name" placeholder="Apollo list name"
-              style={{ minWidth: 240 }} />
-            <button className="btn btn-sm btn-secondary" onClick={checkList} disabled={!!busy || !target.trim()}
-              aria-label="Find this Apollo list"
-              title="Looks the name up in your Apollo lists. Nothing is written.">
-              {busy === "list" ? "Checking…" : "Find it"}
+            {lists
+              ? (
+                <select value={typeof found === "object" && found ? found.name : ""} aria-label="Pick the Apollo list"
+                  onChange={(e) => {
+                    const hit = lists.find((l) => l.name === e.target.value) ?? null;
+                    setTarget(hit?.name ?? ""); setFound(hit); setAddNote("");
+                  }}
+                  style={{ minWidth: 280 }}>
+                  <option value="">Pick the Apollo list…</option>
+                  {lists.map((l) => (
+                    <option key={l.id} value={l.name}>{l.name} ({l.count.toLocaleString()})</option>
+                  ))}
+                </select>
+              )
+              : (
+                <>
+                  <input value={target} onChange={(e) => { setTarget(e.target.value); setFound(null); setAddNote(""); }}
+                    aria-label="Apollo list name" placeholder="Apollo list name"
+                    style={{ minWidth: 240 }} />
+                  <button className="btn btn-sm btn-secondary" onClick={checkList} disabled={!!busy || !target.trim()}
+                    aria-label="Find this Apollo list"
+                    title="Looks the name up in your Apollo lists. Nothing is written.">
+                    {busy === "list" ? "Checking…" : "Find it"}
+                  </button>
+                </>
+              )}
+            <button className="btn btn-sm btn-secondary" onClick={loadLists} disabled={!!busy}
+              aria-label="Load my Apollo lists"
+              title="Reads your Apollo lists so you can pick one. Read-only — nothing is written.">
+              {busy === "lists" ? "Loading…" : lists ? "↻ Reload lists" : "📋 Pick from my Apollo lists"}
             </button>
             <button className="btn btn-sm btn-primary" onClick={runAddToList}
               disabled={!!busy || typeof found !== "object" || !found || !split?.addable.length}

@@ -588,7 +588,7 @@ export default function ListsView({ lists, loading, error, onRename, onDelete, o
                           {list.rows.length > 0 && storedLeadsOf(list).length > 0 && (
                             <button className="menu-item" aria-label={`Push ${list.name} names and notes to Apollo`}
                               onClick={() => { setMenuFor(null); setPushOpen((cur) => (cur === list.id ? null : list.id)); }}>
-                              ⬆ Push names &amp; notes
+                              ⬆ Push &amp; upload to Apollo
                             </button>
                           )}
                           {onUpdateMeta && (
