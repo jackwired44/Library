@@ -117,10 +117,7 @@ Draft (or Enter). Same draft panel, same transcript-only rules, same saved
 prompts and per-user storage as the full tool. `npm run build:quick`
 writes `dist-quick/index.html`, published as its own Artifact. Test:
 `node scripts/quick/quick-ui.cjs` against `vite preview --outDir dist-quick
---port 4175`. Capabilities: Apollo.io `apollo_users_api_profile` (sign-in
-check), Microsoft 365 `outlook_create_draft` and `get_granted_scopes`,
-Trellus `trellus_get_session` and `trellus_bootstrap`, plus `sample`, `db`
-and `user`.
+--port 4175`. Capabilities: the same full set as the main tool.
 
 ## Connection agent
 
