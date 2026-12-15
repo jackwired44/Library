@@ -291,6 +291,10 @@ export interface FollowUp {
   sentSubject?: string;
   // How it was marked sent: the Sent button, or found in Outlook/Apollo.
   sentVia?: "manual" | "outlook" | "apollo";
+  // The sent email as Outlook has it: a link that opens it, and its first
+  // lines. Filled from the Outlook check, never typed in.
+  sentWebLink?: string;
+  sentSummary?: string;
   // Every email the team has sent this person, from Apollo + Outlook.
   emailHistory?: EmailHistory;
 
@@ -298,6 +302,11 @@ export interface FollowUp {
   boardStage?: BoardStage;
   nextTouchAt?: string; // YYYY-MM-DD, local
   boardNote?: string;
+  // The date the rep told them they'd follow up by (YYYY-MM-DD, local).
+  followUpBy?: string;
+  // A Trellus link the rep pasted onto this call. Wins over the link in the
+  // Apollo call note and survives later pulls.
+  trellusUrlManual?: string;
   manual?: boolean; // added by hand, not from an Apollo call
   quick?: boolean; // started from a pasted Trellus link
 
@@ -345,6 +354,10 @@ export interface PastEmail {
   subject?: string;
   by: string;
   source: "apollo" | "outlook";
+  // Outlook only: the message's own link and its opening lines, so a sent
+  // follow-up can be reopened in Outlook from the board.
+  webLink?: string;
+  summary?: string;
 }
 
 export interface EmailHistory {
@@ -382,8 +395,8 @@ export function toFollowUp(call: ApolloCall, count: number, facets: CallOutcomeF
 
 const STICKY: (keyof FollowUp)[] = [
   "status", "pastedNotes", "draftSubject", "draftBody", "draftSource", "draftBasis", "draftEvidence", "emailKind", "draftClose",
-  "draftedAt", "outlookDraftId", "outlookWebLink", "sentAt", "sentSubject", "sentVia", "emailHistory",
-  "boardStage", "nextTouchAt", "boardNote", "manual",
+  "draftedAt", "outlookDraftId", "outlookWebLink", "sentAt", "sentSubject", "sentVia", "sentWebLink", "sentSummary", "emailHistory",
+  "boardStage", "nextTouchAt", "boardNote", "manual", "followUpBy", "trellusUrlManual",
   "draftLength", "draftExtra",
   "trellusTranscript", "trellusDisposition", "trellusDispositionSource", "trellusTalkSeconds", "trellusFetchedAt",
 ];
@@ -458,14 +471,26 @@ export function markSent(r: FollowUp, at: Date = new Date()): FollowUp {
 // when the Sent button is forgotten.
 export function applyEmailHistory(r: FollowUp, h: EmailHistory): FollowUp {
   const next: FollowUp = { ...r, emailHistory: h };
-  if (r.status === "sent" || r.status === "skipped") return next;
-  const callMs = Date.parse(r.callAt);
   // Only an Outlook email counts as the follow-up. An Apollo email after the
   // call is the next cold sequence step, not a reply to the conversation.
-  const after = h.emails.filter((e) => e.source === "outlook" && Number.isFinite(callMs) && Date.parse(e.at) >= callMs);
-  if (!after.length) return next;
-  const first = after[after.length - 1]; // earliest email after the call
-  return { ...next, status: "sent", sentAt: first.at, sentSubject: first.subject, sentVia: first.source };
+  const first = followUpEmailOf(next);
+  if (r.status === "skipped") return next;
+  if (r.status === "sent") {
+    // Already sent: attach the Outlook copy so it can be opened from here.
+    if (first && !r.sentWebLink) return { ...next, sentWebLink: first.webLink, sentSummary: first.summary, sentSubject: r.sentSubject || first.subject };
+    return next;
+  }
+  if (!first) return next;
+  return { ...next, status: "sent", sentAt: first.at, sentSubject: first.subject, sentVia: first.source, sentWebLink: first.webLink, sentSummary: first.summary };
+}
+
+// The follow-up as Outlook has it: the earliest Outlook email to this
+// person at or after the call.
+export function followUpEmailOf(r: FollowUp): PastEmail | null {
+  const callMs = Date.parse(r.callAt);
+  if (!Number.isFinite(callMs)) return null;
+  const after = (r.emailHistory?.emails || []).filter((e) => e.source === "outlook" && Date.parse(e.at) >= callMs);
+  return after.length ? after[after.length - 1] : null;
 }
 
 // One-time cleanup: before Dec 15, 2026 an Apollo sequence email after the
@@ -475,7 +500,7 @@ export function applyEmailHistory(r: FollowUp, h: EmailHistory): FollowUp {
 // Outlook is left alone.
 export function undoApolloAutoSent(r: FollowUp): FollowUp | null {
   if (r.status !== "sent" || r.sentVia !== "apollo") return null;
-  return { ...r, status: r.draftBody ? "drafted" : "new", sentAt: undefined, sentSubject: undefined, sentVia: undefined };
+  return { ...r, status: r.draftBody ? "drafted" : "new", sentAt: undefined, sentSubject: undefined, sentVia: undefined, sentWebLink: undefined, sentSummary: undefined };
 }
 
 // Everyone who has ever emailed them, with a count per person and source.
@@ -581,6 +606,7 @@ export function mergeFollowUp(existing: FollowUp | undefined, fresh: FollowUp): 
   for (const k of STICKY) {
     if (existing[k] !== undefined) out[k] = existing[k];
   }
+  if (existing.trellusUrlManual) out.trellusUrl = existing.trellusUrlManual;
   return out as unknown as FollowUp;
 }
 
@@ -1229,4 +1255,42 @@ export async function loadFollowUps(): Promise<FollowUp[]> {
 
 export async function saveFollowUp(f: FollowUp): Promise<void> {
   await saveRow(f);
+}
+
+// Undo a Sent or Skip: back to owed (or drafted, when a draft exists).
+export function unmarkSent(r: FollowUp): FollowUp {
+  return { ...r, status: r.draftBody ? "drafted" : "new", sentAt: undefined, sentSubject: undefined, sentVia: undefined, sentWebLink: undefined, sentSummary: undefined };
+}
+
+// The call's disposition as shown on a card. A pasted Trellus link has no
+// Apollo disposition, so Trellus's own is used once the call is read.
+export function dispositionOf(r: FollowUp): string {
+  if (r.quick) return r.trellusDisposition ? `${r.trellusDisposition} (Trellus)` : "Trellus link";
+  return r.outcomeLabel || "No disposition";
+}
+
+// Put a pasted Trellus link on a call. A different call clears the
+// transcript read from the old one, so the next draft reads the new call.
+export function setTrellusLink(r: FollowUp, url: string): FollowUp {
+  const link = url.trim();
+  if (link === (r.trellusUrl || "")) return r;
+  return {
+    ...r,
+    trellusUrl: link || null,
+    trellusUrlManual: link || undefined,
+    trellusTranscript: undefined,
+    trellusDisposition: undefined,
+    trellusDispositionSource: undefined,
+    trellusTalkSeconds: undefined,
+    trellusFetchedAt: undefined,
+  };
+}
+
+// Every email the team sent this person, newest first per source:
+// Outlook (the rep's own mailbox) and Apollo (sequence emails).
+export function lastEmailsBySource(r: FollowUp): { outlook: PastEmail | null; apollo: PastEmail | null; outlookCount: number; apolloCount: number } {
+  const all = r.emailHistory?.emails || [];
+  const o = all.filter((e) => e.source === "outlook");
+  const a = all.filter((e) => e.source === "apollo");
+  return { outlook: o[0] || null, apollo: a[0] || null, outlookCount: o.length, apolloCount: a.length };
 }

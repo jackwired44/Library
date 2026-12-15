@@ -76,7 +76,7 @@ let b;
   ok(await pg.evaluate(() => getComputedStyle(document.querySelector(".cfu-host").shadowRoot.querySelector(".fu-conns")).position) === "static", "connection panel sits in the tab, not fixed over the menu");
   await pg.click('button:has-text("Pull calls")'); await sleep(1500);
   ok(/Nina Test/.test(await pg.locator("main").innerText()), "pulls the call for Nina");
-  await pg.locator("tr", { hasText: "Nina Test" }).locator('button:has-text("Draft")').click(); await sleep(1500);
+  await pg.locator('tr[aria-label="Nina Test"] button:has-text("Draft")').click(); await sleep(1500);
   const get = await pg.evaluate(() => window.__calls.filter((c) => c.tool === "trellus_get_session"));
   ok(get.length === 1 && get[0].input.session_id === "ab".repeat(24), "opening the call pulls its Trellus transcript");
   const prompt = await pg.evaluate(() => (window.__prompts || []).join("\n"));

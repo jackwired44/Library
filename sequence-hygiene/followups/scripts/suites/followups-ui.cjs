@@ -60,6 +60,8 @@ const MOCK = () => {
       }
       if (tool === 'outlook_email_search') {
         // Priya got an email from Jack's Outlook three days before her call.
+        // Dana's follow-up shows up in Outlook once the test says it was sent.
+        if (input.recipient === 'dana@acmemfg.com' && window.__danaSent) return { content: [{ type: 'text', text: JSON.stringify({ id: 'm-dana', subject: 'business central next steps', sender: 'jack@example.com', senderName: 'Jack Test', sentDateTime: iso(0.5), summary: 'Hi Dana, thanks for the time today.', webLink: 'https://outlook.office365.com/owa/?ItemID=DANA1' }) }] };
         if (input.recipient === 'priya@cedar.io') return { content: [{ type: 'text', text: JSON.stringify({ subject: 'cedar intro', sender: 'jack@example.com', senderName: 'Jack Test', receivedDateTime: iso(100) }) }, { type: 'text', text: JSON.stringify({ moreResults: false }) }] };
         return { payload: [] };
       }
@@ -88,8 +90,9 @@ const drawerText = async (page) => { await page.evaluate(() => document.querySel
   await sleep(900);
 
   let t = await page.locator('main').innerText();
-  ok('page renders with empty state', /Call follow-ups/.test(t) && /click Pull calls/i.test(t), t.slice(0, 300));
-  ok('three steps are laid out', /Pick the calls/.test(t) && /Choose who to email/.test(t) && /Click Draft on a row/.test(t), JSON.stringify(t.slice(0, 700)));
+  ok('page renders with empty state', /Paste a Trellus link above/.test(t) && /Pull calls/.test(t), t.slice(0, 300));
+  ok('step 1 is Pick the calls, step 2 is Follow-ups', /Pick the calls/.test(t) && /Follow-ups/.test(t) && /Refresh today/.test(t), t.slice(0, 400));
+  ok('one view: no Queue or Board tabs, link box first', !(await page.locator('button[role="tab"]:has-text("Queue")').count()) && await page.evaluate(() => { const f = document.querySelector('form.fu-quick'); const c = document.querySelector('.fu-filters'); return !!f && !!c && (f.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_FOLLOWING) > 0; }));
   {
     const conns = await page.locator('aside[aria-label="Connection health"]').innerText();
     ok('connection agent: Apollo and Outlook healthy, Trellus not set up', /Apollo\s*Healthy/.test(conns) && /Outlook\s*Healthy/.test(conns) && /Trellus\s*Not set up/.test(conns) && /1 needs attention/.test(conns), conns);
@@ -97,7 +100,8 @@ const drawerText = async (page) => { await page.evaluate(() => document.querySel
     ok('expanding the agent shows the exact fix', /Add custom connector/.test(await page.locator('aside[aria-label="Connection health"]').innerText()));
     await page.click('.fu-conns-head'); await sleep(200);
   }
-  ok('defaults to Last 7 days', await page.locator('[aria-label="Date range"] .seg-btn.active').innerText() === 'Last 7 days');
+  ok('defaults to Today', await page.locator('[aria-label="Date range"] .seg-btn.active').innerText() === 'Today');
+  await page.click('[aria-label="Date range"] .seg-btn:has-text("Last 7 days")'); await sleep(200);
 
   // Disposition picker: lists every Apollo disposition before any pull.
   {
@@ -121,14 +125,35 @@ const drawerText = async (page) => { await page.evaluate(() => document.querySel
   ok('disposition defaulted to Info Requested', /^Info Requested/.test(await page.locator('button[aria-label="Dispositions"]').innerText()));
   ok('shows the two Info Requested leads', /Dana Reed/.test(t) && /Priya Shah/.test(t), t.slice(0, 600));
   ok('excludes No Answer and out-of-range calls', !/Omar Lee/.test(t) && !/Old Lead/.test(t));
-  ok('rows never show the Trellus summary; transcript pulls on open', /Transcript pulls on open/.test(t) && !/evaluating NetSuite/.test(t), t.slice(0, 900));
+  ok('cards never show the Trellus summary', !/evaluating NetSuite/.test(t), t.slice(0, 900));
   ok('recording link present', await page.locator('a:has-text("Recording ↗")').count() === 2);
-  ok('owe an email count shows both leads', /Owe an email \(2\)/.test(await page.locator('main').innerText()) && /Followed up \(0\)/.test(await page.locator('main').innerText()));
+  {
+    const th = (await page.locator('.fu-table thead').innerText()).replace(/\s+/g, ' ');
+    ok('columns: contact, call, emailed before, follow-up date, call link, email', /Contact Call Emailed before Said I'd follow up Call link Email/i.test(th) && !/Their time|From the transcript/i.test(th), th);
+  }
+  {
+    const owe = await page.locator('.fu-table').innerText();
+    ok('Owe an email lists both leads with a count', /Dana Reed/.test(owe) && /Priya Shah/.test(owe) && /Owe an email \(2\)/.test(await page.locator('main').innerText()), owe);
+    ok('row shows title, company, disposition and rep', /Controller/.test(owe) && /Acme Mfg/.test(owe) && /Info Requested/.test(owe) && /by Jack Test/.test(owe), owe);
+    ok('a call with a link reads Linked, no paste box', /Linked/.test(owe) && (await page.locator('.fu-table input[aria-label="Trellus link"]').count()) === 0, owe);
+    ok('oldest call first', owe.indexOf('Priya Shah') < owe.indexOf('Dana Reed'), owe);
+  }
   await sleep(800);
   t = await page.locator('main').innerText();
   ok('email history checked after the pull', /Checked Apollo and Outlook for 2 contacts/.test(t), t.slice(0, 700));
-  ok('Priya shows Jack emailed her from Outlook before the call', /Emailed before call/.test(await page.locator('tr', { hasText: 'Priya Shah' }).innerText()) && /Outlook/.test(await page.locator('tr', { hasText: 'Priya Shah' }).innerText()));
-  ok('an email before the call does not mark it sent', /Priya Shah/.test(await page.locator('.table-card').first().innerText()));
+  ok('Priya shows an earlier Outlook email', /Outlook/.test(await page.locator('tr[aria-label="Priya Shah"]').innerText()));
+  ok('Dana shows the earlier Apollo email', /Apollo/.test(await page.locator('tr[aria-label="Dana Reed"]').innerText()));
+  ok('an email before the call does not mark it sent', /Priya Shah/.test(await page.locator('.fu-table').innerText()));
+  // Follow-up date promised on the call, and pasting a different call link.
+  await page.locator('tr[aria-label="Dana Reed"] input[aria-label="Said I\'d follow up by"]').fill('2020-01-02'); await sleep(300);
+  ok('a past follow-up date shows Due', /Due/.test(await page.locator('tr[aria-label="Dana Reed"]').innerText()));
+  await page.locator('tr[aria-label="Priya Shah"] button:has-text("Change")').click(); await sleep(150);
+  await page.locator('tr[aria-label="Priya Shah"] input[aria-label="Trellus link"]').fill('not a link');
+  await page.locator('tr[aria-label="Priya Shah"] input[aria-label="Trellus link"]').press('Enter'); await sleep(200);
+  ok('a bad pasted link is refused', /Not a Trellus call link/.test(await page.locator('tr[aria-label="Priya Shah"]').innerText()));
+  await page.locator('tr[aria-label="Priya Shah"] input[aria-label="Trellus link"]').fill('https://app.trellus.ai/transcripts?id=' + 'cd'.repeat(24));
+  await page.locator('tr[aria-label="Priya Shah"] input[aria-label="Trellus link"]').press('Enter'); await sleep(300);
+  ok('a pasted link replaces the recording link', (await page.locator('tr[aria-label="Priya Shah"] a:has-text("Recording")').getAttribute('href')) === 'https://app.trellus.ai/transcripts?id=' + 'cd'.repeat(24));
   ok('history lookups use contact id and email', await page.evaluate(() => window.__calls.some((c) => c.tool === 'apollo_contacts_activity_history' && c.input.contact_id === 'p1') && window.__calls.some((c) => c.tool === 'outlook_email_search' && c.input.recipient === 'priya@cedar.io')));
 
   // Editable prompt
@@ -175,7 +200,7 @@ const drawerText = async (page) => { await page.evaluate(() => document.querySel
 
   // Draft: Trellus isn't connected here, so there's no transcript and the
   // summary is never used. Nothing is drafted until a transcript is there.
-  await page.locator('tr', { hasText: 'Dana Reed' }).locator('button:has-text("Draft")').click(); await sleep(1200);
+  await page.locator('tr[aria-label="Dana Reed"] button:has-text("Draft")').click(); await sleep(1200);
   ok('no transcript, no draft: the summary is never used', (await page.locator('textarea[aria-label="Body"]').inputValue()) === '' && !(await page.evaluate(() => window.__prompt)), await drawerText(page));
   ok('panel says why: Trellus is not connected', /Trellus isn't connected|Trellus/.test(await drawerText(page)));
   ok('panel no longer shows the Trellus summary', !/evaluating NetSuite/.test(await drawerText(page)));
@@ -241,7 +266,7 @@ const drawerText = async (page) => { await page.evaluate(() => document.querySel
     await page.click('aside[aria-label="Email prompt"] button:has-text("Close")'); await sleep(200);
   }
   // Info Requested with no notes: drafts a cold info email straight away.
-  await page.locator('tr', { hasText: 'Priya Shah' }).locator('button:has-text("Draft")').click(); await sleep(900);
+  await page.locator('tr[aria-label="Priya Shah"] button:has-text("Draft")').click(); await sleep(900);
   await page.click('.fu-drawer [aria-label="Email type"] button:has-text("Cold email")'); await sleep(150);
   await page.locator('.fu-drawer-foot button', { hasText: /^(Draft|Regenerate)$/ }).click(); await sleep(900);
   {
@@ -263,71 +288,57 @@ const drawerText = async (page) => { await page.evaluate(() => document.querySel
   ok('labeled Template draft', /Template draft/.test(await drawerText(page)));
   await page.click('.fu-drawer button:has-text("Mark sent")'); await sleep(500);
   t = await page.locator('main').innerText();
-  ok('sent row hidden by default', !/Priya Shah/.test(await page.locator('.table-card').first().innerText()));
+  ok('sent row leaves Owe an email', !/Priya Shah/.test(await page.locator('.fu-table').innerText()) && /Follow-up completed \(1\)/.test(await page.locator('main').innerText()));
   ok('sent today counter ticks up', /1 sent today/.test(t), t.slice(0, 300));
   ok('undo offered after marking sent', /Marked Priya Shah as sent/.test(t));
-  {
-    const dr = await page.locator('tr', { hasText: 'Dana Reed' }).innerText();
-    ok('Contacted column: Dana has no Outlook follow-up, and her Apollo sequence cold email shows on its own line', /No follow-up in Outlook/.test(dr) && /Apollo sequence/.test(dr) && /1 cold email/.test(dr), dr);
-    const pr = await page.evaluate(() => document.querySelector('th') && [...document.querySelectorAll('th')].map((x) => x.textContent).join('|'));
-    ok('column is called Contacted', /Contacted/.test(pr), pr);
-  }
-
   // Persistence across reload
   await page.reload(); await sleep(900);
   await sleep(500);
   t = await page.locator('main').innerText();
   ok('edited prompt survives reload', /Prompt \(edited\)/.test(t));
   ok('Dana still Drafted after reload', /Dana Reed/.test(t) && /Drafted/.test(t), t.slice(0, 500));
-  await page.click('button[role="tab"]:has-text("Followed up")'); await sleep(400);
-  t = await page.locator('main').innerText();
-  ok('Priya shows as Sent when included', /Priya Shah/.test(t) && /Sent/.test(t));
-  ok('Priya last email reads today', /today/.test(await page.locator('tr', { hasText: 'Priya Shah' }).innerText()));
+  ok('follow-up date survives reload', (await page.locator('tr[aria-label="Dana Reed"] input[aria-label="Said I\'d follow up by"]').inputValue()) === '2020-01-02');
+  await page.click('button[role="tab"]:has-text("Follow-up completed")'); await sleep(300);
+  {
+    const fu = await page.locator('.fu-table').innerText();
+    ok('Priya shows as Sent after reload, dated today', /Priya Shah/.test(fu) && /Sent/.test(fu) && /today/.test(fu), fu);
+  }
   await page.click('button[role="tab"]:has-text("Owe an email")'); await sleep(300);
 
-  // Row-level Sent button
-  await page.locator('tr', { hasText: 'Dana Reed' }).locator('button:has-text("Sent")').click(); await sleep(500);
-  t = await page.locator('main').innerText();
-  ok('Sent button removes the row from the queue', !/Dana Reed/.test(await page.locator('.table-card').first().innerText()), t.slice(0, 400));
+  // Card-level Sent button
+  await page.locator('tr[aria-label="Dana Reed"] button:text-is("Sent")').click(); await sleep(500);
+  ok('Sent moves the row to Followed up', !/Dana Reed/.test(await page.locator('.fu-table').innerText()) && /Follow-up completed \(2\)/.test(await page.locator('main').innerText()));
   await page.locator('.fu-note button:has-text("Undo")').click(); await sleep(400);
-  t = await page.locator('main').innerText();
-  ok('Undo brings it back as Drafted', /Dana Reed/.test(t) && /Drafted/.test(t));
-  await page.locator('tr', { hasText: 'Dana Reed' }).locator('button:has-text("Sent")').click(); await sleep(500);
-  await page.click('button:has-text("Sent follow ups")'); await sleep(300);
-  const log = await page.locator('.fu-sentlog').innerText();
-  ok('sent log lists both sends with subjects', /Sent follow ups \(2\)/.test(log) && /Dana Reed/.test(log) && /Priya Shah/.test(log) && /business central next steps/.test(log), log.slice(0, 400));
+  ok('Undo brings it back with its draft', /Dana Reed/.test(await page.locator('.fu-table').innerText()) && /Open draft/.test(await page.locator('tr[aria-label="Dana Reed"]').innerText()));
+  await page.locator('tr[aria-label="Dana Reed"] button:text-is("Sent")').click(); await sleep(500);
+  await page.click('button[role="tab"]:has-text("Follow-up completed")'); await sleep(300);
+  ok('a row marked sent by hand offers Find in Outlook', await page.locator('tr[aria-label="Dana Reed"] button:has-text("Find in Outlook")').count() === 1);
+  await page.evaluate(() => { window.__danaSent = true; });
+  await page.locator('tr[aria-label="Dana Reed"] button:has-text("Find in Outlook")').click(); await sleep(800);
+  {
+    const href = await page.locator('tr[aria-label="Dana Reed"] a:has-text("Open in Outlook")').getAttribute('href').catch(() => null);
+    ok('Find in Outlook links the sent email', href === 'https://outlook.office365.com/owa/?ItemID=DANA1', String(href));
+  }
+  // Same people, board layout.
+  await page.click('[aria-label="Layout"] button:has-text("Board")'); await sleep(300);
+  {
+    const cards = page.locator('.fu-cardgrid article');
+    const ct = await page.locator('.fu-cardgrid').innerText().catch(() => '');
+    ok('Board layout shows the same people as cards', (await cards.count()) === 2 && /Dana Reed/.test(ct) && /Emailed before/i.test(ct) && /Open in Outlook/i.test(ct), ct.slice(0, 300));
+  }
+  await page.click('[aria-label="Layout"] button:has-text("List")'); await sleep(300);
+  ok('List layout comes back', (await page.locator('.fu-table').count()) === 1);
+  await page.click('button:has-text("Follow-up history")'); await sleep(300);
+  let log = await page.locator('.fu-history').innerText();
+  ok('history lists both sends with subjects', /Follow-up history \(2\)/.test(log) && /Dana Reed/.test(log) && /Priya Shah/.test(log) && /business central next steps/.test(log), log.slice(0, 400));
+  ok('history shows the sent email lines and opens it in Outlook', /thanks for the time today/.test(log) && (await page.locator('.fu-history a:has-text("Open in Outlook")').count()) === 1, log.slice(0, 400));
+  await page.fill('input[aria-label="Search follow-up history"]', 'cedar');
+  log = await page.locator('.fu-history').innerText();
+  ok('history search narrows by company', /Priya Shah/.test(log) && !/Dana Reed/.test(log), log.slice(0, 300));
   await page.reload(); await sleep(1400);
-  await page.click('button:has-text("Sent follow ups")'); await sleep(300);
-  ok('sent log survives reload', /Sent follow ups \(2\)/.test(await page.locator('.fu-sentlog').innerText()));
-
-  // Follow-up board
-  await page.click('button[role="tab"]:has-text("Board")'); await sleep(400);
-  const waiting = page.locator('section[aria-label="Emailed, waiting"]');
-  let wt = await waiting.innerText();
-  ok('everyone emailed lands on the board', /Dana Reed/.test(wt) && /Priya Shah/.test(wt), wt.slice(0, 300));
-  ok('board card shows the last email', /Last email/.test(wt), wt.slice(0, 300));
-  await page.locator('article[aria-label="Dana Reed"] input[aria-label="Next touch date"]').fill('2020-01-01'); await sleep(400);
-  let nt = await page.locator('section[aria-label="Next touch set"]').innerText();
-  ok('setting a next touch moves the card to Next touch set', /Dana Reed/.test(nt), nt.slice(0, 300));
-  ok('a past next touch shows Due', /Due/.test(nt) && /1 due/.test(await page.locator('button[role="tab"]:has-text("Board")').innerText()));
-  await page.locator('article[aria-label="Priya Shah"] select[aria-label="Move to"]').selectOption('replied'); await sleep(300);
-  ok('a card can be moved to They replied', /Priya Shah/.test(await page.locator('section[aria-label="They replied"]').innerText()));
-  await page.click('button:has-text("+ Add to board")'); await sleep(200);
-  await page.fill('input[aria-label="Name"]', 'Morgan Hand');
-  await page.fill('input[aria-label="Company"]', 'Hand Co');
-  await page.click('form.fu-addcard button[type="submit"]'); await sleep(400);
-  ok('a person can be added by hand', /Morgan Hand/.test(await waiting.innerText()));
-  await page.locator('article[aria-label="Morgan Hand"] textarea[aria-label="Note"]').fill('met at the expo');
-  await page.locator('article[aria-label="Morgan Hand"] input[aria-label="Next touch date"]').click(); await sleep(300);
-  await page.reload(); await sleep(1500);
-  ok('board tab is remembered', /Emailed, waiting/.test(await page.locator('main').innerText()));
-  ok('board survives reload (stage, note, added card)', /Priya Shah/.test(await page.locator('section[aria-label="They replied"]').innerText()) && (await page.locator('article[aria-label="Morgan Hand"] textarea').inputValue()) === 'met at the expo');
-  await page.click('button[role="tab"]:has-text("Queue")'); await sleep(300);
-  ok('hand-added people stay off the call queue', !/Morgan Hand/.test(await page.locator('.table-card').first().innerText()));
-  await page.click('button[role="tab"]:has-text("Board")'); await sleep(300);
-  await page.locator('article[aria-label="Morgan Hand"] button:has-text("Remove")').click(); await sleep(400);
-  ok('hand-added card can be removed', (await page.locator('article[aria-label="Morgan Hand"]').count()) === 0);
-  await page.click('button[role="tab"]:has-text("Queue")'); await sleep(300);
+  await page.click('button:has-text("Follow-up history")'); await sleep(300);
+  ok('history survives reload', /Follow-up history \(2\)/.test(await page.locator('.fu-history').innerText()) && (await page.locator('.fu-history a:has-text("Open in Outlook")').count()) === 1);
+  await page.click('[aria-label="Date range"] .seg-btn:has-text("Last 7 days")'); await sleep(200);
   ok('disposition choice survives reload', /^Info Requested/.test(await page.locator('button[aria-label="Dispositions"]').innerText()));
 
   ok('no password screen', (await page.locator('input[type=password]').count()) === 0);

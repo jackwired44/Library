@@ -69,7 +69,7 @@ const drawerText = async (page) => { await page.evaluate(() => document.querySel
   ok('Trellus shows healthy in the connection agent', /Trellus\s*Healthy/.test(conns) && /Outlook\s*Healthy/.test(conns), conns);
 
   await page.click('button:has-text("Pull calls")'); await sleep(1800);
-  await page.locator('tr', { hasText: 'Nina Test' }).locator('button:has-text("Draft")').click(); await sleep(1500);
+  await page.locator('tr[aria-label="Nina Test"] button:has-text("Draft")').click(); await sleep(1500);
   const panel = await drawerText(page);
   const get = await page.evaluate(() => window.__calls.filter((c) => c.tool === 'trellus_get_session'));
   ok('opening a call pulls its Trellus session by the id in the recording link', get.length >= 1 && get[0].input.session_id === 'ab'.repeat(24) && get[0].input.redact_phone_numbers === true, JSON.stringify(get[0]));
@@ -81,12 +81,12 @@ const drawerText = async (page) => { await page.evaluate(() => document.querySel
   await page.click('button[aria-label="Close"]'); await sleep(400);
 
   // Reopening uses the saved transcript, no second pull.
-  await page.locator('tr', { hasText: 'Nina Test' }).locator('button:has-text("Open draft")').click(); await sleep(800);
+  await page.locator('tr[aria-label="Nina Test"] button:has-text("Open draft")').click(); await sleep(800);
   ok('reopening does not pull again', (await page.evaluate(() => window.__calls.filter((c) => c.tool === 'trellus_get_session').length)) === 1);
   await page.click('button[aria-label="Close"]'); await sleep(300);
 
   // Snake_case record wrapped in JSON text, and a different disposition.
-  await page.locator('tr', { hasText: 'Omar Test' }).locator('button:has-text("Draft")').click(); await sleep(1500);
+  await page.locator('tr[aria-label="Omar Test"] button:has-text("Draft")').click(); await sleep(1500);
   const p2 = await drawerText(page);
   ok('reads a snake_case record from JSON text too', /2 lines/.test(p2), p2.slice(0, 500));
   ok('flags when Apollo and Trellus dispositions differ', /Trellus: Call Back Scheduled/.test(p2) && /Different/.test(p2), p2.slice(0, 700));
@@ -96,7 +96,7 @@ const drawerText = async (page) => { await page.evaluate(() => document.querySel
   await page.reload(); await sleep(1200);
   await page.evaluate(() => { window.__trellusFail = true; });
   await page.click('button:has-text("Pull calls")'); await sleep(1500);
-  await page.locator('tr', { hasText: 'Nina Test' }).locator('button:has-text("Open draft")').click(); await sleep(600);
+  await page.locator('tr[aria-label="Nina Test"] button:has-text("Open draft")').click(); await sleep(600);
   await page.click('.fu-drawer button:has-text("Pull transcript from Trellus"), .fu-drawer button:has-text("Try again")').catch(() => {});
   await sleep(800);
   ok('saved transcript survives a reload', /Full transcript from Trellus/.test(await drawerText(page)));
@@ -115,6 +115,8 @@ const drawerText = async (page) => { await page.evaluate(() => document.querySel
     ok('pasted link pulls that Trellus call and drafts straight away', /QuickBooks/.test(qp) && /CALL TRANSCRIPT/.test(qp) && (await page.locator('textarea[aria-label="Body"]').inputValue()).length > 0, qp.slice(-300));
     ok('who it was with comes from Trellus: name, company, email', /Lena Quick/.test(q) && /Quick Co/.test(q) && (await page.locator('input[aria-label="To"]').inputValue()) === 'lena@quick.co', q.slice(0, 300));
     await page.click('button[aria-label="Close"]'); await sleep(300);
+    const card = await page.locator('tr[aria-label="Lena Quick"]').innerText().catch(() => '');
+    ok('the pasted call sits in the list with its link', /Lena Quick/.test(card) && /Open draft/.test(card) && /Linked/.test(card), card);
   }
   await page.fill('input[aria-label="Trellus link"]', 'https://app.trellus.ai/transcripts?id=' + 'ab'.repeat(24));
   await page.click('button:has-text("Pull calls")'); await sleep(1500);

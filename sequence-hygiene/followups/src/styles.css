@@ -224,3 +224,29 @@ textarea.field { padding: 8px 10px; resize: vertical; }
 .fu-contacted { display: grid; gap: 3px; font-size: 12px; white-space: nowrap; }
 .fu-quick { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; border: 1px solid var(--line, #dbe4e6); border-radius: 10px; padding: 8px 12px; margin: 0 0 12px; background: var(--surface, #fff); }
 .fu-quick .field { flex: 1; min-width: 240px; }
+
+/* Follow-ups board (single view, Dec 2026) */
+.fu-filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 0 0 10px; }
+.fu-quick { padding: 10px 12px; }
+.fu-quick .fu-label { font-weight: 600; }
+.fu-board-3 { grid-template-columns: repeat(3, minmax(240px, 1fr)); }
+.fu-board-4 { grid-template-columns: repeat(4, minmax(220px, 1fr)); }
+.fu-card-static { cursor: default; }
+.fu-card-name { font-weight: 600; font-size: 14px; }
+.fu-card-subject { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fu-card-sent { border-left: 3px solid var(--success, #1f8a5b); }
+.fu-empty { border: 1px dashed var(--border, #dbe4e6); border-radius: 10px; padding: 28px; text-align: center; color: var(--muted); }
+.fu-history { margin-top: 16px; }
+.fu-history-search { display: block; margin: 8px 0; max-width: 320px; width: 100%; }
+@media (max-width: 900px) { .fu-board-3, .fu-board-4 { grid-template-columns: repeat(3, 260px); } }
+.fu-table td { vertical-align: top; }
+.fu-date { width: 150px; }
+.fu-date.fu-due { border-color: var(--danger, #b42318); }
+.fu-due-note { color: var(--danger, #b42318); font-size: 12px; margin-top: 2px; }
+.fu-linkcell .field { width: 220px; }
+.fu-cardgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; align-items: start; }
+.fu-card-sect { display: grid; gap: 3px; font-size: 12px; }
+.fu-card-k { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; }
+.fu-card-call { display: block; }
+.fu-card .fu-linkcell .field, .fu-card .field { width: 100%; }
+.fu-card .fu-date { width: 100%; }

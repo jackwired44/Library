@@ -158,7 +158,9 @@ export async function loadEmailHistory(
           const at = (m.sentDateTime || m.receivedDateTime) as string | undefined;
           const sender = String(m.sender || "").toLowerCase();
           if (!at || !sender || sender === email.toLowerCase()) continue; // their own emails aren't ours
-          out.emails.push({ at, subject: typeof m.subject === "string" ? m.subject : undefined, by: String(m.senderName || m.sender), source: "outlook" });
+          const link = typeof m.webLink === "string" && m.webLink.startsWith("https://") ? m.webLink : undefined;
+          const summary = typeof m.summary === "string" ? m.summary.replace(/\s+/g, " ").trim().slice(0, 400) : undefined;
+          out.emails.push({ at, subject: typeof m.subject === "string" ? m.subject : undefined, by: String(m.senderName || m.sender), source: "outlook", webLink: link, summary: summary || undefined });
         }
       }
     } catch (err) {

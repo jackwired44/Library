@@ -16,8 +16,12 @@ Artifact's database under the viewer's private path.
 - **Follow-ups (v60, under Calls)**: the Call Follow-ups tool, built in from `followups/` (its own
   README has the full detail). Pick a rep, dispositions and dates, pull the calls from Apollo, and Draft
   writes the follow-up from the full Trellus transcript, never the summary Trellus leaves in the Apollo
-  call note. **Create Outlook draft** saves a draft on a click; there is no send tool. A Board tracks who
-  was emailed, and a Connections panel (the sources agent) makes one real read-only call to Apollo,
+  call note. **Create Outlook draft** saves a draft on a click; there is no send tool. Since v61 it is
+  one view: step 1 Pick the calls, step 2 Follow-ups with Owe an email / Follow-up completed tabs and a
+  List or Board layout. Each call shows contact (name, title, company), the call (time, disposition,
+  rep), earlier Outlook and Apollo emails, a "said I'd follow up" date (Due once past), and the call's
+  Trellus link (a paste box when it has none; a pasted link sticks across pulls). Follow-up history keeps
+  every send, searchable, with Open in Outlook from the sent message's own link. The old stage board is gone. A Connections panel (the sources agent) makes one real read-only call to Apollo,
   Outlook and Trellus on open and every 5 minutes, with the fix for anything broken. It renders in a
   shadow root kept alive across re-renders, so a draft in progress survives a check running in the
   background, and its styles and Sequence Control's never touch. Its rows are saved privately with

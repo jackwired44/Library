@@ -9,7 +9,6 @@ import {
   type ApolloCall,
   type CallOutcomeFacet,
   type FollowUp,
-  type FollowUpStatus,
   type RangePreset,
   DEFAULT_OUTCOME_NAME,
   buildDraftPrompt,
@@ -23,7 +22,6 @@ import {
   findOutcomeByName,
   groupOutcomes,
   outcomeKeyOf,
-  hasDraftSource,
   latestCallPerContact,
   newestCallByContact,
   callTimeMs,
@@ -35,8 +33,6 @@ import {
   saveFollowUp,
   templateDraft,
   toFollowUp,
-  contactKeyOf,
-  lastEmailTouchByContact,
   daysAgoLabel,
   markSent,
   applyEmailHistory,
@@ -48,6 +44,10 @@ import {
   isColdInfo,
   priorOutlookEmail,
   newQuickFollowUp,
+  unmarkSent,
+  setTrellusLink,
+  lastEmailsBySource,
+  dispositionOf,
   canDraftFollowUp,
   buildColdInfoPrompt,
   templateColdInfo,
@@ -55,8 +55,6 @@ import {
   DRAFT_CLOSES,
   type DraftClose,
   type DraftLength,
-  boardCards,
-  touchDue,
   ALWAYS_RULES,
   PROMPT_PLACEHOLDERS,
 } from "../lib/followups";
@@ -73,10 +71,8 @@ import {
   loadOutcomes,
   pullCallsSince,
 } from "../lib/apolloCalls";
-import LocalTime from "./LocalTime";
 import { sameDisposition, trellusSessionId } from "../lib/trellus";
-import FollowUpBoard from "./FollowUpBoard";
-import { loadSetting, saveSetting, deleteRow } from "../lib/store";
+import { loadSetting, saveSetting } from "../lib/store";
 import { useNow } from "../lib/useNow";
 
 interface Props {
@@ -127,12 +123,6 @@ const PRESETS: { key: RangePreset; label: string }[] = [
   { key: "custom", label: "Custom" },
 ];
 
-const STATUS_META: Record<FollowUpStatus, { label: string; cls: string }> = {
-  new: { label: "New", cls: "info" },
-  drafted: { label: "Drafted", cls: "warning" },
-  sent: { label: "Sent", cls: "success" },
-  skipped: { label: "Skipped", cls: "neutral" },
-};
 
 function fmtCall(iso: string): string {
   const d = new Date(iso);
@@ -143,7 +133,7 @@ function fmtCall(iso: string): string {
 export default function FollowUps({ onMarkedSent }: Props) {
   const now = useNow();
   const saved = useMemo(readPrefs, []);
-  const [preset, setPreset] = useState<RangePreset>(saved.preset || "last7");
+  const [preset, setPreset] = useState<RangePreset>(saved.preset || "today");
   const [fromKey, setFromKey] = useState(saved.from || "");
   const [toKey, setToKey] = useState(saved.to || "");
   const [userSel, setUserSel] = useState(() =>
@@ -164,9 +154,8 @@ export default function FollowUps({ onMarkedSent }: Props) {
   const [progress, setProgress] = useState<CallPullProgress | null>(null);
   const [pullNote, setPullNote] = useState<string | null>(null);
   const [pullError, setPullError] = useState<string | null>(null);
-  const [lastPullKeys, setLastPullKeys] = useState<Set<string> | null>(null);
-  // Step 2: "Owe an email" (not sent yet) or "Followed up" (sent or skipped).
-  const [listView, setListView] = useState<"owe" | "done">("owe");
+  const [showHistory, setShowHistory] = useState(false);
+  const [historyQ, setHistoryQ] = useState("");
   // "Refresh today": switch to Today, then pull once the range has updated.
   const [refreshQueued, setRefreshQueued] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
@@ -177,19 +166,15 @@ export default function FollowUps({ onMarkedSent }: Props) {
     const t = setTimeout(() => setJustSent(null), 8000);
     return () => clearTimeout(t);
   }, [justSent]);
-  const touches = useMemo(() => lastEmailTouchByContact(rows), [rows]);
-  const sentLog = useMemo(
+  // Every follow-up ever sent, kept in storage, newest first.
+  const history = useMemo(
     () => rows.filter((r) => r.status === "sent" && r.sentAt).sort((a, b) => (b.sentAt || "").localeCompare(a.sentAt || "")),
     [rows]
   );
-  const [showSentLog, setShowSentLog] = useState(false);
-  const [tab, setTab] = useState<"queue" | "board">(() => {
-    try { return localStorage.getItem("followups.tab") === "board" ? "board" : "queue"; } catch { return "queue"; }
-  });
-  useEffect(() => { try { localStorage.setItem("followups.tab", tab); } catch { /* ignore */ } }, [tab]);
-  const boardList = useMemo(() => boardCards(rows), [rows]);
-  const boardCount = boardList.length;
-  const boardDue = boardList.filter((c) => touchDue(c, now)).length;
+  const historyShown = useMemo(() => {
+    const q = historyQ.trim().toLowerCase();
+    return q ? history.filter((r) => `${r.name} ${r.company} ${r.email} ${r.sentSubject || r.draftSubject || ""}`.toLowerCase().includes(q)) : history;
+  }, [history, historyQ]);
 
   useEffect(() => {
     loadFollowUps()
@@ -303,27 +288,35 @@ export default function FollowUps({ onMarkedSent }: Props) {
       .filter((r) => {
         const t = Date.parse(r.callAt);
         if (Number.isNaN(t) || t < range.startMs || t > range.endMs) return false;
-        if (!outcomeMatch(r)) return false;
-        if (userSel !== ALL && resolvedUserId && r.userId !== resolvedUserId) return false;
+        if (r.manual) return false;
+        // A pasted Trellus link has no Apollo disposition or rep: it shows
+        // whatever is picked, inside the date range.
+        if (!r.quick && !outcomeMatch(r)) return false;
+        if (userSel !== ALL && resolvedUserId && r.userId && r.userId !== resolvedUserId) return false;
+        if (!r.quick && userSel !== ALL && resolvedUserId && r.userId !== resolvedUserId) return false;
         if (userSel === ALL && r.userId && !repIds.has(r.userId)) return false;
-        if (lastPullKeys && !lastPullKeys.has(r.callId)) return false;
-        if (r.manual || r.quick) return false;
         // A newer call replaced this one; only keep it if it was handled.
         if (r.supersededBy && !(r.status === "sent" || r.status === "skipped")) return false;
         return true;
       })
       .sort((a, b) => Date.parse(b.callAt) - Date.parse(a.callAt));
-  }, [rows, range, outcomeMatch, userSel, resolvedUserId, lastPullKeys]);
-  const isFinished = (r: FollowUp) => r.status === "sent" || r.status === "skipped";
-  const oweCount = inScope.filter((r) => !isFinished(r)).length;
-  const doneCount = inScope.length - oweCount;
-  const visible = useMemo(() => inScope.filter((r) => (listView === "owe" ? !isFinished(r) : isFinished(r))), [inScope, listView]);
+  }, [rows, range, outcomeMatch, userSel, resolvedUserId, repIds]);
+  // Owed (new or drafted) lists the oldest call first, since it has waited
+  // longest; followed up lists the newest send first. Skipped rows stay
+  // stored but off both lists.
+  const [view, setView] = useState<"owe" | "done">("owe");
+  const [layout, setLayout] = useState<"list" | "board">(() => {
+    try { return localStorage.getItem("followups.layout") === "board" ? "board" : "list"; } catch { return "list"; }
+  });
+  useEffect(() => { try { localStorage.setItem("followups.layout", layout); } catch { /* preference only */ } }, [layout]);
+  const owed = useMemo(() => inScope.filter((r) => r.status === "new" || r.status === "drafted").sort((a, b) => Date.parse(a.callAt) - Date.parse(b.callAt)), [inScope]);
+  const followed = useMemo(() => inScope.filter((r) => r.status === "sent").sort((a, b) => (b.sentAt || "").localeCompare(a.sentAt || "")), [inScope]);
+  const shown = view === "owe" ? owed : followed;
 
-  // Refresh today: once the preset has switched to Today, pull.
   useEffect(() => {
     if (refreshQueued && preset === "today" && range && !pulling) {
       setRefreshQueued(false);
-      setListView("owe");
+      setView("owe");
       void pull();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -332,11 +325,10 @@ export default function FollowUps({ onMarkedSent }: Props) {
   const counts = useMemo(() => {
     const todayKey = new Date().toDateString();
     return {
-      todo: visible.filter((r) => r.status === "new").length,
       draftedToday: rows.filter((r) => r.draftedAt && new Date(r.draftedAt).toDateString() === todayKey).length,
       sentToday: rows.filter((r) => r.status === "sent" && r.sentAt && new Date(r.sentAt).toDateString() === todayKey).length,
     };
-  }, [visible, rows]);
+  }, [rows]);
 
   const [quickLink, setQuickLink] = useState("");
   const [quickErr, setQuickErr] = useState<string | null>(null);
@@ -419,7 +411,6 @@ export default function FollowUps({ onMarkedSent }: Props) {
         [...stale, ...fresh].forEach((f) => m.set(f.callId, f));
         return [...m.values()];
       });
-      setLastPullKeys(new Set(fresh.map((f) => f.callId)));
       void checkEmailHistory(fresh, usersNow);
       const oldest = res.calls.length ? new Date(Math.min(...res.calls.map((c) => Date.parse(c.start_time || "") || Infinity))) : null;
       const who = uid ? usersNow.find((u) => u.id === uid)?.name || KNOWN_REPS.find((u) => u.id === uid)?.name || meNow?.name || "selected user" : "Jack + Carly";
@@ -440,17 +431,7 @@ export default function FollowUps({ onMarkedSent }: Props) {
   const open = openId ? rows.find((r) => r.callId === openId) || null : null;
 
   return (
-    <div>
-      <div className="page-head">
-        <div>
-          <h1 className="page-title">Call follow-ups</h1>
-          <p className="page-sub">Pick the calls, choose who to email, then draft and copy.</p>
-        </div>
-        <button className="btn btn-ghost" onClick={() => setShowPrompt(true)} title="Change how the emails are written">
-          ✎ Prompt{customPrompt || customColdPrompt ? " (edited)" : ""}
-        </button>
-      </div>
-
+    <div className="fu-page">
       <form
         className="fu-quick"
         aria-label="Draft from a Trellus link"
@@ -468,37 +449,30 @@ export default function FollowUps({ onMarkedSent }: Props) {
           setQuickLink("");
         }}
       >
-        <span className="fu-label" style={{ margin: 0 }}>Just off a call?</span>
+        <span className="fu-label" style={{ margin: 0 }}>Trellus call link</span>
         <input
           className="field"
           value={quickLink}
           onChange={(e) => setQuickLink(e.target.value)}
-          placeholder="Paste the Trellus link and press Draft"
+          placeholder="Paste a Trellus link and press Draft email"
           aria-label="Trellus link"
         />
-        <button className="btn btn-primary btn-sm" type="submit" disabled={!quickLink.trim()}>Draft</button>
+        <button className="btn btn-primary btn-sm" type="submit" disabled={!quickLink.trim()}>Draft email</button>
         {quickErr && <span className="fu-error" role="status">{quickErr}</span>}
       </form>
-
-      <div className="seg fu-tabs" role="tablist" aria-label="View">
-        <button className={`seg-btn${tab === "queue" ? " active" : ""}`} role="tab" aria-selected={tab === "queue"} onClick={() => setTab("queue")}>Queue</button>
-        <button className={`seg-btn${tab === "board" ? " active" : ""}`} role="tab" aria-selected={tab === "board"} onClick={() => setTab("board")}>
-          Board ({boardCount}){boardDue ? ` · ${boardDue} due` : ""}
-        </button>
-      </div>
-
-      {tab === "queue" ? (
-        <>
 
       <section className="fu-step" aria-label="Step 1, pick the calls">
         <header className="fu-step-head">
           <span className="fu-step-num" aria-hidden="true">1</span>
           <h2 className="fu-step-title">Pick the calls</h2>
+          <button className="btn btn-ghost btn-sm" style={{ marginLeft: "auto" }} onClick={() => setShowPrompt(true)} title="Change how the emails are written">
+            ✎ Prompt{customPrompt || customColdPrompt ? " (edited)" : ""}
+          </button>
         </header>
-        <div className="control-strip" style={{ flexWrap: "wrap", gap: 10, alignItems: "center" }}>
+        <div className="control-strip fu-filters" style={{ flexWrap: "wrap", gap: 10, alignItems: "center" }}>
           <label className="fu-label">
             Rep
-            <select className="field" value={userSel} onChange={(e) => { setUserSel(e.target.value); setLastPullKeys(null); }} aria-label="Rep">
+            <select className="field" value={userSel} onChange={(e) => setUserSel(e.target.value)} aria-label="Rep">
               <option value={ME}>{me ? `Me (${me.name})` : "Me"}</option>
               {repOptions.map((u) => (
                 <option key={u.id} value={u.id}>{u.name}</option>
@@ -512,26 +486,26 @@ export default function FollowUps({ onMarkedSent }: Props) {
             loading={facetsLoading}
             error={facetsError}
             onOpen={ensureFacets}
-            onChange={(next) => { setOutcomeSel(next); setLastPullKeys(null); }}
+            onChange={(next) => setOutcomeSel(next)}
           />
           <div className="seg" role="group" aria-label="Date range">
             {PRESETS.map((p) => (
-              <button key={p.key} className={`seg-btn${preset === p.key ? " active" : ""}`} onClick={() => { setPreset(p.key); setLastPullKeys(null); }}>
+              <button key={p.key} className={`seg-btn${preset === p.key ? " active" : ""}`} onClick={() => setPreset(p.key)}>
                 {p.label}
               </button>
             ))}
           </div>
           {preset === "custom" && (
             <span style={{ display: "inline-flex", gap: 6, alignItems: "center", fontSize: 13 }}>
-              <input type="date" className="field" aria-label="From date" value={fromKey} onChange={(e) => { setFromKey(e.target.value); setLastPullKeys(null); }} />
+              <input type="date" className="field" aria-label="From date" value={fromKey} onChange={(e) => setFromKey(e.target.value)} />
               to
-              <input type="date" className="field" aria-label="To date" value={toKey} onChange={(e) => { setToKey(e.target.value); setLastPullKeys(null); }} />
+              <input type="date" className="field" aria-label="To date" value={toKey} onChange={(e) => setToKey(e.target.value)} />
             </span>
           )}
           <span style={{ display: "inline-flex", gap: 8, marginLeft: "auto" }}>
             <button
               className="btn btn-secondary"
-              onClick={() => { setPreset("today"); setLastPullKeys(null); setRefreshQueued(true); }}
+              onClick={() => { setPreset("today"); setRefreshQueued(true); }}
               disabled={pulling}
               title="End of day: pull today's calls and check Outlook for each one"
             >
@@ -542,46 +516,23 @@ export default function FollowUps({ onMarkedSent }: Props) {
             </button>
           </span>
         </div>
-      {pulling && progress && (
-        <p className="fu-note" role="status">
-          Scanned {progress.scanned.toLocaleString()} calls
-          {progress.oldestMs ? ` back to ${new Date(progress.oldestMs).toLocaleDateString(undefined, { month: "short", day: "numeric" })}` : ""}…
-        </p>
-      )}
-      {pullNote && !pulling && <p className="fu-note" role="status">{pullNote}</p>}
-      {pullError && <p className="fu-error" role="alert">{pullError}</p>}
-      {loadError && <p className="fu-error" role="alert">{loadError}</p>}
+        {pulling && progress && (
+          <p className="fu-note" role="status">
+            Scanned {progress.scanned.toLocaleString()} calls
+            {progress.oldestMs ? ` back to ${new Date(progress.oldestMs).toLocaleDateString(undefined, { month: "short", day: "numeric" })}` : ""}…
+          </p>
+        )}
+        {pullNote && !pulling && <p className="fu-note" role="status">{pullNote}</p>}
+        {pullError && <p className="fu-error" role="alert">{pullError}</p>}
+        {loadError && <p className="fu-error" role="alert">{loadError}</p>}
       </section>
 
-      <section className="fu-step" aria-label="Step 2, choose who to email">
+      <section className="fu-step" aria-label="Step 2, follow-ups">
         <header className="fu-step-head">
           <span className="fu-step-num" aria-hidden="true">2</span>
-          <h2 className="fu-step-title">Choose who to email</h2>
-          <div className="seg" role="tablist" aria-label="Follow-up status" style={{ marginLeft: 8 }}>
-            <button role="tab" aria-selected={listView === "owe"} className={`seg-btn${listView === "owe" ? " active" : ""}`} onClick={() => setListView("owe")}>
-              Owe an email ({oweCount})
-            </button>
-            <button role="tab" aria-selected={listView === "done"} className={`seg-btn${listView === "done" ? " active" : ""}`} onClick={() => setListView("done")}>
-              Followed up ({doneCount})
-            </button>
-          </div>
-          <button
-            className="btn btn-ghost btn-sm"
-            style={{ marginLeft: "auto" }}
-            onClick={() => checkEmailHistory(inScope, users)}
-            disabled={pulling || !!histProgress || inScope.length === 0}
-            title="Check Outlook for an email you already sent each person"
-          >
-            {histProgress ? `Checking Outlook ${histProgress.done}/${histProgress.total}…` : "Check Outlook"}
-          </button>
+          <h2 className="fu-step-title">Follow-ups</h2>
         </header>
-      <div className="fu-counts">
-        <strong>{counts.draftedToday}</strong> drafted today · <strong>{counts.sentToday}</strong> sent today
-        {range && <span className="fu-muted"> · {range.label}</span>}
-      </div>
-
       {histNote && !histProgress && <p className="fu-note" role="status">{histNote}</p>}
-
       {justSent && (
         <p className="fu-note" role="status">
           Marked {justSent.name || "follow up"} as sent.{" "}
@@ -589,164 +540,156 @@ export default function FollowUps({ onMarkedSent }: Props) {
         </p>
       )}
 
+      <div className="fu-board-bar">
+        <div className="seg" role="tablist" aria-label="Follow-up status">
+          <button role="tab" aria-selected={view === "owe"} className={`seg-btn${view === "owe" ? " active" : ""}`} onClick={() => setView("owe")}>
+            Owe an email ({owed.length})
+          </button>
+          <button role="tab" aria-selected={view === "done"} className={`seg-btn${view === "done" ? " active" : ""}`} onClick={() => setView("done")}>
+            Follow-up completed ({followed.length})
+          </button>
+        </div>
+        <span className="fu-counts">
+          <strong>{counts.draftedToday}</strong> drafted today · <strong>{counts.sentToday}</strong> sent today
+          {range && <span className="fu-muted"> · calls from {range.label}</span>}
+        </span>
+        <div className="seg" role="group" aria-label="Layout">
+          <button className={`seg-btn${layout === "list" ? " active" : ""}`} aria-pressed={layout === "list"} onClick={() => setLayout("list")}>List</button>
+          <button className={`seg-btn${layout === "board" ? " active" : ""}`} aria-pressed={layout === "board"} onClick={() => setLayout("board")}>Board</button>
+        </div>
+        <button
+          className="btn btn-ghost btn-sm"
+          onClick={() => checkEmailHistory(inScope, users)}
+          disabled={pulling || !!histProgress || inScope.length === 0}
+          title="Look in Apollo and Outlook for emails already sent to each person"
+        >
+          {histProgress ? `Checking emails ${histProgress.done}/${histProgress.total}…` : "Check emails"}
+        </button>
+      </div>
+
+      {layout === "board" ? (
+        shown.length === 0 ? (
+          <div className="fu-empty">
+            {rows.length === 0
+            ? "Paste a Trellus link above, or pick a disposition and dates and click Pull calls."
+            : view === "owe"
+            ? followed.length ? "You're caught up for these calls." : "No calls owed an email here. Try other dates or click Pull calls."
+            : "No follow-ups sent for these calls yet."}
+          </div>
+        ) : (
+          <div className="fu-cardgrid">
+            {shown.map((r) => (
+              <FollowUpRow
+                layout="board"
+                key={r.callId}
+                row={r}
+                now={now}
+                checking={!!histProgress}
+                onOpen={() => setOpenId(r.callId)}
+                onSent={() => sendDone(r)}
+                onUndo={() => persist(unmarkSent(r))}
+                onFind={() => checkEmailHistory([r], users)}
+                onSave={persist}
+              />
+            ))}
+          </div>
+        )
+      ) : (
       <div className="table-card">
-        <table className="data-table">
+        <table className="data-table fu-table">
           <thead>
             <tr>
               <th>Contact</th>
-              <th>Company</th>
               <th>Call</th>
-              <th>Contacted</th>
-              <th>Their time</th>
-              <th>From the transcript</th>
-              <th>Status</th>
-              <th style={{ textAlign: "right" }}>Actions</th>
+              <th>Emailed before</th>
+              <th>Said I'd follow up</th>
+              <th>Call link</th>
+              <th style={{ textAlign: "right" }}>{view === "owe" ? "Email" : "Sent"}</th>
             </tr>
           </thead>
           <tbody>
-            {visible.length === 0 && (
+            {shown.length === 0 && (
               <tr>
-                <td colSpan={8} className="cell-empty" style={{ padding: 28, textAlign: "center" }}>
+                <td colSpan={6} className="cell-empty" style={{ padding: 28, textAlign: "center" }}>
                   {rows.length === 0
-                    ? "Pick a rep, disposition and dates in step 1, then click Pull calls."
-                    : listView === "owe" && doneCount > 0
-                    ? "You're caught up. Everyone in this selection has a follow-up."
-                    : listView === "done"
-                    ? "No follow-ups sent yet for this selection."
-                    : "Nothing matches this selection. Try another date range, or click Pull calls to refresh."}
+                    ? "Paste a Trellus link above, or pick a disposition and dates and click Pull calls."
+                    : view === "owe"
+                    ? followed.length ? "You're caught up for these calls." : "No calls owed an email here. Try other dates or click Pull calls."
+                    : "No follow-ups sent for these calls yet."}
                 </td>
               </tr>
             )}
-            {visible.map((r) => (
-              <tr key={r.callId}>
-                <td>
-                  <div style={{ fontWeight: 600 }}>{r.name || "—"}</div>
-                  <div className="fu-muted">{r.title}</div>
-                </td>
-                <td>{r.company || "—"}</td>
-                <td style={{ whiteSpace: "nowrap" }}>
-                  <div>{fmtCall(r.callAt)}</div>
-                  <div className="fu-muted">
-                    {r.outcomeLabel}
-                    {r.callCount > 1 ? ` · ${r.callCount} calls` : ""}
-                    {r.callerName ? ` · ${r.callerName}` : ""}
-                  </div>
-                </td>
-                <td style={{ whiteSpace: "nowrap" }}>
-                  {(() => {
-                    // Jack: "see if who i am reviewing ... has been contacted and show
-                    // if a cold email was sent from an apollo sequence". Two lines:
-                    // the Outlook follow-up, and Apollo sequence emails (cold steps,
-                    // never counted as a follow-up).
-                    const t = touches.get(contactKeyOf(r));
-                    const followUp = t && t.source !== "apollo" ? t : null;
-                    const seq = (r.emailHistory?.emails || []).filter((e) => e.source === "apollo");
-                    const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" });
-                    const checked = !!r.emailHistory;
-                    return (
-                      <div className="fu-contacted">
-                        <div title={followUp?.subject ? `Last subject: ${followUp.subject}` : undefined}>
-                          {followUp
-                            ? <><span className={`status-pill ${Date.parse(followUp.at) >= Date.parse(r.callAt) ? "success" : "neutral"}`}>{Date.parse(followUp.at) >= Date.parse(r.callAt) ? "Followed up" : "Emailed before call"}</span> {followUp.source === "outlook" ? "Outlook · " : ""}{day(followUp.at)} · {daysAgoLabel(followUp.at, now)}{followUp.by ? ` · ${followUp.by.split(/\s+/)[0]}` : ""}{followUp.source === "manual" ? " · marked sent" : ""}</>
-                            : <span className="fu-muted">{checked ? "No follow-up in Outlook" : "Outlook not checked yet"}</span>}
-                        </div>
-                        <div title={seq[0]?.subject ? `Last sequence email: ${seq[0].subject}` : undefined}>
-                          {seq.length
-                            ? <><span className="status-pill info">Apollo sequence</span> {seq.length} cold email{seq.length === 1 ? "" : "s"} · last {day(seq[0].at)}</>
-                            : <span className="fu-muted">{checked ? "No Apollo sequence email" : ""}</span>}
-                        </div>
-                      </div>
-                    );
-                  })()}
-                </td>
-                <td>{r.timeZone ? <LocalTime zone={r.timeZone} now={now} /> : "—"}</td>
-                <td style={{ maxWidth: 420 }}>
-                  {r.emailKind === "cold" || (!hasDraftSource(r) && isColdInfo(r)) ? (
-                    <span className="status-pill info" title="No conversation on the call, so the draft is a cold email">Cold email</span>
-                  ) : hasDraftSource(r) ? (
-                    <div className="fu-clamp" title={draftSource(r)}>{draftSource(r)}</div>
-                  ) : r.trellusUrl ? (
-                    <span className="status-pill neutral" title="The full transcript is pulled from Trellus when you open the draft">Transcript pulls on open</span>
-                  ) : (
-                    <span className="status-pill warning">No recording</span>
-                  )}
-                </td>
-                <td><span className={`status-pill ${STATUS_META[r.status].cls}`}>{STATUS_META[r.status].label}</span></td>
-                <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
-                  <button className="btn btn-primary btn-sm" onClick={() => setOpenId(r.callId)}>
-                    {r.draftBody ? "Open draft" : "Draft"}
-                  </button>{" "}
-                  {r.trellusUrl && (
-                    <a className="btn btn-ghost btn-sm" href={r.trellusUrl} target="_blank" rel="noopener noreferrer">
-                      Recording ↗
-                    </a>
-                  )}{" "}
-                  {r.status !== "skipped" && r.status !== "sent" && (
-                    <>
-                      <button className="btn btn-secondary btn-sm" onClick={() => sendDone(r)} title="I sent this follow up. Removes it from the queue and logs it as their last email.">Sent</button>{" "}
-                      <button className="btn btn-ghost btn-sm" onClick={() => persist({ ...r, status: "skipped" })}>Skip</button>
-                    </>
-                  )}
-                  {(r.status === "skipped" || r.status === "sent") && (
-                    <button className="btn btn-ghost btn-sm" onClick={() => persist({ ...r, status: r.draftBody ? "drafted" : "new", sentAt: undefined })}>Undo</button>
-                  )}
-                </td>
-              </tr>
+            {shown.map((r) => (
+              <FollowUpRow
+                layout="list"
+                key={r.callId}
+                row={r}
+                now={now}
+                checking={!!histProgress}
+                onOpen={() => setOpenId(r.callId)}
+                onSent={() => sendDone(r)}
+                onUndo={() => persist(unmarkSent(r))}
+                onFind={() => checkEmailHistory([r], users)}
+                onSave={persist}
+              />
             ))}
           </tbody>
         </table>
       </div>
+      )}
 
-      <p className="fu-muted fu-step3-hint">
-        <span className="fu-step-num fu-step-num-sm" aria-hidden="true">3</span>
-        <span>Click <strong>Draft</strong> on a row to write the email, edit it, then copy it into Outlook.</span>
-      </p>
       </section>
 
-      <div className="fu-sentlog">
-        <button className="btn btn-ghost btn-sm" onClick={() => setShowSentLog((v) => !v)} aria-expanded={showSentLog}>
-          {showSentLog ? "▾" : "▸"} Sent follow ups ({sentLog.length})
+      <section className="fu-history" aria-label="Follow-up history">
+        <button className="btn btn-ghost btn-sm" onClick={() => setShowHistory((v) => !v)} aria-expanded={showHistory}>
+          {showHistory ? "▾" : "▸"} Follow-up history ({history.length})
         </button>
-        {showSentLog && (
-          <div className="table-card" style={{ marginTop: 8 }}>
-            <table className="data-table">
-              <thead>
-                <tr><th>Contact</th><th>Company</th><th>Sent</th><th>Subject</th><th>How</th><th>From call</th></tr>
-              </thead>
-              <tbody>
-                {sentLog.length === 0 && (
-                  <tr><td colSpan={6} className="cell-empty" style={{ padding: 20, textAlign: "center" }}>Nothing marked sent yet. Click Sent on a row once the email goes out.</td></tr>
-                )}
-                {sentLog.map((r) => (
-                  <tr key={r.callId}>
-                    <td style={{ fontWeight: 600 }}>{r.name || "—"}</td>
-                    <td>{r.company || "—"}</td>
-                    <td style={{ whiteSpace: "nowrap" }}>{new Date(r.sentAt!).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })} <span className="fu-muted">· {daysAgoLabel(r.sentAt!, now)}</span></td>
-                    <td>{r.sentSubject || r.draftSubject || <span className="fu-muted">—</span>}</td>
-                    <td style={{ whiteSpace: "nowrap" }}>{r.sentVia === "outlook" ? "Found in Outlook" : "Sent button"}</td>
-                    <td style={{ whiteSpace: "nowrap" }}>{fmtCall(r.callAt)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+        {showHistory && (
+          <>
+            <input
+              className="field fu-history-search"
+              value={historyQ}
+              onChange={(e) => setHistoryQ(e.target.value)}
+              placeholder="Search name, company or subject"
+              aria-label="Search follow-up history"
+            />
+            <div className="table-card">
+              <table className="data-table">
+                <thead>
+                  <tr><th>Sent</th><th>Contact</th><th>Subject</th><th>From call</th><th style={{ textAlign: "right" }}>Email</th></tr>
+                </thead>
+                <tbody>
+                  {historyShown.length === 0 && (
+                    <tr><td colSpan={5} className="cell-empty" style={{ padding: 20, textAlign: "center" }}>
+                      {history.length ? "Nothing matches that search." : "Nothing sent yet. A follow-up lands here once it's sent."}
+                    </td></tr>
+                  )}
+                  {historyShown.map((r) => (
+                    <tr key={r.callId}>
+                      <td style={{ whiteSpace: "nowrap" }}>
+                        {new Date(r.sentAt!).toLocaleString(undefined, { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" })}
+                        <div className="fu-muted">{daysAgoLabel(r.sentAt!, now)}</div>
+                      </td>
+                      <td><div style={{ fontWeight: 600 }}>{r.name || "—"}</div><div className="fu-muted">{r.company}</div></td>
+                      <td style={{ maxWidth: 420 }}>
+                        <div>{r.sentSubject || r.draftSubject || <span className="fu-muted">—</span>}</div>
+                        {r.sentSummary && <div className="fu-muted fu-clamp">{r.sentSummary}</div>}
+                      </td>
+                      <td style={{ whiteSpace: "nowrap" }}>{fmtCall(r.callAt)}<div className="fu-muted">{dispositionOf(r)}</div></td>
+                      <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
+                        {r.sentWebLink
+                          ? <a className="btn btn-secondary btn-sm" href={r.sentWebLink} target="_blank" rel="noopener noreferrer">Open in Outlook ↗</a>
+                          : <button className="btn btn-ghost btn-sm" onClick={() => checkEmailHistory([r], users)} disabled={!!histProgress || !r.email}>Find in Outlook</button>}{" "}
+                        <button className="btn btn-ghost btn-sm" onClick={() => setOpenId(r.callId)}>Draft</button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
-      </div>
-        </>
-      ) : (
-        <FollowUpBoard
-          rows={rows}
-          touches={touches}
-          now={now}
-          me={me}
-          onSave={persist}
-          onDelete={(r) => {
-            setRows((prev) => prev.filter((x) => x.callId !== r.callId));
-            deleteRow(r.callId).catch((e) => setLoadError(String(e?.message || e)));
-          }}
-          onOpen={(r) => setOpenId(r.callId)}
-        />
-      )}
+      </section>
 
       {showPrompt && (
         <PromptPanel
@@ -1470,5 +1413,157 @@ function PromptPanel({ prompts, onClose }: { prompts: PromptDef[]; onClose: () =
         </footer>
       </aside>
     </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+
+// One call on the follow-up list: who, the call, earlier emails, the date
+// promised on the call, the Trellus link, and the email actions.
+function FollowUpRow({ row: r, layout, now, checking, onOpen, onSent, onUndo, onFind, onSave }: {
+  row: FollowUp;
+  layout: "list" | "board";
+  now: Date;
+  checking: boolean;
+  onOpen: () => void;
+  onSent: () => void;
+  onUndo: () => void;
+  onFind: () => void;
+  onSave: (r: FollowUp) => void;
+}) {
+  const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  const [link, setLink] = useState(r.trellusUrl || "");
+  const [linkErr, setLinkErr] = useState<string | null>(null);
+  const [editLink, setEditLink] = useState(false);
+  useEffect(() => { setLink(r.trellusUrl || ""); }, [r.trellusUrl]);
+  function saveLink() {
+    const v = link.trim();
+    if (v === (r.trellusUrl || "")) { setLinkErr(null); setEditLink(false); return; }
+    if (v && !trellusSessionId(v)) { setLinkErr("Not a Trellus call link"); return; }
+    setLinkErr(null);
+    setEditLink(false);
+    onSave(setTrellusLink(r, v));
+  }
+  const prior = lastEmailsBySource(r);
+  const todayKey = new Date(now.getFullYear(), now.getMonth(), now.getDate()).toLocaleDateString("en-CA");
+  const due = r.followUpBy && r.status !== "sent" && r.followUpBy <= todayKey;
+  const c_contact = (
+    <>
+        <div style={{ fontWeight: 600 }}>{r.name || (r.quick ? "Trellus call" : "—")}</div>
+        {r.title && <div className="fu-muted">{r.title}</div>}
+        {r.company && <div>{r.company}</div>}
+    </>
+  );
+  const c_call = (
+    <>
+        <div>{fmtCall(r.callAt)}</div>
+        <div className="fu-muted">{dispositionOf(r)}</div>
+        <div className="fu-muted">{r.callerName ? `by ${r.callerName}` : r.quick ? "" : "Rep unknown"}</div>
+    </>
+  );
+  const c_prior = (
+    <>
+        {!r.emailHistory ? (
+          <span className="fu-muted">Not checked yet</span>
+        ) : !prior.outlook && !prior.apollo ? (
+          <span className="fu-muted">No emails found</span>
+        ) : (
+          <>
+            {prior.outlook && (
+              <div title={prior.outlook.subject ? `Last subject: ${prior.outlook.subject}` : undefined}>
+                <span className="status-pill neutral">Outlook</span> {day(prior.outlook.at)}{prior.outlookCount > 1 ? ` · ${prior.outlookCount} emails` : ""}
+              </div>
+            )}
+            {prior.apollo && (
+              <div title={prior.apollo.subject ? `Last subject: ${prior.apollo.subject}` : undefined}>
+                <span className="status-pill info">Apollo</span> {day(prior.apollo.at)}{prior.apolloCount > 1 ? ` · ${prior.apolloCount} emails` : ""}
+              </div>
+            )}
+          </>
+        )}
+    </>
+  );
+  const c_date = (
+    <>
+        <input
+          type="date"
+          className={`field fu-date${due ? " fu-due" : ""}`}
+          aria-label="Said I'd follow up by"
+          value={r.followUpBy || ""}
+          onChange={(e) => onSave({ ...r, followUpBy: e.target.value || undefined })}
+        />
+        {due && <div className="fu-due-note">Due</div>}
+    </>
+  );
+  const c_link = (
+    <>
+        {r.trellusUrl && !editLink ? (
+          <span className="fu-linked">
+            <span className="status-pill success">Linked</span>{" "}
+            <button className="btn btn-ghost btn-sm" onClick={() => setEditLink(true)} title="Use a different Trellus call">Change</button>
+          </span>
+        ) : (
+          <>
+            <input
+              className="field"
+              aria-label="Trellus link"
+              placeholder="Paste the Trellus link"
+              value={link}
+              onChange={(e) => setLink(e.target.value)}
+              onBlur={() => { saveLink(); }}
+              onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}
+            />
+            {linkErr && <div className="fu-error">{linkErr}</div>}
+          </>
+        )}
+    </>
+  );
+  const c_actions = (
+    <>
+        {r.status === "drafted" && (
+          <div className="fu-muted" style={{ marginBottom: 4 }}>Drafted{r.draftedAt ? ` ${day(r.draftedAt)}` : ""}, not sent</div>
+        )}
+        {r.status === "sent" && r.sentAt && (
+          <div className="fu-muted" style={{ marginBottom: 4 }}>
+            Sent {day(r.sentAt)} · {daysAgoLabel(r.sentAt, now)}
+          </div>
+        )}
+        <button className={`btn btn-sm ${r.status === "sent" ? "btn-ghost" : "btn-primary"}`} onClick={onOpen}>{r.draftBody ? "Open draft" : "Draft"}</button>{" "}
+        {r.trellusUrl
+          ? <a className="btn btn-ghost btn-sm" href={r.trellusUrl} target="_blank" rel="noopener noreferrer">Recording ↗</a>
+          : <span className="btn btn-ghost btn-sm" aria-disabled="true" title="Paste the Trellus link first" style={{ opacity: 0.5 }}>Recording</span>}{" "}
+        {r.status !== "sent" ? (
+          <button className="btn btn-secondary btn-sm" onClick={onSent} title="I sent this follow-up">Sent</button>
+        ) : (
+          <>
+            {r.sentWebLink
+              ? <a className="btn btn-secondary btn-sm" href={r.sentWebLink} target="_blank" rel="noopener noreferrer">Open in Outlook ↗</a>
+              : <button className="btn btn-ghost btn-sm" onClick={onFind} disabled={checking || !r.email} title="Look for the sent email in Outlook">Find in Outlook</button>}{" "}
+            <button className="btn btn-ghost btn-sm" onClick={onUndo}>Undo</button>
+          </>
+        )}
+    </>
+  );
+  if (layout === "board") {
+    return (
+      <article className={`fu-card fu-card-static${due ? " due" : ""}`} aria-label={r.name || "Trellus call"}>
+        <div>{c_contact}</div>
+        <div className="fu-card-line fu-card-call">{c_call}</div>
+        <div className="fu-card-sect"><span className="fu-card-k">Emailed before</span>{c_prior}</div>
+        <div className="fu-card-sect"><span className="fu-card-k">Said I'd follow up</span>{c_date}</div>
+        <div className="fu-card-sect"><span className="fu-card-k">Call link</span>{c_link}</div>
+        <div className="fu-card-actions">{c_actions}</div>
+      </article>
+    );
+  }
+  return (
+    <tr aria-label={r.name || "Trellus call"}>
+      <td>{c_contact}</td>
+      <td style={{ whiteSpace: "nowrap" }}>{c_call}</td>
+      <td><div className="fu-contacted">{c_prior}</div></td>
+      <td>{c_date}</td>
+      <td className="fu-linkcell">{c_link}</td>
+      <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>{c_actions}</td>
+    </tr>
   );
 }
