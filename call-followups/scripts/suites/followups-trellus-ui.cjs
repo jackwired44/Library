@@ -27,12 +27,14 @@ const MOCK = () => {
     async listTools() {
       return { servers: [
         { server: 'Apollo.io', authStatus: 'connected', tools: [{ name: 'apollo_phone_calls_search' }, { name: 'apollo_users_api_profile' }, { name: 'apollo_users_search' }, { name: 'apollo_contacts_activity_history' }] },
-        { server: 'Microsoft 365', authStatus: 'connected', tools: [{ name: 'outlook_create_draft' }, { name: 'outlook_email_search' }] },
-        { server: 'Trellus', authStatus: 'connected', tools: [{ name: 'trellus_get_session' }, { name: 'trellus_search_sessions' }] },
+        { server: 'Microsoft 365', authStatus: 'connected', tools: [{ name: 'outlook_create_draft' }, { name: 'outlook_email_search' }, { name: 'get_granted_scopes' }] },
+        { server: 'Trellus', authStatus: 'connected', tools: [{ name: 'trellus_get_session' }, { name: 'trellus_search_sessions' }, { name: 'trellus_bootstrap' }] },
       ] };
     },
     async callTool(server, tool, input) {
       window.__calls.push({ server, tool, input });
+      if (tool === 'get_granted_scopes') return { payload: { grantedScopes: ['Mail.Read', 'Mail.ReadWrite', 'User.Read'] } };
+      if (tool === 'trellus_bootstrap') return { payload: { timezone: 'America/Chicago' } };
       if (tool === 'apollo_users_api_profile') return { payload: { id: JACK, first_name: 'Jack', last_name: 'Test' } };
       if (tool === 'apollo_users_search') return { payload: { pagination: { total_pages: 1 }, users: [{ id: JACK, name: 'Jack Test' }] } };
       if (tool === 'apollo_phone_calls_search') return { payload: { pagination: { per_page: input.per_page, total_pages: 1 }, phone_calls: input.per_page === 1 ? [calls[0]] : calls, faceting: { phone_call_stats_facets: facets } } };
@@ -52,6 +54,7 @@ const MOCK = () => {
   window.claude = { use: async (n) => (n === 'mcp' ? mcp : n === 'sample' ? sample : null) };
 };
 
+const drawerText = async (page) => { await page.evaluate(() => document.querySelectorAll('details.fu-calldetails').forEach((d) => { d.open = true; })); return page.locator('.fu-drawer').innerText(); };
 (async () => {
   const b = await chromium.launch(EXE ? { executablePath: EXE } : {});
   const ctx = await b.newContext({ viewport: { width: 1500, height: 950 }, timezoneId: 'America/Chicago' });
@@ -61,19 +64,19 @@ const MOCK = () => {
   page.on('dialog', (d) => d.accept());
   await page.goto(BASE); await sleep(1200);
 
-  const conns = await page.locator('aside[aria-label="Connections"]').innerText();
-  ok('Trellus shows connected in the status panel', /Trellus\s*Connected/.test(conns), conns);
+  const conns = await page.locator('aside[aria-label="Connection health"]').innerText();
+  ok('Trellus shows healthy in the connection agent', /Trellus\s*Healthy/.test(conns) && /Outlook\s*Healthy/.test(conns), conns);
 
   await page.click('button:has-text("Pull calls")'); await sleep(1800);
   await page.locator('tr', { hasText: 'Nina Test' }).locator('button:has-text("Draft")').click(); await sleep(1500);
-  const panel = await page.locator('.fu-drawer').innerText();
+  const panel = await drawerText(page);
   const get = await page.evaluate(() => window.__calls.filter((c) => c.tool === 'trellus_get_session'));
   ok('opening a call pulls its Trellus session by the id in the recording link', get.length >= 1 && get[0].input.session_id === 'ab'.repeat(24) && get[0].input.redact_phone_numbers === true, JSON.stringify(get[0]));
   ok('panel shows the full transcript from Trellus', /Full transcript from Trellus/.test(panel) && /5 lines/.test(panel), panel.slice(0, 500));
   ok('Apollo and Trellus dispositions shown, and they match', /Apollo: Info Requested/.test(panel) && /Trellus: Info Requested/.test(panel) && /Match/.test(panel), panel.slice(0, 700));
   const prompt = (await page.evaluate(() => window.__prompts || []))[0] || '';
-  ok('the first draft is written from the full transcript', /CALL TRANSCRIPT/.test(prompt) && /three weeks in Sage/.test(prompt) && /Nina: Our month end close/.test(prompt), prompt.slice(-600));
-  ok('draft labeled as from the transcript', /Drafted from the transcript/.test(await page.locator('.fu-drawer').innerText()));
+  ok('the first draft is written from the full transcript', /CALL TRANSCRIPT/.test(prompt) && /three weeks in Sage/.test(prompt) && /PROSPECT: Our month end close/.test(prompt) && !/Summary\./.test(prompt), prompt.slice(-600));
+  ok('draft labeled as from the transcript', /Drafted from the transcript/.test(await drawerText(page)));
   await page.click('button[aria-label="Close"]'); await sleep(400);
 
   // Reopening uses the saved transcript, no second pull.
@@ -83,7 +86,7 @@ const MOCK = () => {
 
   // Snake_case record wrapped in JSON text, and a different disposition.
   await page.locator('tr', { hasText: 'Omar Test' }).locator('button:has-text("Draft")').click(); await sleep(1500);
-  const p2 = await page.locator('.fu-drawer').innerText();
+  const p2 = await drawerText(page);
   ok('reads a snake_case record from JSON text too', /2 lines/.test(p2), p2.slice(0, 500));
   ok('flags when Apollo and Trellus dispositions differ', /Trellus: Call Back Scheduled/.test(p2) && /Different/.test(p2), p2.slice(0, 700));
   await page.click('button[aria-label="Close"]'); await sleep(300);
@@ -95,7 +98,7 @@ const MOCK = () => {
   await page.locator('tr', { hasText: 'Nina Test' }).locator('button:has-text("Open draft")').click(); await sleep(600);
   await page.click('.fu-drawer button:has-text("Pull transcript from Trellus"), .fu-drawer button:has-text("Try again")').catch(() => {});
   await sleep(800);
-  ok('saved transcript survives a reload', /Full transcript from Trellus/.test(await page.locator('.fu-drawer').innerText()));
+  ok('saved transcript survives a reload', /Full transcript from Trellus/.test(await drawerText(page)));
 
   ok('no page errors', errs.length === 0, errs.join(' | '));
   console.log(`\n${pass}/${pass + fail} passed`);

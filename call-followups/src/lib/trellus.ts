@@ -62,9 +62,10 @@ function findRecord(result: unknown): Obj | null {
   return null;
 }
 
-const mmss = (s: number | null) => (s == null || !isFinite(s) ? "" : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")} `);
+// [mm:ss] from seconds since the call started, Jack's transcript format.
+const mmss = (s: number | null) => (s == null || !isFinite(s) ? "" : `[${String(Math.floor(s / 60)).padStart(2, "0")}:${String(Math.floor(s % 60)).padStart(2, "0")}] `);
 
-export function parseTrellusSession(result: unknown, repLabel: string, prospectLabel: string): TrellusCall | null {
+export function parseTrellusSession(result: unknown, _repLabel?: string, _prospectLabel?: string): TrellusCall | null {
   const rec = findRecord(result);
   if (!rec) return null;
   const td = (pick(rec, "turnData", "turn_data") as Obj) || {};
@@ -78,8 +79,6 @@ export function parseTrellusSession(result: unknown, repLabel: string, prospectL
       text: String(t ?? "").trim(),
     }))
     .filter((t) => t.text);
-  const rep = repLabel || "Rep";
-  const prospect = prospectLabel || "Prospect";
   const ul = (pick(rec, "userLog", "user_log") as Obj) || {};
   const dm = (pick(rec, "dialMetric", "dial_metric") as Obj) || {};
   const disp = pick(ul, "disposition");
@@ -92,7 +91,7 @@ export function parseTrellusSession(result: unknown, repLabel: string, prospectL
     sessionId: typeof sid === "string" ? sid : null,
     hasTranscript: turns.length > 0,
     turns,
-    transcript: turns.map((t) => `${mmss(t.atSeconds)}${t.speaker === "rep" ? rep : prospect}: ${t.text}`).join("\n"),
+    transcript: turns.map((t) => `${mmss(t.atSeconds)}${t.speaker === "rep" ? "REP" : "PROSPECT"}: ${t.text}`).join("\n"),
     disposition: typeof disp === "string" && disp.trim() ? disp.trim() : null,
     dispositionSource: typeof src === "string" ? src.replace(/^DISPOSITION_SOURCE_/, "").toLowerCase().replace(/_/g, " ") : null,
     summary: typeof notes === "string" && notes.trim() ? notes.trim() : null,

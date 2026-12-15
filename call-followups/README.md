@@ -21,25 +21,50 @@ anything a new name doesn't match). Grouping is by name; ids are Apollo's.
 
 ## Where the call content comes from
 
-Trellus-logged calls in Apollo have no recording file or transcript.
-Trellus writes its own AI summary of the conversation into the call's note,
-followed by a `Recording: https://app.trellus.ai/…` link. The summary is
-the drafting source. The recording is a link you open, never scraped.
-Calls with no summary are flagged **No call summary** and take pasted notes
-instead.
+**The full Trellus transcript is the only call source.** Jack: "this should
+read and summarize the actual call not just the summary." The Trellus AI
+summary that Trellus writes into the Apollo call note is never shown,
+never sent to Claude and never used by the template. Each source has one
+job:
 
-**Drafting from the real transcript.** The summary is short and loses the
-detail that makes a follow-up specific. In the draft panel, open the
-recording, copy the Trellus transcript and paste it into "Paste the Trellus
-transcript or your own notes", then click **Redraft from transcript**. A
-paste that reads speaker-by-speaker (or is long) is treated as a raw
-transcript: Claude builds the recap and next steps from what the prospect
-actually said, ignores small talk and voicemail, and counts a next step
-only if the prospect agreed to it. The Trellus summary is still passed
-along, for orientation only. The panel labels which source each draft came
-from (transcript, your notes, or the call summary). Without Claude, the
-template draft falls back to the summary rather than rewriting raw
-transcript lines.
+- **Trellus**: the raw transcript, rebuilt from `turnData` as
+  `[mm:ss] PROSPECT: …` / `[mm:ss] REP: …`, plus Trellus's disposition.
+- **Apollo**: the call, the disposition, and the contact (name, company,
+  email, title). Never the note text.
+- **Outlook**: whether we've emailed them before, and whether a follow-up
+  already went out. Only Outlook emails count as sent follow-ups.
+
+Opening a call pulls its transcript. If Trellus has none, or the prospect
+never spoke (voicemail, no answer), nothing is drafted from the call: it
+becomes a **cold email** instead. Your own pasted notes or a pasted
+transcript still work and are used first. Claude is asked to return the 3
+to 5 transcript lines that drove the email, word for word with timestamps,
+shown under the body. Without Claude a transcript can't be drafted, so the
+panel says so instead of falling back to anything.
+
+**Follow-up or cold email.** The draft panel's Email switch: *From the
+call* (follow-up when the prospect spoke, cold when they didn't), *Follow-up*,
+or *Cold email*, for any disposition. Jack: "some of these i have not spoken
+with the prospect … and want to click info requested or the disposition i
+choose so i can try and reach them." The cold prompt never claims they
+asked for anything. When Outlook shows an earlier email to them, it's
+written as a second touch.
+
+**Ending.** *From the call* (confirm a date if they gave one, else open
+ended), *Open ended* (reach out if it's worth talking through, or send a
+better time to call), *Confirm the date* (restates the agreed date, never
+invents one).
+
+**Newest call wins.** A contact's newest call decides, whatever its
+disposition and even past the range end. An older call for the same
+person is marked superseded and drops off "Owe an email" (Derrick: Info
+Requested yesterday, DQ today, used to show yesterday's call).
+
+**Switchboard.** Switchboard holds Trellus call recaps under Prospecting,
+but its connector only exposes them nested under a deal (`get_deal` →
+`cold_calls`), with no lookup by call, contact or date. Leads without a
+deal have nothing there. It would work as a source once the connector
+gets a cold-call lookup tool returning the transcript.
 
 ## The email
 
@@ -60,8 +85,10 @@ through the Artifact `sample` capability. Without it, a labeled
 
 - `mcp`: Apollo.io `apollo_phone_calls_search`, `apollo_users_api_profile`,
   `apollo_users_search`, `apollo_contacts_activity_history`; Microsoft 365
-  `outlook_create_draft`, `outlook_email_search`; Trellus
-  `trellus_get_session`. No send tool, ever.
+  `outlook_create_draft`, `outlook_email_search`, `get_granted_scopes`;
+  Trellus `trellus_get_session`, `trellus_bootstrap`. No send tool, ever.
+  `get_granted_scopes` and `trellus_bootstrap` are the connection agent's
+  health probes.
 - `sample`: Claude drafting.
 - `db` + `user`: statuses, drafts and pasted notes saved under the
   viewer's private path, so they follow you across devices. Outside a
@@ -70,6 +97,18 @@ through the Artifact `sample` capability. Without it, a labeled
 Apollo's call search has no outcome or date filter, so the page reads
 newest-first and stops at the first page older than the range start
 (capped at 60 pages, with a warning if hit). Call reads cost 0 credits.
+
+## Connection agent
+
+Bottom left. On open and every 5 minutes it makes one real, read-only call
+to each connector (Apollo `apollo_users_api_profile`, Microsoft 365
+`get_granted_scopes` checking Mail.Read and Mail.ReadWrite, Trellus
+`trellus_bootstrap`) and shows Healthy / Broken / Not set up with the
+response time, the error, and the exact fix. A light listing check runs
+every minute in between. Click the header to expand details; "Run check"
+reruns it now. Trellus must be added in claude.ai (Settings, Connectors,
+Add custom connector, `https://mcp.trellus.ai/rpt/mcp`, named Trellus);
+`claude mcp add` only registers it in a local Claude Code.
 
 ## Access
 

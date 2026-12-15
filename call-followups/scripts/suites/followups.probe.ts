@@ -1,4 +1,5 @@
 import { parseTrellusSession, trellusSessionId, sameDisposition } from "../../src/lib/trellus";
+import { spokeOnCall, newestCallByContact, closeInstruction, priorOutlookEmail } from "../../src/lib/followups";
 import {
   parseTrellusNote, resolveRange, filterCalls, latestCallPerContact, toFollowUp, mergeFollowUp,
   findBannedPhrases, checkDraft, templateDraft, buildDraftPrompt, parseDraftJson, findOutcomeByName,
@@ -70,7 +71,9 @@ chk("one row per contact", grouped.length === 1);
 chk("keeps the most recent call and counts both", grouped[0].call.id === "c1" && grouped[0].count === 2);
 
 console.log("\nRecord + sticky merge");
-const f = toFollowUp(grouped[0].call, grouped[0].count, FACETS);
+const f0 = toFollowUp(grouped[0].call, grouped[0].count, FACETS);
+// Jack's own notes carry the call here. The Trellus summary alone never drafts.
+const f = { ...f0, pastedNotes: f0.summary };
 chk("first name, company, email", f.firstName === "Dana" && f.company === "Acme Mfg" && f.email === "dana@acmemfg.com");
 chk("disposition label trimmed", f.outcomeLabel === "Info Requested", f.outcomeLabel);
 chk("lead note read from Jack's field", f.leadNote === "Wants Business Central (40 users).");
@@ -79,7 +82,7 @@ chk("template ignores the Apollo lead note", !/40 users/.test(templateDraft(f, "
 chk("user counts are flagged", findBannedPhrases("Business Central for your 40 users").includes("mentions users") && findBannedPhrases("licensing for 25 seats").includes("mentions users"));
 chk("a plain number isn't flagged", !findBannedPhrases("We can talk after the 12th.").includes("mentions users"));
 {
-  const u = templateDraft({ ...f, summary: "Dana is looking at Business Central for 25 users to replace SL. Dana wants pricing and to reconnect after the demo." }, "Jack");
+  const u = templateDraft({ ...f, pastedNotes: "Dana is looking at Business Central for 25 users to replace SL. Dana wants pricing and to reconnect after the demo." }, "Jack");
   chk("template strips user counts", !/\b25\b|users?/i.test(u.body), u.body);
 }
 chk("prompt forbids mentioning users", /Never mention users, user counts/.test(buildDraftPrompt(f, "Jack")));
@@ -124,12 +127,12 @@ console.log("\nNever talk about the notes");
   const linkOnly = { ...f, summary: "Recording: https://app.trellus.ai/transcripts?id=abc123", pastedNotes: "" };
   chk("a link-only summary is not a draft source", !hasDraftSource(linkOnly));
   chk("a pasted link alone is not a draft source", !hasDraftSource({ ...linkOnly, pastedNotes: "https://app.trellus.ai/transcripts?id=abc" }));
-  chk("real summary still counts", hasDraftSource(f));
+  chk("the Trellus summary alone is never a draft source", !hasDraftSource({ ...f, pastedNotes: "" }) && !draftSource({ ...f, pastedNotes: "" }));
 }
 
 console.log("\nReal-call shape: misspelled name, 'to discuss' lead, Q4 next step");
 {
-  const r = templateDraft({ ...f, firstName: "Oleta", summary: "Jack reached Alita to discuss Microsoft Dynamics. Alita confirmed they have considered it but won't make any switches for about a year. She agreed to receive a high-level email and suggested checking back in Q4 of next year." }, "Jack");
+  const r = templateDraft({ ...f, firstName: "Oleta", pastedNotes: "Jack reached Alita to discuss Microsoft Dynamics. Alita confirmed they have considered it but won't make any switches for about a year. She agreed to receive a high-level email and suggested checking back in Q4 of next year." }, "Jack");
   chk("transcript's misspelled name never appears", !/Alita/.test(r.body), r.body);
   chk("'to discuss' becomes 'We talked about'", /We talked about Microsoft Dynamics\./.test(r.body), r.body);
   chk("Q4 check back is kept as the next step", /Q4 of next year/.test(r.body) && /^For next steps/m.test(r.body), r.body);
@@ -195,7 +198,7 @@ console.log("\nEditable prompt");
 
 console.log("\nShort first call (real shape: Scott)");
 {
-  const sc = { ...f, firstName: "Scott", name: "Scott S", pastedNotes: "", summary: "Jack from Wired CIO reached out to Scott regarding Microsoft Dynamics for his aviation/aerospace company. Scott asked for the company name and location, then stated he would review their information and call back if he sees a good match. No meeting was scheduled." };
+  const sc = { ...f, firstName: "Scott", name: "Scott S", pastedNotes: "Jack from Wired CIO reached out to Scott regarding Microsoft Dynamics for his aviation/aerospace company. Scott asked for the company name and location, then stated he would review their information and call back if he sees a good match. No meeting was scheduled." };
   const r = templateDraft(sc, "Jack", new Date(2026, 11, 2));
   chk("no CRM wording or trivia", !/no meeting|company name|location|reached out/i.test(r.body), r.body);
   chk("keeps his next step: he'll look and call back", /take a look at us and call back if it looks like a good fit/.test(r.body), r.body);
@@ -206,7 +209,7 @@ console.log("\nShort first call (real shape: Scott)");
   chk("call suggestion flagged when they gave no timing", ["Let's get on a call next week.", "Happy to set up a call.", "We can reconnect soon."].every((x) => findBannedPhrases(x, noTiming).includes("suggests a call they didn't time")));
   chk("allowed when they said when", !findBannedPhrases("Let's get on a call next week.", "Dana said to call her next week.").includes("suggests a call they didn't time") && !findBannedPhrases("I'll reconnect in Q4 like you suggested.", "Suggested checking back in Q4 of next year.").includes("suggests a call they didn't time") && !findBannedPhrases("We'll reconnect after your demo.", "Let's talk after the NetSuite demo.").includes("suggests a call they didn't time"));
   chk("timing detection", theyGaveCallbackTiming("Give me a call in two weeks") && theyGaveCallbackTiming("check back in Q4") && !theyGaveCallbackTiming(noTiming) && !theyGaveCallbackTiming("Busy next week with an audit."));
-  chk("template never offers a call when nothing was agreed", !/set up a call/.test(templateDraft({ ...sc, summary: "Jack reached Scott to discuss Microsoft Dynamics." }, "Jack").body));
+  chk("template never offers a call when nothing was agreed", !/set up a call/.test(templateDraft({ ...sc, pastedNotes: "Jack reached Scott to discuss Microsoft Dynamics." }, "Jack").body));
   chk("dates and times alone are not flagged", !findBannedPhrases("We can talk after your demo on the 9th at 2:30.").includes("timed call ask"));
   chk("prompt: no call by length, calls only on their timing", /Never offer a call by length/.test(buildDraftPrompt(sc, "Jack")) && /Only suggest a call or reconnecting if they said/.test(buildDraftPrompt(sc, "Jack")));
   chk("CRM phrasing in a draft is flagged", findBannedPhrases("Since no meeting was set, I'll send an overview.").includes("talks about the notes/recording"));
@@ -250,12 +253,21 @@ console.log("\nLength and extra details");
 
 console.log("\nCold info email (Info Requested, no call notes)");
 {
-  const linkOnly = { ...f, summary: "Recording: https://app.trellus.ai/transcripts?id=abc", pastedNotes: "", outcomeLabel: "Info Requested " };
-  chk("Info Requested with no notes is a cold info email", isColdInfo(linkOnly) && canDraftFollowUp(linkOnly) && draftBasis(linkOnly) === "cold");
-  chk("other outcomes with no notes still need notes", !isColdInfo({ ...linkOnly, outcomeLabel: "Call Back Scheduled" }) && !canDraftFollowUp({ ...linkOnly, outcomeLabel: "Call Back Scheduled" }));
-  chk("Info Requested with real notes drafts from the call", !isColdInfo(f) && draftBasis(f) === "summary");
+  const unchecked = { ...f, trellusUrl: "https://app.trellus.ai/transcripts?id=abc", pastedNotes: "", outcomeLabel: "Info Requested " };
+  const linkOnly = { ...unchecked, trellusFetchedAt: "2026-12-02T10:00:00Z" };
+  chk("not cold until Trellus has been checked", !isColdInfo(unchecked) && !canDraftFollowUp(unchecked));
+  chk("no conversation on the call is a cold email", isColdInfo(linkOnly) && canDraftFollowUp(linkOnly) && draftBasis(linkOnly) === "cold");
+  chk("any disposition can be cold", isColdInfo({ ...linkOnly, outcomeLabel: "Call Back Scheduled" }) && isColdInfo({ ...f, pastedNotes: "", trellusUrl: null, outcomeLabel: "No Answer" }));
+  chk("a call with notes drafts a follow-up", !isColdInfo(f) && draftBasis(f) === "notes");
+  chk("Jack can force cold or follow-up", isColdInfo({ ...f, emailKind: "cold" }) && !isColdInfo({ ...linkOnly, emailKind: "followup" }) && !canDraftFollowUp({ ...linkOnly, emailKind: "followup" }));
+  const repOnly = { ...f, pastedNotes: "", trellusUrl: "x", trellusFetchedAt: "2026-12-02T10:00:00Z", trellusTranscript: "[00:00] REP: Hi, this is Jack, leaving a voicemail." };
+  chk("a rep-only transcript (voicemail) is not a conversation", !spokeOnCall(repOnly) && !hasDraftSource(repOnly) && isColdInfo(repOnly));
+  chk("a prospect line makes it a conversation", spokeOnCall({ ...repOnly, trellusTranscript: repOnly.trellusTranscript + "\n[00:04] PROSPECT: Sure, what's up?" }));
   const cp = buildColdInfoPrompt(linkOnly, "Jack", new Date(2026, 11, 2));
-  chk("cold prompt: overview only, nothing invented, no meeting ask, always rules on", /asked for more information/.test(cp) && /Don't invent anything about the call/.test(cp) && /Don't suggest a call/.test(cp) && /No dashes or hyphens/.test(cp) && !/\{\{[a-z_]+\}\}/.test(cp));
+  chk("cold prompt: haven't spoken, nothing invented, no meeting ask, always rules on", /haven't had a real conversation/.test(cp) && /Don't invent anything/.test(cp) && /Never say they asked for anything/.test(cp) && /Don't suggest a call/.test(cp) && /No dashes or hyphens/.test(cp) && !/\{\{[a-z_]+\}\}/.test(cp));
+  const withPrior = { ...linkOnly, emailHistory: { checkedAt: "x", errors: [], emails: [{ at: "2026-11-20T15:00:00Z", subject: "wired cio intro", by: "Jack Snellgrove", source: "outlook" as const }, { at: "2026-11-25T15:00:00Z", by: "Jack", source: "apollo" as const }] } };
+  chk("Outlook history is the record of a prior email", priorOutlookEmail(withPrior)?.source === "outlook" && !priorOutlookEmail({ ...linkOnly, emailHistory: { checkedAt: "x", errors: [], emails: [{ at: "x", by: "J", source: "apollo" as const }] } }));
+  chk("cold prompt says it's a second touch when Outlook shows an earlier email", /already emailed them on November 20/.test(buildColdInfoPrompt(withPrior, "Jack")) && !/already emailed/.test(cp));
   const ct = templateColdInfo(linkOnly, "Jack", new Date(2026, 11, 2));
   chk("cold template passes the checker and has no call claims", checkDraft(ct.subject, ct.body, linkOnly).problems.length === 0 && findBannedPhrases(ct.body, "").length === 0, checkDraft(ct.subject, ct.body, linkOnly).problems.join() + "|" + findBannedPhrases(ct.body, "").join());
 }
@@ -264,14 +276,14 @@ console.log("\nTrellus record parsing");
 {
   const camel = { payload: { sessionId: "x1", userLog: { disposition: "Info Requested ", source: "DISPOSITION_SOURCE_AI_EVAL", notes: "n" }, dialMetric: { isConnected: true, connectedDuration: 72.8 }, turnData: { texts: ["Hello.", "Hi Dana."], isCustomers: [true, false], starts: [0, 2.5] } } };
   const c = parseTrellusSession(camel, "Jack", "Dana");
-  chk("camelCase record parses with speaker labels", !!c && c.transcript === "0:00 Dana: Hello.\n0:02 Jack: Hi Dana." && c.disposition === "Info Requested" && c.dispositionSource === "ai eval" && c.talkSeconds === 73, JSON.stringify(c));
+  chk("camelCase record parses with speaker labels", !!c && c.transcript === "[00:00] PROSPECT: Hello.\n[00:02] REP: Hi Dana." && c.disposition === "Info Requested" && c.dispositionSource === "ai eval" && c.talkSeconds === 73, JSON.stringify(c));
   const snake = { content: [{ type: "text", text: JSON.stringify({ session: { session_id: "x2", user_log: { disposition: "Call Back" }, turn_data: { texts: ["a", "b"], is_customers: [false, true] } } }) }] };
   const sn = parseTrellusSession(snake, "Jack", "Omar");
   chk("snake_case record inside JSON text parses", !!sn && sn.turns.length === 2 && sn.turns[1].speaker === "prospect" && sn.disposition === "Call Back", JSON.stringify(sn));
   chk("junk gives null, no throw", parseTrellusSession({ content: [{ type: "text", text: "nope" }] }, "a", "b") === null);
   chk("session id from the Apollo recording link", trellusSessionId("https://app.trellus.ai/transcripts?id=00302a46cb852b449a955a9fe836e5f6a66b0479a5c85f7a72394a") === "00302a46cb852b449a955a9fe836e5f6a66b0479a5c85f7a72394a" && trellusSessionId("https://app.trellus.ai/transcripts?id=aaa") === null);
   chk("dispositions compare loosely", sameDisposition("Info Requested ", "info requested") && !sameDisposition("Info Requested", "Call Back Scheduled") && !sameDisposition(null, "x"));
-  const withTx = { ...f, trellusTranscript: "0:00 Dana: Our close takes three weeks.\n0:05 Jack: Got it." };
+  const withTx = { ...f, pastedNotes: "", trellusTranscript: "0:00 Dana: Our close takes three weeks.\n0:05 Jack: Got it." };
   chk("a pulled transcript becomes the draft source and the prompt uses it", draftBasis(withTx) === "transcript" && /three weeks/.test(buildDraftPrompt(withTx, "Jack")) && /CALL TRANSCRIPT/.test(buildDraftPrompt(withTx, "Jack")));
   chk("your own pasted notes still win over the pulled transcript", draftSource({ ...withTx, pastedNotes: "Wants a BC quote by Friday, call after the demo." }).startsWith("Wants a BC quote"));
 }
@@ -288,7 +300,7 @@ chk("no sales paragraph about Dynamics", !/tends to do well/.test(t.body), t.bod
 chk("90 words max", wordCount(t.body) <= 90, String(wordCount(t.body)));
 chk("no dashes anywhere", !/[-–—]/.test(t.subject + t.body), t.subject + " | " + t.body);
 {
-  const long = templateDraft({ ...f, summary: f.summary + " Dana said reporting is slow and manual every month. Dana is frustrated the team can't see stock across three warehouses. Dana will check budget with the CFO and send over current licensing after the demo." }, "Jack", NOW);
+  const long = templateDraft({ ...f, pastedNotes: f0.summary + " Dana said reporting is slow and manual every month. Dana is frustrated the team can't see stock across three warehouses. Dana will check budget with the CFO and send over current licensing after the demo." }, "Jack", NOW);
   chk("long summary still lands at 90 words or less in two paragraphs", wordCount(long.body) <= 90 && long.body.split("\n\n").length === 4, String(wordCount(long.body)) + " " + long.body);
 }
 chk("dashes scrubbed from AI output", (() => { const d = parseDraftJson('{"subject":"BC Follow-up","body":"Hi Dana,\\n\\nThanks for the time — really. Our in-house team can help.\\n\\nJack"}'); return !!d && !/[-–—]/.test(d.subject + d.body) && /in house/.test(d.body); })());
@@ -331,15 +343,28 @@ chk("two lines of notes do not", !looksLikeTranscript("Wants BC pricing. Call ba
 const withT = { ...f, pastedNotes: TRANSCRIPT };
 chk("basis is transcript when one is pasted", draftBasis(withT) === "transcript");
 chk("basis is notes for short notes", draftBasis({ ...f, pastedNotes: "Wants BC pricing" }) === "notes");
-chk("basis is summary with nothing pasted", draftBasis(f) === "summary");
+chk("nothing pasted and no transcript gives no follow-up basis", draftBasis({ ...f, pastedNotes: "" }) !== "summary" && draftBasis({ ...f, pastedNotes: "" }) !== "transcript");
 const tp = buildDraftPrompt(withT, "Jack", NOW);
 chk("prompt hands Claude the transcript as a transcript", tp.includes("CALL TRANSCRIPT") && tp.includes("three warehouses"));
-chk("prompt keeps the Trellus summary as orientation only", /TRELLUS SUMMARY \(orientation only/.test(tp) && tp.includes("Dynamics SL 2018"));
+chk("prompt never carries the Trellus summary", !/TRELLUS SUMMARY/.test(tp) && !tp.includes(f0.summary.slice(0, 40)));
+chk("prompt asks for the transcript lines that drove the email", /"evidence"/.test(tp) && /word for word/.test(tp));
+chk("evidence lines parse from Claude's reply", (() => { const d = parseDraftJson('{"subject":"x","body":"Hi Dana,\\n\\nb\\n\\nJack","evidence":["[00:20] PROSPECT: SL 2018 is killing us","",3]}'); return !!d && d.evidence?.length === 1; })());
 chk("prompt says only agreed next steps count", /only counts as a next step if the prospect agreed/.test(tp));
 chk("transcript prompt keeps the same structure", tp.includes("Thanks for taking the time to talk yesterday.") && tp.includes(CLOSE_OUT_LINE));
 const tt = templateDraft(withT, "Jack");
 chk("template never dumps raw transcript lines into the email", !/\d{1,2}:\d{2}/.test(tt.body) && !/Jack:/.test(tt.body), tt.body);
-chk("template falls back to the summary for a transcript", /evaluating NetSuite/.test(tt.body), tt.body);
+chk("template never drafts from the summary", !tt.body.includes("evaluating NetSuite"), tt.body);
+
+console.log("\nEnding and newest call");
+{
+  chk("open ended ending: no date, reach out or better time", /Open ended/.test(closeInstruction("open") || "") && /better time/.test(closeInstruction("open") || ""));
+  chk("confirm-the-date ending never invents one", /Restate the follow-up date/.test(closeInstruction("date") || "") && /don't invent one/.test(closeInstruction("date") || ""));
+  chk("auto adds nothing and reaches the prompt only when set", closeInstruction("auto") === null && /ENDING FOR THIS DRAFT: Open ended/.test(buildDraftPrompt({ ...f, draftClose: "open" }, "Jack")) && !/ENDING FOR THIS DRAFT/.test(buildDraftPrompt(f, "Jack")));
+  const yest = call("d1", "p-derrick", "2026-12-14T15:00:00Z", "o-info", "u-jack", "x");
+  const today = call("d2", "p-derrick", "2026-12-15T15:00:00Z", "o-dq", "u-jack", "y");
+  const n = newestCallByContact([yest, today]);
+  chk("a contact's newest call wins whatever its disposition (Derrick)", n.get("p-derrick")?.id === "d2");
+}
 
 console.log("\nDispositions (multi-select)");
 const REAL: CallOutcomeFacet[] = [

@@ -25,6 +25,8 @@ import {
   outcomeKeyOf,
   hasDraftSource,
   latestCallPerContact,
+  newestCallByContact,
+  callTimeMs,
   loadFollowUps,
   mergeFollowUp,
   normalizeBody,
@@ -44,10 +46,13 @@ import {
   COLD_PROMPT_PLACEHOLDERS,
   undoApolloAutoSent,
   isColdInfo,
+  priorOutlookEmail,
   canDraftFollowUp,
   buildColdInfoPrompt,
   templateColdInfo,
   DRAFT_LENGTHS,
+  DRAFT_CLOSES,
+  type DraftClose,
   type DraftLength,
   boardCards,
   touchDue,
@@ -302,6 +307,8 @@ export default function FollowUps({ onMarkedSent }: Props) {
         if (userSel === ALL && r.userId && !repIds.has(r.userId)) return false;
         if (lastPullKeys && !lastPullKeys.has(r.callId)) return false;
         if (r.manual) return false;
+        // A newer call replaced this one; only keep it if it was handled.
+        if (r.supersededBy && !(r.status === "sent" || r.status === "skipped")) return false;
         return true;
       })
       .sort((a, b) => Date.parse(b.callAt) - Date.parse(a.callAt));
@@ -385,13 +392,28 @@ export default function FollowUps({ onMarkedSent }: Props) {
         userId: uid,
         range,
       }).filter((c) => uid || !c.user_id || repSet.has(c.user_id));
-      const grouped = latestCallPerContact(matched);
+      // A contact's newest call decides, whatever its disposition: an older
+      // Info Requested call never shows once a newer call (a DQ today) exists.
+      const newest = newestCallByContact(res.calls.filter((c) => uid ? c.user_id === uid : !c.user_id || repSet.has(c.user_id)));
+      const isNewest = (c: ApolloCall) => {
+        const k = c.contact_id || c.contact?.id;
+        const n = k ? newest.get(k) : null;
+        return !n || n.id === c.id || callTimeMs(n) <= callTimeMs(c);
+      };
+      const supersede = (r: FollowUp): FollowUp | null => {
+        const n = r.apolloContactId ? newest.get(r.apolloContactId) : null;
+        if (!n || n.id === r.callId || callTimeMs(n) <= Date.parse(r.callAt)) return null;
+        if (r.supersededBy?.callId === n.id) return null;
+        return { ...r, supersededBy: { callId: n.id, at: n.start_time || "", outcome: toFollowUp(n, 1, res.facets).outcomeLabel } };
+      };
+      const grouped = latestCallPerContact(matched.filter(isNewest));
       const byId = new Map(rows.map((r) => [r.callId, r]));
       const fresh = grouped.map(({ call, count }) => mergeFollowUp(byId.get(call.id), toFollowUp(call, count, res.facets)));
-      for (const f of fresh) await saveFollowUp(f);
+      const stale = rows.map(supersede).filter((r): r is FollowUp => !!r);
+      for (const f of [...fresh, ...stale]) await saveFollowUp(f);
       setRows((prev) => {
         const m = new Map(prev.map((r) => [r.callId, r]));
-        fresh.forEach((f) => m.set(f.callId, f));
+        [...stale, ...fresh].forEach((f) => m.set(f.callId, f));
         return [...m.values()];
       });
       setLastPullKeys(new Set(fresh.map((f) => f.callId)));
@@ -544,7 +566,7 @@ export default function FollowUps({ onMarkedSent }: Props) {
               <th>Call</th>
               <th>Last email</th>
               <th>Their time</th>
-              <th>What was said</th>
+              <th>From the transcript</th>
               <th>Status</th>
               <th style={{ textAlign: "right" }}>Actions</th>
             </tr>
@@ -605,12 +627,14 @@ export default function FollowUps({ onMarkedSent }: Props) {
                 </td>
                 <td>{r.timeZone ? <LocalTime zone={r.timeZone} now={now} /> : "—"}</td>
                 <td style={{ maxWidth: 420 }}>
-                  {hasDraftSource(r) ? (
+                  {r.emailKind === "cold" || (!hasDraftSource(r) && isColdInfo(r)) ? (
+                    <span className="status-pill info" title="No conversation on the call, so the draft is a cold email">Cold email</span>
+                  ) : hasDraftSource(r) ? (
                     <div className="fu-clamp" title={draftSource(r)}>{draftSource(r)}</div>
+                  ) : r.trellusUrl ? (
+                    <span className="status-pill neutral" title="The full transcript is pulled from Trellus when you open the draft">Transcript pulls on open</span>
                   ) : (
-                    isColdInfo(r)
-                      ? <span className="status-pill info" title="Info Requested with no call notes, so the draft is a cold info email">Cold info email</span>
-                      : <span className="status-pill warning">No call summary</span>
+                    <span className="status-pill warning">No recording</span>
                   )}
                 </td>
                 <td><span className={`status-pill ${STATUS_META[r.status].cls}`}>{STATUS_META[r.status].label}</span></td>
@@ -871,10 +895,13 @@ function DraftPanel({
   const [source, setSource] = useState<"ai" | "template" | undefined>(row.draftSource);
   const [pasted, setPasted] = useState(row.pastedNotes || "");
   const [length, setLength] = useState<DraftLength>(row.draftLength || "standard");
-  const [extra, setExtra] = useState(row.draftExtra || "");
+  const [extra] = useState(row.draftExtra || "");
+  const [close, setClose] = useState<DraftClose>(row.draftClose || "auto");
+  const [kind, setKind] = useState<"followup" | "cold" | undefined>(row.emailKind);
+  const [evidence, setEvidence] = useState<string[]>(row.draftEvidence || []);
   // What the draft on screen was written with, so changes can say "regenerate".
-  const [appliedSettings, setAppliedSettings] = useState(`${row.draftLength || "standard"}|${(row.draftExtra || "").trim()}`);
-  const settingsChanged = !!body && appliedSettings !== `${length}|${extra.trim()}`;
+  const [appliedSettings, setAppliedSettings] = useState(`${row.draftLength || "standard"}|${row.draftClose || "auto"}`);
+  const settingsChanged = !!body && appliedSettings !== `${length}|${close}`;
   const [busy, setBusy] = useState<null | "draft" | "outlook">(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -891,7 +918,7 @@ function DraftPanel({
   });
   const [txState, setTxState] = useState<"idle" | "loading" | "error">("idle");
   const [txErr, setTxErr] = useState<string | null>(null);
-  const working: FollowUp = { ...row, ...tx, pastedNotes: pasted, draftLength: length, draftExtra: extra.trim() || undefined };
+  const working: FollowUp = { ...row, ...tx, pastedNotes: pasted, draftLength: length, draftExtra: extra.trim() || undefined, emailKind: kind, draftClose: close };
 
   async function pullTranscript(): Promise<FollowUp | null> {
     if (!row.trellusUrl) return null;
@@ -908,8 +935,9 @@ function DraftPanel({
       };
       setTx(next);
       setTxState("idle");
-      if (!call.hasTranscript) setTxErr("Trellus has no transcript on this call, so the draft uses the summary.");
-      onSave({ ...row, pastedNotes: pasted, draftLength: length, draftExtra: extra.trim() || undefined, ...next });
+      if (!call.hasTranscript) setTxErr("No transcript in Trellus for this call. Nothing is drafted from the call; switch to Cold email to try to reach them.");
+      else if (!/^(?:\[\d{2}:\d{2}\] )?PROSPECT:/m.test(call.transcript)) setTxErr("Trellus has this call, but the prospect never spoke (voicemail or no answer). Drafting it as a cold email.");
+      onSave({ ...row, pastedNotes: pasted, draftLength: length, draftExtra: extra.trim() || undefined, emailKind: kind, ...next });
       return { ...working, ...next };
     } catch (e) {
       setTxState("error");
@@ -926,17 +954,28 @@ function DraftPanel({
   const check = body ? checkDraft(subject, body, working) : null;
 
   function commit(patch: Partial<FollowUp>) {
-    onSave({ ...row, ...tx, pastedNotes: pasted, draftLength: length, draftExtra: extra.trim() || undefined, draftSubject: subject, draftBody: body, draftSource: source, ...patch });
+    onSave({ ...row, ...tx, pastedNotes: pasted, draftLength: length, draftExtra: extra.trim() || undefined, emailKind: kind, draftClose: close, draftEvidence: evidence, draftSubject: subject, draftBody: body, draftSource: source, ...patch });
   }
 
   async function generate(mode: "ai" | "template", override?: FollowUp) {
     const w = override || working;
     const coldNow = isColdInfo(w);
-    if (!canDraftFollowUp(w)) { setErr("There's nothing from the call to draft from yet. Open the recording and paste a few notes below."); return; }
+    if (!canDraftFollowUp(w)) {
+      setErr(w.trellusUrl && !w.trellusFetchedAt
+        ? "The transcript hasn't been pulled from Trellus yet. Click Pull transcript from Trellus."
+        : "No transcript in Trellus for this call, so there's nothing to follow up on. Switch to Cold email to try to reach them.");
+      return;
+    }
+    // A raw transcript needs Claude. The template never fills in from a
+    // summary, so without Claude there is no follow-up draft.
+    if (mode === "template" && !coldNow && draftBasis(w) === "transcript") {
+      setErr("The template can't read a transcript. Use Draft so Claude reads the call.");
+      return;
+    }
     setBusy("draft");
     setErr(null);
     setMsg(null);
-    let out: { subject: string; body: string } | null = null;
+    let out: { subject: string; body: string; evidence?: string[] } | null = null;
     let used: "ai" | "template" = "template";
     if (mode === "ai") {
       const sample = await getSample();
@@ -945,7 +984,7 @@ function DraftPanel({
           const prompt = coldNow ? buildColdInfoPrompt(w, senderFirst, new Date(), coldInstructions) : buildDraftPrompt(w, senderFirst, new Date(), instructions);
           out = parseDraftJson(await sample.json(prompt, { modelTier: "default", cache: false }));
           if (out) {
-            const banned = findBannedPhrases(`${out.subject}\n${out.body}`, `${draftSource(w)}\n${w.summary}`);
+            const banned = findBannedPhrases(`${out.subject}\n${out.body}`, `${draftSource(w)}`);
             if (banned.length) {
               const retry = parseDraftJson(
                 await sample.json(`${prompt}\n\nYour last draft used these, which are not allowed: ${banned.join(", ")}. Rewrite it without them.`, { modelTier: "default", cache: false })
@@ -954,7 +993,7 @@ function DraftPanel({
             }
             // A draft that still talks about its own notes/recording never
             // reaches the editor. Jack: "never say this".
-            const stillBad = findBannedPhrases(`${out.subject}\n${out.body}`, `${draftSource(w)}\n${w.summary}`);
+            const stillBad = findBannedPhrases(`${out.subject}\n${out.body}`, `${draftSource(w)}`);
             if (stillBad.some((h) => h === "talks about the notes/recording" || h === "timed call ask" || h === "suggests a call they didn't time")) {
               out = null;
               setMsg(`Claude's draft broke one of your rules (${stillBad.join(", ")}), so this is the template draft. Regenerate to try again.`);
@@ -971,15 +1010,20 @@ function DraftPanel({
         setMsg("Claude drafting isn't available in this view, so this is the template draft.");
       }
     }
+    if (!out && !coldNow && draftBasis(w) === "transcript") {
+      setErr("Claude didn't return a draft, and a transcript can't be drafted without Claude, so nothing was written. Try Draft again.");
+      setBusy(null);
+      return;
+    }
     if (!out) out = coldNow ? templateColdInfo(w, senderFirst) : templateDraft(w, senderFirst);
     setSubject(out.subject);
     setBody(out.body);
     setSource(used);
-    const usedBasis = coldNow ? "cold" : used === "template" && draftBasis(w) === "transcript"
-      ? (row.summary.trim() ? "summary" : undefined)
-      : draftBasis(w) || undefined;
+    const usedBasis = coldNow ? "cold" : draftBasis(w) || undefined;
+    const ev = !coldNow && out.evidence ? out.evidence : [];
+    setEvidence(ev);
     setBasis(usedBasis);
-    setAppliedSettings(`${length}|${extra.trim()}`);
+    setAppliedSettings(`${length}|${close}`);
     onSave({
       ...row,
       trellusTranscript: w.trellusTranscript,
@@ -994,6 +1038,9 @@ function DraftPanel({
       draftBody: out.body,
       draftSource: used,
       draftBasis: usedBasis,
+      draftEvidence: ev,
+      emailKind: w.emailKind,
+      draftClose: w.draftClose,
       draftedAt: new Date().toISOString(),
       status: row.status === "new" ? "drafted" : row.status,
     });
@@ -1062,14 +1109,118 @@ function DraftPanel({
           <button className="btn btn-ghost btn-sm" onClick={onClose} aria-label="Close">✕</button>
         </header>
 
-        <section className="fu-source">
+
+        <section className="fu-email">
+          <div className="fu-copyrow">
+            <label className="fu-label">
+              To
+              <input className="field" value={row.email || ""} readOnly placeholder="No email on file" aria-label="To" />
+            </label>
+            <button className="btn btn-secondary btn-sm" onClick={() => copy("to")} disabled={!row.email} aria-label="Copy email address">Copy</button>
+          </div>
+          <div className="fu-copyrow">
+            <label className="fu-label">
+              Subject
+              <input className="field" value={subject} onChange={(e) => setSubject(e.target.value)} onBlur={() => commit({})} aria-label="Subject" />
+            </label>
+            <button className="btn btn-secondary btn-sm" onClick={() => copy("subject")} disabled={!subject} aria-label="Copy subject">Copy</button>
+          </div>
+          <label className="fu-label" style={{ flex: 1 }}>
+            <span>
+              Body{" "}
+              {source === "template" && <span className="status-pill neutral">Template draft</span>}
+              {(source === "ai" || basis === "cold") && basis && <span className="status-pill info">{DRAFT_BASIS_LABEL[basis]}</span>}
+            </span>
+            <textarea
+              className="field"
+              value={busy === "draft" ? "Drafting from the call…" : body}
+              onChange={(e) => setBody(e.target.value)}
+              onBlur={() => commit({})}
+              rows={13}
+              aria-label="Body"
+              disabled={busy === "draft"}
+              style={{ width: "100%", height: "auto", lineHeight: 1.5 }}
+            />
+          </label>
+          {evidence.length > 0 && busy !== "draft" && (
+            <div className="fu-evidence" aria-label="Transcript lines used">
+              <div className="fu-label" style={{ margin: 0 }}>Transcript lines that drove this email</div>
+              <ul>{evidence.map((l, i) => <li key={i}>{l}</li>)}</ul>
+            </div>
+          )}
+          {check && busy !== "draft" && (
+            <div className="fu-muted" style={{ fontSize: 12 }}>
+              {check.words} words
+              {check.problems.length ? <span className="fu-warn"> · {check.problems.join(" · ")}</span> : " · reads clean"}
+            </div>
+          )}
+          {msg && <p className="fu-note">{msg}</p>}
+          {err && <p className="fu-error">{err}</p>}
+          {outlookLink && (
+            <p className="fu-note"><a href={outlookLink} target="_blank" rel="noopener noreferrer">Open the draft in Outlook ↗</a></p>
+          )}
+        </section>
+
+        <section className="fu-settings" aria-label="Draft settings">
+          <div className="fu-settings-row" style={{ marginBottom: 8 }}>
+            <span className="fu-label" style={{ margin: 0 }}>Email</span>
+            <div className="seg" role="radiogroup" aria-label="Email type">
+              {([["auto", "From the call"], ["followup", "Follow-up"], ["cold", "Cold email"]] as const).map(([k, label]) => {
+                const on = (kind || "auto") === k;
+                return (
+                  <button
+                    key={k}
+                    type="button"
+                    role="radio"
+                    aria-checked={on}
+                    className={`seg-btn${on ? " active" : ""}`}
+                    title={k === "auto" ? "Follow-up when the prospect spoke on the call, cold email when they didn't" : k === "cold" ? "You haven't spoken with them: write a cold email to try to reach them" : "Draft a follow-up from the transcript"}
+                    onClick={() => { const v = k === "auto" ? undefined : k; setKind(v); commit({ emailKind: v }); }}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          <div className="fu-settings-row">
+            <span className="fu-label" style={{ margin: 0 }}>Length</span>
+            <div className="seg" role="radiogroup" aria-label="Email length">
+              {DRAFT_LENGTHS.map((d) => (
+                <button key={d.key} type="button" role="radio" aria-checked={length === d.key} className={`seg-btn${length === d.key ? " active" : ""}`} title={d.hint} onClick={() => { setLength(d.key); commit({ draftLength: d.key }); }}>
+                  {d.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          {!cold && (
+            <div className="fu-settings-row" style={{ marginTop: 8 }}>
+              <span className="fu-label" style={{ margin: 0 }}>Ending</span>
+              <div className="seg" role="radiogroup" aria-label="Email ending">
+                {DRAFT_CLOSES.map((d) => (
+                  <button key={d.key} type="button" role="radio" aria-checked={close === d.key} className={`seg-btn${close === d.key ? " active" : ""}`} title={d.hint} onClick={() => { setClose(d.key); commit({ draftClose: d.key }); }}>
+                    {d.label}
+                  </button>
+                ))}
+              </div>
+              <span className="fu-muted" style={{ fontSize: 12 }}>{DRAFT_CLOSES.find((d) => d.key === close)?.hint}</span>
+            </div>
+          )}
+          {settingsChanged && (
+            <div className="fu-note" role="status" style={{ marginBottom: 0 }}>
+              Changed since this draft was written. Click Regenerate to apply.
+            </div>
+          )}
+        </section>
+
+        <details className="fu-source fu-calldetails">
+          <summary>Call details: transcript, dispositions, past emails</summary>
           <div className="fu-source-head">
             <span>From the call</span>
             {row.trellusUrl && (
               <a href={row.trellusUrl} target="_blank" rel="noopener noreferrer">Open recording ↗</a>
             )}
           </div>
-          {row.summary ? <p>{row.summary}</p> : <p className="fu-muted">Trellus didn't leave a summary on this call.</p>}
           {row.trellusUrl && (
             <div className="fu-trellus" aria-label="Trellus transcript">
               {txState === "loading" && <div className="fu-muted">Pulling the full transcript from Trellus…</div>}
@@ -1134,7 +1285,8 @@ function DraftPanel({
           </label>
           {cold && (
             <div className="fu-note" role="status" style={{ marginTop: 6 }}>
-              No notes from this call, so this is written as a cold info email. Paste notes above to draft from the call instead.
+              {kind === "cold" ? "Written as a cold email to try to reach them." : "No conversation on this call, so this is written as a cold email."}
+              {priorOutlookEmail(working) ? " Outlook shows an earlier email to them, so it reads as reaching back out." : ""}
             </div>
           )}
           {pasted.trim() && (
@@ -1142,93 +1294,8 @@ function DraftPanel({
               {pastedIsTranscript ? "Reads as a transcript, so the email will be written from what was said on the call." : "Reads as notes."}
             </div>
           )}
-        </section>
+        </details>
 
-        <section className="fu-settings" aria-label="Draft settings">
-          <div className="fu-settings-row">
-            <span className="fu-label" style={{ margin: 0 }}>Length</span>
-            <div className="seg" role="radiogroup" aria-label="Email length">
-              {DRAFT_LENGTHS.map((d) => (
-                <button
-                  key={d.key}
-                  type="button"
-                  role="radio"
-                  aria-checked={length === d.key}
-                  className={`seg-btn${length === d.key ? " active" : ""}`}
-                  title={d.hint}
-                  onClick={() => { setLength(d.key); commit({ draftLength: d.key }); }}
-                >
-                  {d.label}
-                </button>
-              ))}
-            </div>
-            <span className="fu-muted" style={{ fontSize: 12 }}>{DRAFT_LENGTHS.find((d) => d.key === length)?.hint}</span>
-          </div>
-          <label className="fu-label" style={{ display: "block", marginTop: 10 }}>
-            More details to work in <span className="fu-muted">(optional)</span>
-            <textarea
-              className="field"
-              rows={2}
-              value={extra}
-              onChange={(e) => setExtra(e.target.value)}
-              onBlur={() => commit({})}
-              placeholder="Anything to add: something you promised, a point they raised, who else to loop in"
-              aria-label="More details"
-              style={{ width: "100%", height: "auto", marginTop: 4 }}
-            />
-          </label>
-          {settingsChanged && (
-            <div className="fu-note" role="status" style={{ marginBottom: 0 }}>
-              Changed since this draft was written. Click {transcriptNotUsedYet ? "Redraft from transcript" : "Regenerate"} to apply.
-            </div>
-          )}
-          {extra.trim() && <div className="fu-muted" style={{ fontSize: 12 }}>Claude works these in. The Template button doesn't use them.</div>}
-        </section>
-
-        <section className="fu-email">
-          <div className="fu-copyrow">
-            <label className="fu-label">
-              To
-              <input className="field" value={row.email || ""} readOnly placeholder="No email on file" aria-label="To" />
-            </label>
-            <button className="btn btn-secondary btn-sm" onClick={() => copy("to")} disabled={!row.email} aria-label="Copy email address">Copy</button>
-          </div>
-          <div className="fu-copyrow">
-            <label className="fu-label">
-              Subject
-              <input className="field" value={subject} onChange={(e) => setSubject(e.target.value)} onBlur={() => commit({})} aria-label="Subject" />
-            </label>
-            <button className="btn btn-secondary btn-sm" onClick={() => copy("subject")} disabled={!subject} aria-label="Copy subject">Copy</button>
-          </div>
-          <label className="fu-label" style={{ flex: 1 }}>
-            <span>
-              Body{" "}
-              {source === "template" && <span className="status-pill neutral">Template draft</span>}
-              {(source === "ai" || basis === "cold") && basis && <span className="status-pill info">{DRAFT_BASIS_LABEL[basis]}</span>}
-            </span>
-            <textarea
-              className="field"
-              value={busy === "draft" ? "Drafting from the call…" : body}
-              onChange={(e) => setBody(e.target.value)}
-              onBlur={() => commit({})}
-              rows={13}
-              aria-label="Body"
-              disabled={busy === "draft"}
-              style={{ width: "100%", height: "auto", lineHeight: 1.5 }}
-            />
-          </label>
-          {check && busy !== "draft" && (
-            <div className="fu-muted" style={{ fontSize: 12 }}>
-              {check.words} words
-              {check.problems.length ? <span className="fu-warn"> · {check.problems.join(" · ")}</span> : " · reads clean"}
-            </div>
-          )}
-          {msg && <p className="fu-note">{msg}</p>}
-          {err && <p className="fu-error">{err}</p>}
-          {outlookLink && (
-            <p className="fu-note"><a href={outlookLink} target="_blank" rel="noopener noreferrer">Open the draft in Outlook ↗</a></p>
-          )}
-        </section>
 
         <footer className="fu-drawer-foot">
           <button className="btn btn-primary" onClick={toOutlook} disabled={!body || !!busy}>
@@ -1238,7 +1305,7 @@ function DraftPanel({
           <button className="btn btn-secondary" onClick={() => generate("ai")} disabled={!!busy || !canDraft}>
             {transcriptNotUsedYet ? "Redraft from transcript" : body ? "Regenerate" : "Draft"}
           </button>
-          <button className="btn btn-ghost" onClick={() => generate("template")} disabled={!!busy || !canDraft} title="Fill the structure from the call notes without Claude">
+          <button className="btn btn-ghost" onClick={() => generate("template")} disabled={!!busy || !canDraft} title="Fill the structure without Claude (cold emails and pasted notes only)">
             Template
           </button>
           <button className="btn btn-ghost" style={{ marginLeft: "auto" }} onClick={() => onMarkSent({ ...row, pastedNotes: pasted, draftSubject: subject, draftBody: body, draftSource: source })} disabled={!body}>

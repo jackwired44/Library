@@ -51,7 +51,10 @@ export function describeConnectorError(err: unknown, connector = "Apollo"): stri
   if (err && typeof err === "object") {
     const e = err as { code?: string; message?: string };
     if (e.code === "needs_reauth") return `${connector}'s connection needs to be reconnected. Check claude.ai Settings → Connectors.`;
-    if (e.code === "server_not_connected" || e.code === "selection_required") return `${connector} isn't connected. Add it in claude.ai Settings → Connectors, then try again.`;
+    if (e.code === "server_not_connected") return `${connector} isn't connected. Add it in claude.ai Settings → Connectors, then try again.`;
+    if (e.code === "selection_required") return `More than one ${connector} connector is set up. Pick which one this page uses from its Permissions menu.`;
+    if (e.code === "approval_required") return `Allow ${connector} for this page when it asks, or from the page's Permissions menu.`;
+    if (e.code === "blocked_by_policy") return `Your organization blocks this ${connector} tool for pages. An admin can change that.`;
     if (e.code === "not_granted") return `This page wasn't allowed to use ${connector}. Allow it from the page's Permissions menu.`;
     if (e.message) return e.message;
   }

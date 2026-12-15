@@ -39,11 +39,13 @@ const MOCK = () => {
     async listTools() {
       return { servers: [
         { server: 'Apollo.io', authStatus: 'connected', tools: [{ name: 'apollo_phone_calls_search' }, { name: 'apollo_users_api_profile' }, { name: 'apollo_users_search' }, { name: 'apollo_contacts_activity_history' }] },
-        { server: 'Microsoft 365', authStatus: 'connected', tools: [{ name: 'outlook_create_draft' }, { name: 'outlook_email_search' }] },
+        { server: 'Microsoft 365', authStatus: 'connected', tools: [{ name: 'outlook_create_draft' }, { name: 'outlook_email_search' }, { name: 'get_granted_scopes' }] },
       ] };
     },
     async callTool(server, tool, input) {
       window.__calls.push({ server, tool, input });
+      if (tool === 'get_granted_scopes') return { payload: { grantedScopes: ['Mail.Read', 'Mail.ReadWrite', 'User.Read'] } };
+      if (tool === 'trellus_bootstrap') return { payload: { timezone: 'America/Chicago' } };
       if (tool === 'apollo_users_api_profile') return { payload: { id: window.__profileId || '68bf4ba5f68a0600194acd11', first_name: window.__profileId ? 'Pat' : 'Jack', last_name: 'Test' } };
       if (tool === 'apollo_users_search') return { payload: { pagination: { total_pages: 1 }, users: [{ id: '68bf4ba5f68a0600194acd11', name: 'Jack Test' }, { id: 'u-carly', name: 'Carly Test' }] } };
       if (tool === 'apollo_phone_calls_search') {
@@ -73,6 +75,7 @@ const MOCK = () => {
   window.claude = { use: async (name) => (name === 'mcp' ? mcp : name === 'sample' ? sample : null) };
 };
 
+const drawerText = async (page) => { await page.evaluate(() => document.querySelectorAll('details.fu-calldetails').forEach((d) => { d.open = true; })); return page.locator('.fu-drawer').innerText(); };
 (async () => {
   const b = await chromium.launch(EXE ? { executablePath: EXE } : {});
   const ctx = await b.newContext({ viewport: { width: 1500, height: 950 }, timezoneId: 'America/Chicago', permissions: ['clipboard-read', 'clipboard-write'] });
@@ -88,8 +91,8 @@ const MOCK = () => {
   ok('page renders with empty state', /Call follow-ups/.test(t) && /click Pull calls/i.test(t), t.slice(0, 300));
   ok('three steps are laid out', /Pick the calls/.test(t) && /Choose who to email/.test(t) && /Click Draft on a row/.test(t), JSON.stringify(t.slice(0, 700)));
   {
-    const conns = await page.locator('aside[aria-label="Connections"]').innerText();
-    ok('connection panel: Apollo and Outlook connected, Trellus not set up', /Apollo\s*Connected/.test(conns) && /Outlook\s*Connected/.test(conns) && /Trellus\s*Not set up/.test(conns), conns);
+    const conns = await page.locator('aside[aria-label="Connection health"]').innerText();
+    ok('connection agent: Apollo and Outlook healthy, Trellus not set up with the fix', /Apollo\s*Healthy/.test(conns) && /Outlook\s*Healthy/.test(conns) && /Trellus\s*Not set up/.test(conns) && /Add custom connector/.test(conns), conns);
   }
   ok('defaults to Last 7 days', await page.locator('[aria-label="Date range"] .seg-btn.active').innerText() === 'Last 7 days');
 
@@ -115,7 +118,7 @@ const MOCK = () => {
   ok('disposition defaulted to Info Requested', /^Info Requested/.test(await page.locator('button[aria-label="Dispositions"]').innerText()));
   ok('shows the two Info Requested leads', /Dana Reed/.test(t) && /Priya Shah/.test(t), t.slice(0, 600));
   ok('excludes No Answer and out-of-range calls', !/Omar Lee/.test(t) && !/Old Lead/.test(t));
-  ok('Info Requested with no call notes is marked Cold info email', /Cold info email/.test(t) && !/No call summary/.test(t));
+  ok('rows never show the Trellus summary; transcript pulls on open', /Transcript pulls on open/.test(t) && !/evaluating NetSuite/.test(t), t.slice(0, 900));
   ok('recording link present', await page.locator('a:has-text("Recording ↗")').count() === 2);
   ok('owe an email count shows both leads', /Owe an email \(2\)/.test(await page.locator('main').innerText()) && /Followed up \(0\)/.test(await page.locator('main').innerText()));
   await sleep(800);
@@ -167,20 +170,13 @@ const MOCK = () => {
   ok('Custom shows two date pickers', await page.locator('input[aria-label="From date"]').count() === 1 && await page.locator('input[aria-label="To date"]').count() === 1);
   await page.click('[aria-label="Date range"] .seg-btn:has-text("Last 7 days")'); await sleep(400);
 
-  // Draft
+  // Draft: Trellus isn't connected here, so there's no transcript and the
+  // summary is never used. Nothing is drafted until a transcript is there.
   await page.locator('tr', { hasText: 'Dana Reed' }).locator('button:has-text("Draft")').click(); await sleep(1200);
-  const body = await page.locator('textarea[aria-label="Body"]').inputValue();
-  const subj = await page.locator('input[aria-label="Subject"]').inputValue();
-  ok('draft opens with Jack\'s greeting', body.startsWith('Hi Dana,\n\nThanks for taking the time to talk'), body.slice(0, 80));
-  ok('draft is signed with the rep first name', /\n\nJack$/.test(body), body.slice(-40));
-  ok('subject lowercased', subj === 'business central next steps', subj);
-  const prompt = await page.evaluate(() => window.__prompt || '');
-  ok('edited prompt is what Claude gets, placeholders filled', /ZZMARKER keep it warm, Dana\./.test(prompt) && /ALWAYS \(these override anything above\)/.test(prompt) && !/{{thanks}}/.test(prompt));
-  ok('prompt sent the call summary, not the AI research blobs', /Dynamics SL/.test(prompt) && !/SECTION 1/.test(prompt));
-  ok('draft marked as drafted from the call', /Drafted from the call/.test(await page.locator('.fu-drawer').innerText()));
-
-  ok('first draft says it came from the call summary', /Drafted from the call summary/.test(await page.locator('.fu-drawer').innerText()));
-  // Paste a transcript, redraft from it.
+  ok('no transcript, no draft: the summary is never used', (await page.locator('textarea[aria-label="Body"]').inputValue()) === '' && !(await page.evaluate(() => window.__prompt)), await drawerText(page));
+  ok('panel says why: Trellus is not connected', /Trellus isn't connected|Trellus/.test(await drawerText(page)));
+  ok('panel no longer shows the Trellus summary', !/evaluating NetSuite/.test(await drawerText(page)));
+  ok('More details box is gone', await page.locator('textarea[aria-label="More details"]').count() === 0);
   await page.locator('textarea[aria-label="Transcript or notes"]').fill([
     '00:02 Jack: Hey Dana, it is Jack.',
     '00:05 Dana: Go ahead.',
@@ -188,22 +184,31 @@ const MOCK = () => {
     '01:10 Dana: Send me something on the warehouse piece and we talk after the demo.',
   ].join('\n'));
   await sleep(200);
-  ok('panel recognises the transcript', /Reads as a transcript/.test(await page.locator('.fu-drawer').innerText()));
-  ok('button offers to redraft from the transcript', await page.locator('.fu-drawer button:has-text("Redraft from transcript")').count() === 1);
-  // Length and extra details
-  await page.click('.fu-drawer button[role="radio"]:has-text("Detailed")'); await sleep(150);
-  await page.fill('textarea[aria-label="More details"]', 'Mention the Q1 kickoff they asked about.');
-  ok('changing length or details asks for a regenerate', /Changed since this draft was written/.test(await page.locator('.fu-drawer').innerText()));
+  ok('panel recognises the transcript', /Reads as a transcript/.test(await drawerText(page)));
   await page.click('.fu-drawer button:has-text("Redraft from transcript")'); await sleep(900);
+  const body = await page.locator('textarea[aria-label="Body"]').inputValue();
+  const subj = await page.locator('input[aria-label="Subject"]').inputValue();
+  ok('draft opens with Jack\'s greeting', body.startsWith('Hi Dana,\n\nThanks for taking the time to talk'), body.slice(0, 80));
+  ok('draft is signed with the rep first name', /\n\nJack$/.test(body), body.slice(-40));
+  ok('subject lowercased', subj === 'business central next steps', subj);
+  const prompt = await page.evaluate(() => window.__prompt || '');
+  ok('edited prompt is what Claude gets, placeholders filled', /ZZMARKER keep it warm, Dana\./.test(prompt) && /ALWAYS \(these override anything above\)/.test(prompt) && !/{{thanks}}/.test(prompt));
+  ok('prompt carries the transcript, never the summary or research blobs', /three warehouses/.test(prompt) && !/evaluating NetSuite/.test(prompt) && !/SECTION 1/.test(prompt));
+  ok('email fields come first: To, Subject, Body before the call details', await page.evaluate(() => { const d = document.querySelector('.fu-drawer'); const e = d.querySelector('.fu-email'); const c = d.querySelector('.fu-calldetails'); return !!e && !!c && (e.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_FOLLOWING) > 0; }));
+  // Length and ending
+  await page.click('.fu-drawer [aria-label="Email length"] button:has-text("Detailed")'); await sleep(150);
+  await page.click('.fu-drawer [aria-label="Email ending"] button:has-text("Open ended")'); await sleep(150);
+  ok('changing length or ending asks for a regenerate', /Changed since this draft was written/.test(await drawerText(page)));
+  await page.click('.fu-drawer button:has-text("Regenerate")'); await sleep(900);
   {
     const lp = await page.evaluate(() => window.__prompt || '');
-    ok('regenerate sends the chosen length and the extra details', /Detailed, up to 130 words/.test(lp) && /Q1 kickoff/.test(lp), lp.slice(-400));
-    ok('nudge clears after regenerating', !/Changed since this draft was written/.test(await page.locator('.fu-drawer').innerText()));
+    ok('regenerate sends the chosen length and ending', /Detailed, up to 130 words/.test(lp) && /ENDING FOR THIS DRAFT: Open ended/.test(lp), lp.slice(-400));
+    ok('nudge clears after regenerating', !/Changed since this draft was written/.test(await drawerText(page)));
   }
   const tprompt = await page.evaluate(() => window.__prompt || '');
   ok('redraft sent the transcript to Claude', /CALL TRANSCRIPT/.test(tprompt) && /three warehouses/.test(tprompt));
-  ok('draft now says it came from the transcript', /Drafted from the transcript/.test(await page.locator('.fu-drawer').innerText()));
-  ok('draft panel is labeled step 3', /Draft and copy/.test(await page.locator('.fu-drawer').innerText()));
+  ok('draft now says it came from the transcript', /Drafted from the transcript/.test(await drawerText(page)));
+  ok('draft panel is labeled step 3', /Draft and copy/.test(await drawerText(page)));
   await page.click('button[aria-label="Copy email address"]'); await sleep(200);
   ok('Copy email address copies the Apollo email', (await page.evaluate(() => navigator.clipboard.readText())) === 'dana@acmemfg.com');
   await page.click('button[aria-label="Copy subject"]'); await sleep(200);
@@ -214,7 +219,7 @@ const MOCK = () => {
   const od = await page.evaluate(() => window.__calls.find((c) => c.tool === 'outlook_create_draft'));
   ok('Outlook draft created with to/subject/text body', od && od.input.to[0] === 'dana@acmemfg.com' && od.input.bodyType === 'text' && /Hi Dana/.test(od.input.body), JSON.stringify(od?.input || {}).slice(0, 200));
   ok('never calls a send tool', !(await page.evaluate(() => window.__calls.some((c) => /send/i.test(c.tool)))));
-  ok('confirms it landed in Drafts', /Outlook Drafts folder/.test(await page.locator('.fu-drawer').innerText()));
+  ok('confirms it landed in Drafts', /Outlook Drafts folder/.test(await drawerText(page)));
   await page.click('button[aria-label="Close"]'); await sleep(400);
   t = await page.locator('main').innerText();
   ok('row shows Drafted and Open draft', /Drafted/.test(t) && /Open draft/.test(t));
@@ -224,7 +229,7 @@ const MOCK = () => {
   await page.click('aside[aria-label="Email prompt"] button[role="tab"]:has-text("Cold info email")'); await sleep(200);
   {
     const cold = await page.locator('textarea[aria-label="Cold email instructions"]').inputValue();
-    ok('cold prompt tab shows the cold instructions', /short cold introduction/.test(cold) && /{{greeting}}/.test(cold));
+    ok('cold prompt tab shows the cold instructions', /short cold email/.test(cold) && /{{greeting}}/.test(cold) && /{{prior_email}}/.test(cold));
     await page.locator('textarea[aria-label="Cold email instructions"]').fill(cold + '\n- ZZCOLD mention the free assessment.');
     await page.click('button:has-text("Save prompt")'); await sleep(400);
     ok('cold prompt saves and tab shows edited', /Cold info email \(edited\)/.test(await page.locator('aside[aria-label="Email prompt"]').innerText()));
@@ -234,21 +239,25 @@ const MOCK = () => {
   }
   // Info Requested with no notes: drafts a cold info email straight away.
   await page.locator('tr', { hasText: 'Priya Shah' }).locator('button:has-text("Draft")').click(); await sleep(900);
+  await page.click('.fu-drawer [aria-label="Email type"] button:has-text("Cold email")'); await sleep(150);
+  await page.locator('.fu-drawer-foot button', { hasText: /^(Draft|Regenerate)$/ }).click(); await sleep(900);
   {
     const cp = await page.evaluate(() => window.__prompt || '');
-    const dt = await page.locator('.fu-drawer').innerText();
+    const dt = await drawerText(page);
     ok('edited cold prompt is what Claude gets', /ZZCOLD/.test(cp));
-    ok('no-notes Info Requested drafts a cold info email', /short cold introduction/.test(cp) && /asked for more information/.test(cp) && /Priya/.test(cp), cp.slice(0, 300));
-    ok('panel says it is a cold info email', /written as a cold info email/.test(dt) && /Cold info email \(no call notes\)/.test(dt), dt.slice(0, 400));
+    ok('picking Cold email drafts a cold email, never claiming they asked', /short cold email/.test(cp) && /haven't had a real conversation/.test(cp) && /Priya/.test(cp), cp.slice(0, 300));
+    ok('Outlook showed an earlier email, so the cold prompt treats it as a second touch', /already emailed them/.test(cp), cp.slice(0, 600));
+    ok('panel says it is a cold email', /Written as a cold email/.test(dt) && /Cold email \(no conversation on the call\)/.test(dt), dt.slice(0, 400));
     await page.click('.fu-drawer button:has-text("Template")'); await sleep(400);
     const ct = await page.locator('textarea[aria-label="Body"]').inputValue();
-    ok('cold template is a plain overview with no invented call details', /^Hi Priya,/.test(ct) && /overview of Wired CIO you asked for/.test(ct) && !/[-–—]/.test(ct), ct);
+    ok('cold template is a plain intro with no invented call details', /^Hi Priya,/.test(ct) && /I tried you by phone/.test(ct) && !/asked for/.test(ct) && !/[-–—]/.test(ct), ct);
   }
+  await page.click('.fu-drawer [aria-label="Email type"] button:has-text("From the call")'); await sleep(150);
   await page.locator('.fu-source textarea').fill('Priya wants pricing for Business Central for 25 users. She asked us to send a quote next week.');
   await page.click('.fu-drawer button:has-text("Template")'); await sleep(500);
   const tb = await page.locator('textarea[aria-label="Body"]').inputValue();
   ok('template drafts from pasted notes', /^Hi Priya,\n\nThanks for taking the time to talk/.test(tb) && /quote/.test(tb), tb);
-  ok('labeled Template draft', /Template draft/.test(await page.locator('.fu-drawer').innerText()));
+  ok('labeled Template draft', /Template draft/.test(await drawerText(page)));
   await page.click('.fu-drawer button:has-text("Mark sent")'); await sleep(500);
   t = await page.locator('main').innerText();
   ok('sent row hidden by default', !/Priya Shah/.test(await page.locator('.table-card').first().innerText()));

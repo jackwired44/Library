@@ -425,3 +425,102 @@ export async function loadTrellusCall(trellusUrl: string | null, repLabel: strin
   if (!parsed) throw new FollowUpError("Trellus answered, but the call record couldn't be read.");
   return parsed;
 }
+
+/* ------------------------------------------------------------------ */
+/* Connection agent: real health checks                               */
+/* ------------------------------------------------------------------ */
+
+// Jack: "add an agent to manage these and show their health status".
+// Listing only says a connector is attached; this makes one real,
+// read-only call to each and reports what actually happened, with the
+// exact fix when it fails. Nothing here writes anywhere.
+export interface ConnHealth extends ConnStatus {
+  fix?: string;
+  ms?: number;
+  checkedAt: string;
+}
+
+interface Probe {
+  name: string;
+  server: RegExp;
+  tool: string; // exact tool name, declared in the page's manifest
+  args: Record<string, unknown>;
+  read: (payload: Record<string, unknown>) => { ok: boolean; detail: string; fix?: string };
+  missingFix: string;
+}
+
+const PROBES: Probe[] = [
+  {
+    name: "Apollo",
+    server: /apollo/i,
+    tool: "apollo_users_api_profile",
+    args: {},
+    read: (p) => {
+      const u = (p.user || p) as { name?: string; first_name?: string };
+      const who = u?.name || u?.first_name;
+      return { ok: true, detail: who ? `Signed in as ${who}` : "Answering" };
+    },
+    missingFix: "Connect Apollo.io in claude.ai Settings, Connectors.",
+  },
+  {
+    name: "Outlook",
+    server: /^microsoft 365$|outlook/i,
+    tool: "get_granted_scopes",
+    args: {},
+    read: (p) => {
+      const scopes = ((p.grantedScopes || p.scopes || []) as string[]).map(String);
+      const need = ["Mail.Read", "Mail.ReadWrite"].filter((x) => !scopes.includes(x));
+      return need.length
+        ? { ok: false, detail: `Missing ${need.join(", ")}`, fix: "Reconnect Microsoft 365 in claude.ai Settings, Connectors, and approve mail access." }
+        : { ok: true, detail: "Mail read and drafts allowed" };
+    },
+    missingFix: "Connect Microsoft 365 in claude.ai Settings, Connectors.",
+  },
+  {
+    name: "Trellus",
+    server: /trellus/i,
+    tool: "trellus_bootstrap",
+    args: {},
+    read: () => ({ ok: true, detail: "Transcripts available" }),
+    missingFix: "In claude.ai: Settings, Connectors, Add custom connector. Name it Trellus, URL https://mcp.trellus.ai/rpt/mcp, then sign in with Trellus. The claude mcp add command only sets it up in a local Claude Code, not in claude.ai.",
+  },
+];
+
+const fixFor = (code: string | undefined, name: string, missing: string): string | undefined => {
+  if (code === "needs_reauth") return `Reconnect ${name === "Outlook" ? "Microsoft 365" : name} in claude.ai Settings, Connectors.`;
+  if (code === "server_not_connected") return missing;
+  if (code === "selection_required") return `Pick which ${name} connector this page uses from its Permissions menu.`;
+  if (code === "not_granted" || code === "approval_required") return `Allow ${name} for this page from its Permissions menu.`;
+  if (code === "blocked_by_policy") return "An admin needs to allow this tool for pages.";
+  return undefined;
+};
+
+export async function checkConnectionHealth(): Promise<ConnHealth[]> {
+  const now = () => new Date().toISOString();
+  const mcp = await getMcp();
+  if (!mcp) return PROBES.map((p) => ({ name: p.name, state: "off" as ConnState, detail: "Open the page from claude.ai", checkedAt: now() }));
+  let servers: { server: string; authStatus: string; tools: { name: string }[] }[] = [];
+  try {
+    servers = (await mcp.listTools()).servers || [];
+  } catch (err) {
+    const msg = describeConnectorError(err, "the connectors");
+    return PROBES.map((p) => ({ name: p.name, state: "broken" as ConnState, detail: msg, checkedAt: now() }));
+  }
+  return Promise.all(
+    PROBES.map(async (p): Promise<ConnHealth> => {
+      const s = servers.find((x) => p.server.test(x.server) && x.tools.some((t) => t.name === p.tool))
+        || servers.find((x) => p.server.test(x.server));
+      if (!s) return { name: p.name, state: p.name === "Trellus" ? "off" : "broken", detail: "Not connected in claude.ai", fix: p.missingFix, checkedAt: now() };
+      if (s.authStatus === "needs_reauth") return { name: p.name, state: "broken", detail: "Sign-in expired", fix: fixFor("needs_reauth", p.name, p.missingFix), checkedAt: now() };
+      const started = Date.now();
+      try {
+        const r = await mcp.callTool(s.server, p.tool, p.args);
+        const out = p.read(payloadOf(r as { payload?: unknown }));
+        return { name: p.name, state: out.ok ? "ok" : "broken", detail: out.detail, fix: out.fix, ms: Date.now() - started, checkedAt: now() };
+      } catch (err) {
+        const code = (err as { code?: string })?.code;
+        return { name: p.name, state: "broken", detail: describeConnectorError(err, p.name), fix: fixFor(code, p.name, p.missingFix), ms: Date.now() - started, checkedAt: now() };
+      }
+    })
+  );
+}

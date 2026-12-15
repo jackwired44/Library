@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import FollowUps from "./components/FollowUps";
 import { storageMode } from "./lib/store";
-import { checkAccess, connectionStatus, type AccessCheck, type ConnStatus } from "./lib/apolloCalls";
+import { checkAccess, connectionStatus, checkConnectionHealth, type AccessCheck, type ConnHealth } from "./lib/apolloCalls";
 
 // Access, per Jack: "make simple access jack and carly". No password. The
 // page asks the viewer's own Apollo connector who they are and only opens
@@ -10,16 +10,35 @@ export default function App() {
   const [mode, setMode] = useState<"cloud" | "browser" | null>(null);
   const [access, setAccess] = useState<AccessCheck | null>(null);
 
-  const [conns, setConns] = useState<ConnStatus[] | null>(null);
-  function recheck() {
-    connectionStatus().then(setConns).catch(() => setConns(null));
+  // Connection agent (Jack: "add an agent to manage these and show their
+  // health status"). A real read-only call to each connector on open and
+  // every 5 minutes, plus a light listing check every minute in between.
+  const [conns, setConns] = useState<ConnHealth[] | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [openConn, setOpenConn] = useState(false);
+  async function deepCheck() {
+    setChecking(true);
+    try { setConns(await checkConnectionHealth()); } catch { /* keep last result */ }
+    setChecking(false);
+  }
+  async function lightCheck() {
+    try {
+      const lite = await connectionStatus();
+      setConns((prev) => prev && prev.map((c) => {
+        const l = lite.find((x) => x.name === c.name);
+        // Listing can only spot a connector that dropped off or needs sign-in.
+        return l && (l.state === "broken" || l.state === "off") && c.state === "ok" ? { ...c, ...l, checkedAt: new Date().toISOString() } : c;
+      }));
+    } catch { /* ignore */ }
   }
   useEffect(() => {
     if (access?.status !== "ok") return;
-    recheck();
-    const t = setInterval(recheck, 60000);
-    return () => clearInterval(t);
+    void deepCheck();
+    const light = setInterval(lightCheck, 60000);
+    const deep = setInterval(deepCheck, 300000);
+    return () => { clearInterval(light); clearInterval(deep); };
   }, [access?.status]);
+  const bad = conns?.filter((c) => c.state !== "ok").length || 0;
 
   function verify() {
     setAccess(null);
@@ -70,21 +89,34 @@ export default function App() {
           </div>
         )}
       </main>
-      {access?.status === "ok" && conns && (
-        <aside className="fu-conns" aria-label="Connections">
-          {conns.map((c) => {
-            // Apollo just answered the sign-in check, so it is proven working.
-            const state = c.name === "Apollo" && c.state === "pending" ? "ok" : c.state;
-            const detail = c.name === "Apollo" && c.state === "pending" ? "Connected" : c.detail;
-            return (
-              <div key={c.name} className="fu-conn" title={detail}>
-                <span className={`fu-dot fu-dot-${state}`} aria-hidden="true" />
+      {access?.status === "ok" && (
+        <aside className={`fu-conns${openConn ? " open" : ""}`} aria-label="Connection health">
+          <button className="fu-conns-head" onClick={() => setOpenConn((v) => !v)} aria-expanded={openConn}>
+            <span className="fu-conn-name">Connections</span>
+            <span className="fu-conn-detail">{checking && !conns ? "Checking…" : bad ? `${bad} need${bad === 1 ? "s" : ""} attention` : "All healthy"}</span>
+          </button>
+          {(conns || []).map((c) => (
+            <div key={c.name} className="fu-conn-block">
+              <div className="fu-conn" title={c.detail}>
+                <span className={`fu-dot fu-dot-${c.state}`} aria-hidden="true" />
                 <span className="fu-conn-name">{c.name}</span>
-                <span className="fu-conn-detail">{state === "ok" ? "Connected" : state === "broken" ? "Broken" : state === "pending" ? "Not checked" : "Not set up"}</span>
+                <span className="fu-conn-detail">
+                  {c.state === "ok" ? "Healthy" : c.state === "broken" ? "Broken" : c.state === "pending" ? "Not checked" : "Not set up"}
+                  {c.ms != null && c.state === "ok" ? ` · ${c.ms} ms` : ""}
+                </span>
               </div>
-            );
-          })}
-          <button className="fu-conn-recheck" onClick={recheck} aria-label="Recheck connections">Recheck</button>
+              {(openConn || c.state !== "ok") && (
+                <div className="fu-conn-more">
+                  <div>{c.detail}</div>
+                  {c.fix && <div className="fu-conn-fix">Fix: {c.fix}</div>}
+                </div>
+              )}
+            </div>
+          ))}
+          <div className="fu-conn-foot">
+            <button className="fu-conn-recheck" onClick={() => void deepCheck()} disabled={checking}>{checking ? "Checking…" : "Run check"}</button>
+            {conns?.[0]?.checkedAt && <span className="fu-muted">Last {new Date(conns[0].checkedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</span>}
+          </div>
         </aside>
       )}
     </div>

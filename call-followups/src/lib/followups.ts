@@ -235,6 +235,19 @@ export function latestCallPerContact(calls: ApolloCall[]): { call: ApolloCall; c
   return [...byKey.values()].sort((a, b) => callTimeMs(b.call) - callTimeMs(a.call));
 }
 
+// Newest call per contact across every call pulled, whatever its
+// disposition and however far past the selected range end.
+export function newestCallByContact(calls: ApolloCall[]): Map<string, ApolloCall> {
+  const out = new Map<string, ApolloCall>();
+  for (const c of calls) {
+    const key = c.contact_id || c.contact?.id;
+    if (!key) continue;
+    const prev = out.get(key);
+    if (!prev || callTimeMs(c) > callTimeMs(prev)) out.set(key, c);
+  }
+  return out;
+}
+
 /* ------------------------------------------------------------------ */
 /* The persisted follow-up record                                      */
 /* ------------------------------------------------------------------ */
@@ -268,6 +281,8 @@ export interface FollowUp {
   draftSource?: "ai" | "template";
   // What the draft was written from, so the panel can say so.
   draftBasis?: DraftBasis;
+  // The 3 to 5 transcript lines that drove the draft, word for word.
+  draftEvidence?: string[];
   draftedAt?: string;
   outlookDraftId?: string;
   outlookWebLink?: string;
@@ -288,6 +303,9 @@ export interface FollowUp {
   // Per-draft controls in the draft panel (Jack: "add more details and the
   // length of the email being drafted").
   draftLength?: DraftLength;
+  // How the email ends (Jack: "ending close as open ended or ... if we
+  // confirm on a follow up date build it in accordingly").
+  draftClose?: DraftClose;
   draftExtra?: string; // extra points from the rep to work in
 
   // Pulled from the Trellus connector (trellus_get_session).
@@ -296,6 +314,13 @@ export interface FollowUp {
   trellusDispositionSource?: string;
   trellusTalkSeconds?: number;
   trellusFetchedAt?: string;
+  // Jack's pick in the draft panel. Unset = decided from the call: a real
+  // conversation in the transcript means a follow-up, otherwise cold.
+  emailKind?: "followup" | "cold";
+  // Set on a pull when this contact has a newer call (any disposition).
+  // The newer call is the one that counts, so this row drops off the
+  // "owe an email" list (Derrick: DQ'd today, Info Requested yesterday).
+  supersededBy?: { callId: string; at: string; outcome: string } | null;
 }
 
 export type DraftLength = "short" | "standard" | "detailed";
@@ -355,7 +380,7 @@ export function toFollowUp(call: ApolloCall, count: number, facets: CallOutcomeF
 }
 
 const STICKY: (keyof FollowUp)[] = [
-  "status", "pastedNotes", "draftSubject", "draftBody", "draftSource", "draftBasis",
+  "status", "pastedNotes", "draftSubject", "draftBody", "draftSource", "draftBasis", "draftEvidence", "emailKind", "draftClose",
   "draftedAt", "outlookDraftId", "outlookWebLink", "sentAt", "sentSubject", "sentVia", "emailHistory",
   "boardStage", "nextTouchAt", "boardNote", "manual",
   "draftLength", "draftExtra",
@@ -554,9 +579,21 @@ export const stripLinks = (t: string) =>
 export function draftSource(f: FollowUp): string {
   const pasted = (f.pastedNotes || "").trim();
   if (stripLinks(pasted).length >= 15) return pasted;
-  // The full transcript pulled from Trellus beats Trellus's short summary.
-  if ((f.trellusTranscript || "").trim()) return f.trellusTranscript!.trim();
-  return stripLinks(f.summary).length >= 15 ? f.summary.trim() : "";
+  // The full Trellus transcript is the only call source. Never the Trellus
+  // AI summary that sits in the Apollo call note (Jack: "read and summarize
+  // the actual call not just the summary").
+  return spokeOnCall(f) ? (f.trellusTranscript || "").trim() : "";
+}
+
+// Did the prospect actually say anything on the call? A transcript that is
+// only the rep (voicemail, a gatekeeper hang-up) is not a conversation, so
+// it cannot carry a follow-up. Older stored transcripts used names instead
+// of REP/PROSPECT and count as a conversation.
+export function spokeOnCall(f: FollowUp): boolean {
+  const t = (f.trellusTranscript || "").trim();
+  if (!t) return false;
+  if (!/^(?:\[\d{2}:\d{2}\] )?(?:REP|PROSPECT):/m.test(t)) return true;
+  return /^(?:\[\d{2}:\d{2}\] )?PROSPECT:/m.test(t);
 }
 
 // The conversation itself, when there is one: pasted transcript first, then
@@ -585,8 +622,7 @@ export function looksLikeTranscript(text: string): boolean {
 export function draftBasis(f: FollowUp): DraftBasis | null {
   const pasted = (f.pastedNotes || "").trim();
   if (stripLinks(pasted).length >= 15) return looksLikeTranscript(pasted) ? "transcript" : "notes";
-  if ((f.trellusTranscript || "").trim()) return "transcript";
-  if (stripLinks(f.summary).length >= 15) return "summary";
+  if (spokeOnCall(f)) return "transcript";
   return isColdInfo(f) ? "cold" : null;
 }
 
@@ -594,14 +630,28 @@ export function draftBasis(f: FollowUp): DraftBasis | null {
 // to send a cold info email (Jack: "if i select info requested and theres no
 // call tied to it that means i want to send a cold email").
 export const isInfoRequested = (f: FollowUp) => /\binfo(?:rmation)?\b/i.test(f.outcomeLabel || "");
-export const isColdInfo = (f: FollowUp) => !hasDraftSource(f) && isInfoRequested(f);
-export const canDraftFollowUp = (f: FollowUp) => hasDraftSource(f) || isColdInfo(f);
+// "No call tied to it" means no Trellus recording. A call that has one but
+// no transcript yet is not cold: the transcript gets pulled first.
+// Jack: "i can differ between a cold email and a follow up after a call
+// some of these i have not spoken with the prospect". So any disposition
+// can be a cold email: he picks it, or the call had no real conversation
+// (no recording, or Trellus was checked and the prospect never spoke).
+export const isColdInfo = (f: FollowUp) => {
+  if (f.emailKind === "cold") return true;
+  if (f.emailKind === "followup") return false;
+  return !hasDraftSource(f) && (!f.trellusUrl || !!f.trellusFetchedAt);
+};
+// Outlook is the record of whether we've emailed them before.
+export function priorOutlookEmail(f: FollowUp): PastEmail | null {
+  return (f.emailHistory?.emails || []).find((e) => e.source === "outlook") || null;
+}
+export const canDraftFollowUp = (f: FollowUp) => (f.emailKind === "followup" ? hasDraftSource(f) : hasDraftSource(f) || isColdInfo(f));
 
 export const DRAFT_BASIS_LABEL: Record<DraftBasis, string> = {
   transcript: "Drafted from the transcript",
   notes: "Drafted from your notes",
   summary: "Drafted from the call summary",
-  cold: "Cold info email (no call notes)",
+  cold: "Cold email (no conversation on the call)",
 };
 
 // Long enough for a 30+ minute call; anything past it is almost always
@@ -622,6 +672,20 @@ export const greetingLine = (first: string) => `Hi ${first || "there"},`;
 export const thanksSentence = (when = "") => `Thanks for taking the time to talk${when ? ` ${when}` : ""}.`;
 export const CALL_OFFER_LINE = "If it would help, I'm happy to set up a call to walk through it.";
 // Short close-out, its own line before the name. Jack: "short email; close out".
+export type DraftClose = "auto" | "open" | "date";
+export const DRAFT_CLOSES: { key: DraftClose; label: string; hint: string }[] = [
+  { key: "auto", label: "From the call", hint: "Confirms a date if they gave one, otherwise open ended" },
+  { key: "open", label: "Open ended", hint: "Reach out if it's worth talking through, or send a better time to call" },
+  { key: "date", label: "Confirm the date", hint: "Restates the follow-up date or time agreed on the call" },
+];
+export function closeInstruction(c: DraftClose | undefined): string | null {
+  if (c === "open")
+    return `ENDING FOR THIS DRAFT: Open ended. Don't name a date or propose a time. Close by saying they can reach out if it's worth talking through further, or let you know a better time and you'll give them a call.`;
+  if (c === "date")
+    return `ENDING FOR THIS DRAFT: Confirm the follow-up. Restate the follow-up date or time they agreed to on the call, in their words, as the next step, then add "${"Let me know if anything comes up before then."}" If no date or time was actually agreed on the call, don't invent one: end open ended instead.`;
+  return null;
+}
+
 export const CLOSE_OUT_LINE = "Let me know if anything comes up before then.";
 
 // Local calendar day key, never UTC.
@@ -741,7 +805,7 @@ export const MAX_WORDS = 90;
 export function checkDraft(subject: string, body: string, f: FollowUp): DraftCheck {
   const problems: string[] = [];
   const words = wordCount(body);
-  const banned = findBannedPhrases(`${subject}\n${body}`, `${draftSource(f)}\n${f.summary}`);
+  const banned = findBannedPhrases(`${subject}\n${body}`, draftSource(f));
   const hasUrl = /https?:\/\/|www\./i.test(body);
   if (banned.length) problems.push(`Avoid: ${banned.join(", ")}`);
   if (hasUrl) problems.push("Has a link");
@@ -865,11 +929,10 @@ export function buildDraftPrompt(f: FollowUp, senderFirstName: string, now: Date
   const editable = fillPromptPlaceholders((instructions || "").trim() || DEFAULT_WRITING_INSTRUCTIONS, vars);
   const source = transcript
     ? [
-        `CALL TRANSCRIPT (raw and word for word; ${senderFirstName || "the rep"} is the rep, ${greetingName || "the prospect"} is the prospect):`,
+        `CALL TRANSCRIPT (raw and word for word; REP is ${senderFirstName || "the rep"}, PROSPECT is ${greetingName || "the prospect"}):`,
         transcriptText(f).slice(0, MAX_TRANSCRIPT_CHARS),
-        f.summary.trim() ? `\nTRELLUS SUMMARY (orientation only; where it disagrees with the transcript, the transcript wins):\n${f.summary.trim()}` : null,
       ]
-    : [`CALL NOTES (${basis === "notes" ? "written by the rep after the call" : "from the call recording summary"}):`, draftSource(f)];
+    : [`CALL NOTES (written by the rep after the call):`, draftSource(f)];
   return [
     `You are ${senderFirstName || "the rep"}, a salesperson at Wired CIO, an IT company that does Microsoft Dynamics 365 / Business Central implementations, custom CRM/ERP builds and integrations, Microsoft 365 and Azure, managed IT, backup, and compliance support for small and midsize businesses.`,
     `You're following up on a phone call you had with them. Write the follow-up email you would type yourself.`,
@@ -881,6 +944,7 @@ export function buildDraftPrompt(f: FollowUp, senderFirstName: string, now: Date
       : f.draftLength === "short"
       ? [``, `LENGTH FOR THIS DRAFT: Short, up to ${maxWordsFor("short")} words. Two very short paragraphs: the thanks and the one thing that mattered most, then the next step.`]
       : []),
+    ...(closeInstruction(f.draftClose) ? [``, closeInstruction(f.draftClose)!] : []),
     ...((f.draftExtra || "").trim()
       ? [
           ``,
@@ -896,6 +960,8 @@ export function buildDraftPrompt(f: FollowUp, senderFirstName: string, now: Date
           `- Speech to text often misspells names. Always call them ${greetingName || "by the greeting name"} exactly as given above, never a spelling from the transcript or summary.`,
           `- This is a raw transcript. Build the recap and next steps from what ${greetingName || "the prospect"} actually said, in their phrasing. A detail they cared about (a system, a date, a problem in their words) is worth more than a general summary.`,
           `- Ignore greetings, small talk, voicemail, hold music and transcription glitches. Something the rep proposed only counts as a next step if the prospect agreed to it on the call.`,
+          `- Read the whole call before writing. Pull from the prospect's own words only: what they use today and what isn't working, what they asked for or agreed to, named people, dates, numbers and next steps they stated, and any objection or hesitation. If it wasn't said on the call, leave it out.`,
+          `- Open on one specific thing they said. Restate the next step they agreed to, with the date or time they gave if they gave one.`,
         ]
       : []),
     ``,
@@ -903,31 +969,33 @@ export function buildDraftPrompt(f: FollowUp, senderFirstName: string, now: Date
     ``,
     `THEM: ${f.name || "unknown"}${f.title ? `, ${f.title}` : ""}${f.company ? ` at ${f.company}` : ""}.`,
     ``,
-    `Respond with ONLY a JSON object: {"subject": "...", "body": "..."} where body uses \\n\\n between paragraphs.`,
+    transcript
+      ? `Respond with ONLY a JSON object: {"subject": "...", "body": "...", "evidence": ["[m:ss] Speaker: exact words", ...]} where body uses \\n\\n between paragraphs and evidence holds the 3 to 5 transcript lines that drove the email, copied word for word with their timestamps.`
+      : `Respond with ONLY a JSON object: {"subject": "...", "body": "..."} where body uses \\n\\n between paragraphs.`,
   ].filter((l): l is string => l !== null).join("\n");
 }
 
 export const COLD_INFO_INSTRUCTIONS = [
   `You're {{sender}} from Wired CIO, a Microsoft Solutions Partner that works only with small and midsize businesses. Wired CIO is one partner across the Microsoft platform, from Microsoft 365 and day to day IT support to the business applications and cloud platforms a company runs on, backed by managed support.`,
   ``,
-  `On a call {{when}}, {{first_name}} asked for more information. There are no notes on anything else that was said, so write a short cold introduction that sends it.`,
+  `You haven't had a real conversation with {{first_name}} yet. You tried them by phone {{when}}. Write a short cold email to try to reach them. {{prior_email}}`,
   ``,
   `Structure.`,
   `- Greeting on its own line, exactly: "{{greeting}}"`,
-  `- Paragraph 1, two short sentences. Thank them for taking your call {{when}}, then say this is the quick overview of Wired CIO they asked for.`,
+  `- Paragraph 1, two short sentences. Say you tried them by phone {{when}} and introduce yourself as {{sender}} with Wired CIO.`,
   `- Paragraph 2, two sentences. A plain, high level overview of what we do as one partner across the Microsoft platform, written for the kind of company they are (from their title, company and industry only), and what that means for them.`,
   `- One closing line on its own: feel free to reach out if it looks worth a conversation. A statement, not a question.`,
   `- Sign off with just "{{sender}}" on its own line.`,
   ``,
   `Writing rules.`,
   `(1) {{max_words}} words maximum for the whole email.`,
-  `(2) Don't invent anything about the call. No pains, systems, dates, budgets or next steps. The only thing known is that they asked for information.`,
+  `(2) Don't invent anything. You haven't spoken, so no pains, systems, dates, budgets, requests or next steps. Never say they asked for anything.`,
   `(3) Don't name or assume a platform they use. Don't list Microsoft products.`,
   `(4) Write the way a real person types a quick email. Vary sentence length.`,
   `(5) No lists of three. No "whether it's X, Y, or Z." No "not just X but Y."`,
   `(6) Say Wired CIO once, in paragraph 1. After that say "we."`,
   `(7) Don't suggest a call, a meeting or a time.`,
-  `(8) Subject, 2 to 4 words, all lowercase, e.g. "wired cio overview" or "the info you asked for".`,
+  `(8) Subject, 2 to 4 words, all lowercase, e.g. "wired cio intro" or "tried you today".`,
 ].join("\n");
 
 export const COLD_PROMPT_PLACEHOLDERS: { token: string; meaning: string }[] = [
@@ -936,6 +1004,7 @@ export const COLD_PROMPT_PLACEHOLDERS: { token: string; meaning: string }[] = [
   { token: "{{sender}}", meaning: "your first name" },
   { token: "{{greeting}}", meaning: "the greeting line, e.g. Hi Dana," },
   { token: "{{max_words}}", meaning: "the word limit" },
+  { token: "{{prior_email}}", meaning: "a line about an earlier Outlook email to them, if there is one" },
 ];
 
 export function buildColdInfoPrompt(f: FollowUp, senderFirstName: string, now: Date = new Date(), instructions: string = COLD_INFO_INSTRUCTIONS): string {
@@ -946,6 +1015,13 @@ export function buildColdInfoPrompt(f: FollowUp, senderFirstName: string, now: D
     sender: senderFirstName || "Jack",
     greeting: greetingLine(f.firstName),
     max_words: String(Math.min(maxWordsFor(f.draftLength), 90)),
+    prior_email: (() => {
+      const p = priorOutlookEmail(f);
+      if (!p) return "";
+      const d = new Date(p.at);
+      const day = isNaN(d.getTime()) ? "earlier" : `on ${d.toLocaleDateString("en-US", { month: "long", day: "numeric" })}`;
+      return `Outlook shows ${p.by ? p.by.split(/\s+/)[0] : "you"} already emailed them ${day}${p.subject ? ` ("${p.subject}")` : ""}, so this is a second touch: say you're reaching back out, don't introduce Wired CIO as if they've never heard from you.`;
+    })(),
   };
   return [
     fillPromptPlaceholders((instructions || "").trim() || COLD_INFO_INSTRUCTIONS, vars),
@@ -968,15 +1044,15 @@ export function templateColdInfo(f: FollowUp, senderFirstName: string, now: Date
   const when = callWhenPhrase(f.callAt, now);
   const body = [
     greetingLine(f.firstName),
-    `Thanks for taking my call${when ? ` ${when}` : ""}. Here's the quick overview of Wired CIO you asked for.`,
+    `I tried you by phone${when ? ` ${when}` : ""} and wanted to introduce myself${senderFirstName ? `. I'm ${senderFirstName} with Wired CIO.` : " from Wired CIO."}`,
     `We're a Microsoft partner for small and midsize businesses, covering day to day IT support along with the business applications and cloud platforms a company runs on. Having one team across all of it means one place to go when something comes up.`,
     `If it looks worth a conversation, feel free to reach out.`,
     senderFirstName || "",
   ].filter(Boolean).join("\n\n");
-  return { subject: "wired cio overview", body: stripDashes(body) };
+  return { subject: "wired cio intro", body: stripDashes(body) };
 }
 
-export function parseDraftJson(raw: unknown): { subject: string; body: string } | null {
+export function parseDraftJson(raw: unknown): { subject: string; body: string; evidence?: string[] } | null {
   let v: unknown = raw;
   if (typeof v === "string") {
     const m = v.match(/\{[\s\S]*\}/);
@@ -984,9 +1060,10 @@ export function parseDraftJson(raw: unknown): { subject: string; body: string } 
     try { v = JSON.parse(m[0]); } catch { return null; }
   }
   if (!v || typeof v !== "object") return null;
-  const o = v as { subject?: unknown; body?: unknown };
+  const o = v as { subject?: unknown; body?: unknown; evidence?: unknown };
   if (typeof o.subject !== "string" || typeof o.body !== "string") return null;
-  return { subject: stripDashes(o.subject.trim().toLowerCase()), body: normalizeBody(o.body) };
+  const evidence = Array.isArray(o.evidence) ? o.evidence.filter((x): x is string => typeof x === "string" && !!x.trim()).map((x) => x.trim()).slice(0, 5) : [];
+  return { subject: stripDashes(o.subject.trim().toLowerCase()), body: normalizeBody(o.body), ...(evidence.length ? { evidence } : {}) };
 }
 
 /* ------------------------------------------------------------------ */
@@ -1074,7 +1151,9 @@ export function toSecondPerson(summary: string, f: FollowUp, senderFirstName: st
 export function templateDraft(f: FollowUp, senderFirstName: string, now: Date = new Date()): { subject: string; body: string } {
   // A raw transcript can't be turned into prose by a rewrite rule. Without
   // Claude, fall back to Trellus's summary, which is already prose.
-  const src = draftBasis(f) === "transcript" ? f.summary.trim() : draftSource(f);
+  // Never the summary. Without Claude a transcript can't be drafted, so the
+  // panel stops before it gets here; only pasted notes reach this.
+  const src = draftBasis(f) === "transcript" ? "" : draftSource(f);
   const product = PRODUCT_SUBJECTS.find(([re]) => re.test(src));
   const subject = `${product ? product[1] : "quick"} follow up`;
   const sentences = stripUserCounts(toSecondPerson(src, f, senderFirstName))
