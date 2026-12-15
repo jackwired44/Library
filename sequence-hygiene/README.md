@@ -105,6 +105,7 @@ Artifact's database under the viewer's private path.
   second record" result for `dupReuseDays` (7) per contact and email. `test/e2e/apollo-budget.js` measures a
   60-person check (about 2 Apollo calls per person on a first check, about 4 in total on a re-check within the
   hour) and fails if a credit tool is ever called.
+- **Why & Date bar (v59)**: above the Review list. Why: pick one or more reasons (what put them in this bucket, grouped by `R.whyLabel`, e.g. "Call outcome: Not interested", "Deal: Closed lost", plus call dispositions logged on them, e.g. "Call logged: Wrong number"), then Only these or Hide these. Date: Last touch or Why date, by Last 7/30/90 days, this month, last month, a picked month, or custom dates, then Only this range or Hide this range (`R.dateWindow`, local time). Filters only; no bucket or rule changes. Test: `test/e2e/why-date-filter.js`.
 - **Review (v52)**: neutral colours (colour only as small markers); "Take out" is now "Finish"; Finish all N
   shown; each row shows the most recent call disposition (`R.lastDisposition`, No answer included) and, under
   Last touch, the Why date when it differs from the last touch (`whyGap`).

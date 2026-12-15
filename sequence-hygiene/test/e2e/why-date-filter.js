@@ -1,0 +1,54 @@
+// Review: the Why and Date bar (v59). Uses the built-in example data (no connectors), made-up only.
+const { chromium } = require("playwright");
+const http = require("http"), fs = require("fs");
+const server = http.createServer((q, r) => { r.writeHead(200, { "content-type": "text/html; charset=utf-8" }); r.end(fs.readFileSync(require("path").join(__dirname, "../../dist/sequence-hygiene.html"))); }).listen(0);
+let pass = 0, fail = 0;
+const ok = (c, m) => { if (c) { pass++; console.log("PASS", m); } else { fail++; console.log("FAIL", m); } };
+(async () => {
+  const b = await chromium.launch();
+  const pg = await b.newPage();
+  const errs = []; pg.on("pageerror", (e) => errs.push(String(e)));
+  await pg.goto(`http://127.0.0.1:${server.address().port}/`);
+  await pg.waitForTimeout(12000);
+  const nav = pg.locator("[data-act='nav'][data-v='review'], [data-act='view'][data-v='review']").first();
+  if (await nav.count()) await nav.click(); else await pg.getByRole("button", { name: /^Review/ }).first().click();
+  await pg.waitForSelector(".qf");
+  const count = async () => Number((await pg.locator(".listbar .muted").first().innerText()).match(/^(\d+)/)[1]);
+  const total = await count();
+  ok(total > 0, `Finish bucket has people (${total})`);
+  await pg.click("[data-act='why-open']");
+  const chips = pg.locator(".why-chip");
+  ok(await chips.count() > 0, "reason chips listed");
+  const first = chips.first();
+  const n1 = Number(await first.locator(".n").innerText());
+  await first.click();
+  ok(await count() === n1, `Only these: list matches the chip count (${n1})`);
+  await pg.click("[data-act='why-mode'][data-v='out']");
+  ok(await count() === total - n1, "Hide these: the rest are shown");
+  if (await chips.count() > 1) {
+    await chips.nth(1).click();
+    ok(await count() <= total - n1, "two reasons picked hides at least as many");
+    await pg.click("[data-act='why-mode'][data-v='in']");
+    ok(await count() >= n1, "two reasons picked in Only these shows at least the first one's people");
+  }
+  await pg.click("[data-act='why-clear']");
+  ok(await count() === total, "Clear restores the bucket");
+  await pg.selectOption("#f-datepreset", "custom");
+  await pg.fill("#f-from", "2000-01-01"); await pg.dispatchEvent("#f-from", "change");
+  await pg.fill("#f-to", "2000-01-02"); await pg.dispatchEvent("#f-to", "change");
+  ok(await count() === 0, "custom range with no touches shows nobody");
+  await pg.click("[data-act='date-mode'][data-v='out']");
+  ok(await count() === total, "Hide this range keeps everyone");
+  await pg.selectOption("#f-datepreset", "month");
+  ok(await pg.locator("#f-month").count() === 1, "Pick a month shows a month picker");
+  await pg.selectOption("#f-datepreset", "30");
+  ok(await pg.locator("#f-from").count() === 0, "presets hide the custom fields");
+  await pg.selectOption("#f-dateon", "why");
+  ok((await pg.locator("#f-dateon").inputValue()) === "why", "date can be based on the Why date");
+  await pg.selectOption("#f-datepreset", "");
+  ok(await count() === total, "Any time restores the bucket");
+  ok(!errs.length, `no page errors ${errs.join(" | ")}`);
+  await b.close(); server.close();
+  console.log(`${pass} PASS, ${fail} FAIL`);
+  process.exit(fail ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(1); });

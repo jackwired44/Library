@@ -810,6 +810,56 @@
     const dispositions = [...seen.values()].sort((a, b) => b.at - a.at);
     return { followStage, dispositions, any: !!followStage || dispositions.length > 0 };
   }
+  // ---------- Review filters (v59): group findings into reasons, and date windows ----------
+  const DRIVER = { REMOVE: "remove", CONFLICTS: "conflict", REVIEW: "review" };
+  const DEAL_STATE_RE = /: (Closed won|Closed lost|Closed|Open)\b/;
+  /** A short, groupable name for one finding, so "Call outcome: Not interested" from ten calls is one reason. */
+  function whyLabel(f) {
+    const r = (f && f.reason) || "";
+    let m;
+    switch (f.rule) {
+      case 0: return "Source not checked";
+      case 1: return /not recognized/.test(r) ? "Call outcome not recognized" : r.replace(/\s*\(.*\)\s*$/, "");
+      case 2: return (m = r.match(/^Call logged "([^"]+)" but the summary/)) ? `Call summary overrides "${m[1]}"` : "Long call, no disposition";
+      case 4: return "Replied";
+      case 6: return "Wrote to us";
+      case 7: return /^Upcoming/.test(r) ? "Upcoming meeting" : "Held meeting";
+      case 5: case 8: case 3: return r;
+      case 9: case 18: return (m = r.match(DEAL_STATE_RE)) ? `${f.rule === 18 ? "Company deal" : "Deal"}: ${m[1]}` : RULE_LABEL[f.rule];
+      case 10: return (m = r.match(DEAL_STATE_RE)) ? `Deal: ${m[1]}` : "Active client";
+      case 11: return (m = r.match(/ended: (.+)$/)) ? `Earlier sequence ended: ${m[1]}` : RULE_LABEL[11];
+      default: return RULE_LABEL[f.rule] || r;
+    }
+  }
+  /** Reasons a person can be filtered on: what put them in their bucket ("why"), and call dispositions logged on them ("call"). */
+  function whyKeys(p, cfg) {
+    const out = [];
+    const add = (key, label, group) => { if (!out.some((x) => x.key === key)) out.push({ key, label, group }); };
+    const eff = DRIVER[p.bucket];
+    for (const f of p.findings || []) if (eff && f.effect === eff) { const l = whyLabel(f); add(`w:${l}`, l, "why"); }
+    if (p.bucket === "KEEP") { const l = p.keepGroup || "Keep"; add(`w:${l}`, l, "why"); }
+    for (const d of followUpMarks(p, cfg).dispositions) add(`c:${d.label}`, `Call logged: ${d.label}`, "call");
+    return out;
+  }
+  /** [start, end] in ms for a date filter, local time. d: {preset, month, from, to}. null = no window. */
+  function dateWindow(d, now) {
+    const DAY = 86400000, n = now == null ? Date.now() : now, t = new Date(n);
+    const dayStart = (s) => { const x = new Date(`${s}T00:00:00`).getTime(); return Number.isFinite(x) ? x : null; };
+    const monthOf = (y, m) => [new Date(y, m, 1).getTime(), new Date(y, m + 1, 1).getTime() - 1];
+    switch (d && d.preset) {
+      case "7": case "30": case "90": return [n - Number(d.preset) * DAY, Infinity];
+      case "this-month": return monthOf(t.getFullYear(), t.getMonth());
+      case "last-month": return monthOf(t.getFullYear(), t.getMonth() - 1);
+      case "month": { const m = /^(\d{4})-(\d{2})$/.exec(d.month || ""); return m ? monthOf(Number(m[1]), Number(m[2]) - 1) : null; }
+      case "custom": {
+        const a = d.from ? dayStart(d.from) : null, b = d.to ? dayStart(d.to) : null;
+        if (a == null && b == null) return null;
+        return [a == null ? -Infinity : a, b == null ? Infinity : b + DAY - 1];
+      }
+      default: return null;
+    }
+  }
+  const inWindow = (ms, w) => !!ms && ms >= w[0] && ms <= w[1];
   /** The most recent call disposition logged for a person, No answer included: { label, at } or null. */
   function lastDisposition(p, cfg) {
     const labels = (cfg && cfg.outcomeLabels) || {};
@@ -850,7 +900,7 @@
 
   const api = {
     findBatches, inBatch,
-    followUpMarks, lastDisposition,
+    followUpMarks, lastDisposition, whyLabel, whyKeys, dateWindow, inWindow,
     lc, normEmail, emailDomain, normDomain, companyKey, nameKey, isFree, toMs, fmtDur,
     adaptApolloContact, adaptApolloCall, adaptApolloMessage, adaptOutlookMail, adaptTeamsMessage, adaptCalendarEvent, adaptEchoMeeting,
     adaptSwitchboardCompany, dealState, dealReason, shortDate, adaptHubspotCompany, adaptHubspotDeal, adaptHubspotContact, splitCallNote,

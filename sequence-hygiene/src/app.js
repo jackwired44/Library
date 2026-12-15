@@ -42,7 +42,7 @@
     view: "check", demo: false, mcp: null, perms: null, store: null, persistent: false, uid: null,
     servers: {}, permStates: {}, cfg: clone(D), sequences: null, seqLoading: false,
     runs: [], data: null, result: null, decisions: {}, actionLog: [],
-    filters: { bucket: "REMOVE", keep: "", q: "", status: "", rule: "", source: "", step: "", other: "", followup: "", live: "", from: "", to: "", minDays: "", maxDays: "", sort: "lastTouch", dir: "desc" },
+    filters: { bucket: "REMOVE", keep: "", q: "", status: "", rule: "", source: "", step: "", other: "", followup: "", live: "", from: "", to: "", minDays: "", maxDays: "", sort: "lastTouch", dir: "desc", why: [], whyMode: "in", dateOn: "last", datePreset: "", dateMonth: "", dateMode: "in" },
     showFilters: false, selected: new Set(), detail: null, progress: null, collector: null, toast: "", confirm: null, limit: 300,
     owners: {}, ownerView: (() => { try { return localStorage.getItem("ownerView") || "all"; } catch { return "all"; } })(), seqLoadedAt: 0,
     history: null, historyQ: "", historySeq: "", applyReason: "", actor: null, actorAsk: false, actorOther: "",
@@ -986,7 +986,6 @@
     if (!S.result) return [];
     const f = S.filters;
     const q = R.lc(f.q);
-    const fromT = f.from ? Date.parse(f.from) : null, toT = f.to ? Date.parse(f.to) + 86399999 : null;
     let list = S.result.people.filter((p) => p.bucket === f.bucket && !isOut(p));
     if (f.bucket === "KEEP" && f.keep) list = list.filter((p) => p.keepGroup === f.keep);
     if (q) list = list.filter((p) => [p.name, p.email, p.company, p.title].some((x) => R.lc(x).includes(q)));
@@ -1001,8 +1000,10 @@
     if (f.other === "past") list = list.filter((p) => (p.totals.pastSequences || []).length);
     if (f.other === "any") list = list.filter((p) => (p.totals.activeElsewhere || []).length || (p.totals.pastSequences || []).length);
     if (f.other === "none") list = list.filter((p) => !(p.totals.activeElsewhere || []).length && !(p.totals.pastSequences || []).length);
-    if (fromT) list = list.filter((p) => R.toMs(p.totals.lastTouch) >= fromT);
-    if (toT) list = list.filter((p) => R.toMs(p.totals.lastTouch) && R.toMs(p.totals.lastTouch) <= toT);
+    const whySel = f.why || [];
+    if (whySel.length) { const set = new Set(whySel); const hit = (p) => R.whyKeys(p, S.cfg).some((k) => set.has(k.key)); list = list.filter((p) => (f.whyMode === "out" ? !hit(p) : hit(p))); }
+    const win = dateWin();
+    if (win) { const at = (p) => (f.dateOn === "why" ? whyAt(p) : R.toMs(p.totals.lastTouch)); list = list.filter((p) => { const i = R.inWindow(at(p), win); return f.dateMode === "out" ? !i : i; }); }
     if (f.minDays !== "") list = list.filter((p) => p.totals.daysSince != null && p.totals.daysSince >= Number(f.minDays));
     if (f.maxDays !== "") list = list.filter((p) => p.totals.daysSince != null && p.totals.daysSince <= Number(f.maxDays));
     const key = { name: (p) => R.lc(p.name), company: (p) => R.lc(p.company), status: (p) => R.STATUS_RANK[p.status], sequences: (p) => p.totals.sequences,
@@ -1010,6 +1011,43 @@
     return list.slice().sort((a, b) => { const x = key(a), y = key(b); return (x < y ? -1 : x > y ? 1 : 0) * (f.dir === "asc" ? 1 : -1); });
   }
   const marksOf = (p) => R.followUpMarks(p, S.cfg);
+  // The date behind Why: the finding shown in the Why column.
+  const whyAt = (p) => { const f0 = p.findings.find((x) => x.reason === p.primaryReason); return f0 && f0.at ? R.toMs(f0.at) || 0 : 0; };
+  // An old saved From / To with no preset still means a custom range.
+  const datePresetOf = (f) => f.datePreset || (f.from || f.to ? "custom" : "");
+  const dateWin = () => { const f = S.filters; return R.dateWindow({ preset: datePresetOf(f), month: f.dateMonth, from: f.from, to: f.to }); };
+  function quickFilters(inBucket, bucketTitle) {
+    const f = S.filters, sel = new Set(f.why || []);
+    const counts = new Map();
+    for (const p of inBucket) for (const k of R.whyKeys(p, S.cfg)) { const c = counts.get(k.key) || { ...k, n: 0 }; c.n++; counts.set(k.key, c); }
+    for (const k of sel) if (!counts.has(k)) counts.set(k, { key: k, label: k.startsWith("c:") ? `Call logged: ${k.slice(2)}` : k.slice(2), group: k.startsWith("c:") ? "call" : "why", n: 0 });
+    const chip = (c) => `<button class="chip-t why-chip ${sel.has(c.key) ? "on" : ""}" data-act="why-toggle" data-k="${esc(c.key)}" aria-pressed="${sel.has(c.key)}">${esc(c.label)} <span class="n">${c.n}</span></button>`;
+    const group = (g) => [...counts.values()].filter((c) => c.group === g).sort((a, b) => b.n - a.n || a.label.localeCompare(b.label));
+    const whyG = group("why"), callG = group("call");
+    const open = !!S.showWhy;
+    const preset = datePresetOf(f);
+    const seg = (act, cur, opts) => `<div class="seg">${opts.map(([v, l]) => `<button class="seg-btn ${cur === v ? "on" : ""}" data-act="${act}" data-v="${v}" aria-pressed="${cur === v}">${l}</button>`).join("")}</div>`;
+    return `<div class="qf">
+      <div class="qf-row">
+        <span class="qf-h">Why</span>
+        ${seg("why-mode", f.whyMode || "in", [["in", "Only these"], ["out", "Hide these"]])}
+        <button class="btn sm ${open ? "active" : ""}" data-act="why-open" aria-expanded="${open}">${sel.size ? `${sel.size} picked` : "Pick reasons"}</button>
+        ${sel.size ? `<button class="link" data-act="why-clear">Clear</button>` : ""}
+        <span class="qf-sep"></span>
+        <span class="qf-h">Date</span>
+        <select class="input sm" id="f-dateon" data-act="filter" data-k="dateOn" aria-label="Date of">${[["last", "Last touch"], ["why", "Why date"]].map(([v, l]) => `<option value="${v}" ${f.dateOn === v ? "selected" : ""}>${l}</option>`).join("")}</select>
+        <select class="input sm" id="f-datepreset" data-act="filter" data-k="datePreset" aria-label="Date range">${[["", "Any time"], ["7", "Last 7 days"], ["30", "Last 30 days"], ["90", "Last 90 days"], ["this-month", "This month"], ["last-month", "Last month"], ["month", "Pick a month"], ["custom", "Custom dates"]].map(([v, l]) => `<option value="${v}" ${preset === v ? "selected" : ""}>${l}</option>`).join("")}</select>
+        ${preset === "month" ? `<input class="input sm" type="month" id="f-month" data-act="filter" data-k="dateMonth" value="${esc(f.dateMonth)}" aria-label="Month">` : ""}
+        ${preset === "custom" ? `<input class="input sm" type="date" id="f-from" data-act="filter" data-k="from" value="${esc(f.from)}" aria-label="From"><span class="muted small">to</span><input class="input sm" type="date" id="f-to" data-act="filter" data-k="to" value="${esc(f.to)}" aria-label="To">` : ""}
+        ${preset ? seg("date-mode", f.dateMode || "in", [["in", "Only this range"], ["out", "Hide this range"]]) : ""}
+      </div>
+      ${open ? `<div class="qf-panel">
+        <div class="qf-group"><div class="qf-gh">Why they're in ${esc(bucketTitle)}</div><div class="chips">${whyG.length ? whyG.map(chip).join("") : `<span class="muted small">No reasons here.</span>`}</div></div>
+        ${callG.length ? `<div class="qf-group"><div class="qf-gh">Call dispositions logged on them</div><div class="chips">${callG.map(chip).join("")}</div></div>` : ""}
+        <p class="muted small">Pick one or more. ${f.whyMode === "out" ? "Anyone with any picked reason is hidden." : "Shows anyone with any picked reason."} Counts are for this bucket.</p>
+      </div>` : ""}
+    </div>`;
+  }
   function marksHtml(m) {
     if (!m.any) return "";
     const bits = [];
@@ -1017,7 +1055,7 @@
     for (const d of m.dispositions) bits.push(`<span class="tag fu" title="Call disposition logged in Apollo${d.at ? `, last ${esc(fmtDate(new Date(d.at).toISOString()))}` : ""}">${esc(d.label)}${d.count > 1 ? ` ×${d.count}` : ""}</span>`);
     return `<div class="fu-marks">${bits.join("")}</div>`;
   }
-  const activeFilterCount = () => ["status", "rule", "source", "step", "other", "followup", "live", "from", "to", "minDays", "maxDays"].filter((k) => S.filters[k] !== "").length;
+  const activeFilterCount = () => ["status", "rule", "source", "step", "other", "followup", "live", "minDays", "maxDays"].filter((k) => S.filters[k] !== "").length;
 
   // ---------- CSV ----------
   async function download(filename, text) {
@@ -1682,6 +1720,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
         ${fuAll ? `<button class="btn ${f.followup ? "active" : ""}" data-act="fu-toggle" aria-pressed="${!!f.followup}" title="People with the Apollo Follow Up stage or a logged call disposition. ${fuAll} across every bucket.">Follow up or disposition (${fuCounts.any})</button>` : ""}
         <button class="btn ${S.showFilters || nf ? "active" : ""}" data-act="toggle-filters" aria-expanded="${S.showFilters}">${icon("filter")}Filters${nf ? ` <span class="badge">${nf}</span>` : ""}</button>
       </div>
+      ${quickFilters(inBucket, BUCKET_INFO[f.bucket].title)}
       ${S.showFilters ? `<div class="filters">
         <label class="field"><span title="${esc(STATUS_TIP)}">Contact status (all sources)</span><select id="f-status" class="input" data-act="filter" data-k="status"><option value="">Any</option>${Object.entries(R.STATUS_LABEL).map(([k, l]) => `<option value="${k}" ${f.status === k ? "selected" : ""}>${l}</option>`).join("")}</select></label>
         <label class="field"><span>Reason</span><select id="f-rule" class="input" data-act="filter" data-k="rule"><option value="">Any</option>${rulesUsed.map((r) => `<option value="${r}" ${f.rule === String(r) ? "selected" : ""}>${r}. ${esc(R.RULE_LABEL[r])}</option>`).join("")}</select></label>
@@ -1689,8 +1728,6 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
         <label class="field"><span>Other sequences</span><select id="f-other" class="input" data-act="filter" data-k="other">${[["", "Any"], ["active", `Active in another now (${otherCounts.active})`], ["past", `Been in another before (${otherCounts.past})`], ["any", `Either (${otherCounts.any})`], ["none", `Never in another (${otherCounts.none})`]].map(([v, l]) => `<option value="${v}" ${f.other === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>
         <label class="field"><span>Follow up or disposition</span><select id="f-followup" class="input" data-act="filter" data-k="followup">${[["", "Any"], ["any", `Either (${fuCounts.any})`], ["stage", `Follow Up stage (${fuCounts.stage})`], ["dispo", `Disposition logged (${fuCounts.dispo})`]].map(([v, l]) => `<option value="${v}" ${f.followup === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>
         <label class="field"><span>Source</span><select id="f-source" class="input" data-act="filter" data-k="source"><option value="">Any</option>${sources.map((s) => `<option ${f.source === s ? "selected" : ""}>${esc(s)}</option>`).join("")}</select></label>
-        <label class="field"><span>Last touch from</span><input class="input" type="date" id="f-from" data-act="filter" data-k="from" value="${esc(f.from)}"></label>
-        <label class="field"><span>Last touch to</span><input class="input" type="date" id="f-to" data-act="filter" data-k="to" value="${esc(f.to)}"></label>
         <label class="field narrow"><span>Days since, at least</span><input class="input" type="number" min="0" id="f-min" data-act="filter" data-k="minDays" value="${esc(f.minDays)}"></label>
         <label class="field narrow"><span>Days since, at most</span><input class="input" type="number" min="0" id="f-max" data-act="filter" data-k="maxDays" value="${esc(f.maxDays)}"></label>
         <button class="link" data-act="clear-filters">Clear filters</button></div>` : ""}
@@ -3091,6 +3128,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
     ["v37", "Dec 8, 2026", ["Generator: How it closes is a choice under Tune: Open statement, Statement + question, Question (the default), Soft offer, or Propose a call. The rules panel shows the exact wording each one adds.", "Generator: Length is defined in words. Short is 50 to 70 words in two short paragraphs, Standard is 70 to 90 words in three, and both replace any word count the starting prompt sets. As is keeps the starting prompt's own limit and shows it, read from the prompt itself."]],
     ["v36", "Dec 8, 2026", ["Generator: Copy system prompt and Copy full user prompt buttons on the generated version, alongside Copy all.", "Generator: the generated version now shows read only. Edit opens edit mode: the subject and system prompt as text, and the user prompt by paragraph (edit, swap, remove, add) or as one block. Hand edits are what Copy and Save as draft use, and what the Generation audit records. Changing the angle or Tune doesn't overwrite them; Rebuild from settings drops them."]],
     ["v35", "Dec 8, 2026", ["Generator: a Generation audit under the Generator. Every time a version is saved as a draft or copied, an entry is kept with the date and time, who made it, what it was aimed at (each angle and its wording at the time), the starting prompt, the Tune settings, the subject, and the exact system and user prompts. Filter by what it was aimed at. Entries can't be edited or deleted."]],
+    ["v59", "Dec 15, 2026", ["Review has a Why and Date bar above the list. Why: pick one or more reasons (what put them in this bucket, like Call outcome: Not interested or Deal: Closed lost, and any call dispositions logged on them, like Wrong number) and show only those people or hide them. Each reason shows how many people in the bucket have it.", "Date: filter on Last touch or on the Why date, by Last 7, 30 or 90 days, this month, last month, a month you pick, or custom dates, and show only that range or hide it. The old Last touch from / to fields moved here."]],
     ["v58", "Dec 11, 2026", ["PSA is no longer a source. Checks stop asking it about each company, it leaves the Sources list, and its connector permission is dropped. Past checks still show any PSA findings they recorded."]],
     ["v57", "Dec 11, 2026", ["Deals from HubSpot, Switchboard and Apollo now say whether they are Open or Closed (won or lost) and when: the close date for a closed deal, the date it opened for an open one. HubSpot's expected close date on an open deal is never shown as a close. HubSpot companies and contacts with deals now have each deal read instead of only counted. Buckets are unchanged; you decide from the status."]],
     ["v56", "Dec 11, 2026", ["Renamed Sequence Control (was Sequence Hygiene). Same link, same data; new Apollo stop reasons say Sequence Control."]],
@@ -3546,7 +3584,12 @@ ${["START-HERE.md", ...zipFiles(id).map((f) => f.name)].map((n) => `- ${n}`).joi
       case "fu-toggle": S.filters.followup = S.filters.followup ? "" : "any"; S.limit = 300; break;
       case "toggle-filters": S.showFilters = !S.showFilters; break;
       case "sort": { const k = t.dataset.k; S.filters.dir = S.filters.sort === k && S.filters.dir === "desc" ? "asc" : "desc"; S.filters.sort = k; break; }
-      case "clear-filters": Object.assign(S.filters, { q: "", status: "", rule: "", source: "", step: "", other: "", live: "", from: "", to: "", minDays: "", maxDays: "" }); break;
+      case "clear-filters": Object.assign(S.filters, { q: "", status: "", rule: "", source: "", step: "", other: "", live: "", from: "", to: "", minDays: "", maxDays: "", why: [], whyMode: "in", dateOn: "last", datePreset: "", dateMonth: "", dateMode: "in" }); break;
+      case "why-toggle": { const w = new Set(S.filters.why || []); const k = t.dataset.k; if (w.has(k)) w.delete(k); else w.add(k); S.filters.why = [...w]; S.limit = 300; break; }
+      case "why-mode": S.filters.whyMode = t.dataset.v; S.limit = 300; break;
+      case "why-open": S.showWhy = !S.showWhy; break;
+      case "why-clear": S.filters.why = []; break;
+      case "date-mode": S.filters.dateMode = t.dataset.v; S.limit = 300; break;
       case "sel": if (S.selected.has(t.dataset.uid)) S.selected.delete(t.dataset.uid); else S.selected.add(t.dataset.uid); break;
       case "sel-page": { const shown = rows().slice(0, S.limit); const all = shown.every((p) => S.selected.has(p.uid)); shown.forEach((p) => (all ? S.selected.delete(p.uid) : S.selected.add(p.uid))); break; }
       case "select-filter": rows().forEach((p) => S.selected.add(p.uid)); break;
@@ -3685,7 +3728,12 @@ ${["START-HERE.md", ...zipFiles(id).map((f) => f.name)].map((n) => `- ${n}`).joi
     if (act === "skip-mode") { S.skip.mode = t.value; return; }
     if (act === "multi-seq" && S.multi) { if (t.checked) S.multi.add(t.dataset.id); else S.multi.delete(t.dataset.id); render(); return; }
     if (act === "pick-seq") { S.newRun.seqId = t.value; S.newRun.product = ""; S.newRun.steps = []; S.newRun.batch = null; S.newRun.groupId = null; S.batchPeek = null; render(); }
-    if (act === "filter" && (t.tagName === "SELECT" || t.type === "date" || t.type === "number")) { S.filters[t.dataset.k] = t.value; render(); }
+    if (act === "filter" && (t.tagName === "SELECT" || t.type === "date" || t.type === "number" || t.type === "month")) {
+      S.filters[t.dataset.k] = t.value;
+      if (t.dataset.k === "datePreset" && t.value !== "custom") { S.filters.from = ""; S.filters.to = ""; }
+      if (t.dataset.k === "datePreset" && t.value === "month" && !S.filters.dateMonth) { const d = new Date(); S.filters.dateMonth = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; }
+      render();
+    }
     if (act === "bulk-field") { S.bulk[t.dataset.k] = t.type === "checkbox" ? t.checked : t.value; if (t.tagName === "SELECT") render(); }
     if (act === "dfield") { const d = S.decisions[t.dataset.uid] = { ...(S.decisions[t.dataset.uid] || {}), auto: false }; d[t.dataset.k] = t.type === "checkbox" ? t.checked : t.value; await saveDecisions(); if (t.tagName === "SELECT") render(); }
     if (act === "set-list") { setNested(S.cfg, t.dataset.k, t.value.split(",").map((x) => x.trim()).filter(Boolean)); cfgChanged(); }

@@ -533,3 +533,41 @@ test("lastDisposition: the newest call outcome, No answer included", () => {
   assert.deepEqual(R.lastDisposition(p, cfg), { label: "No answer", at: Date.parse("2026-11-05T10:00:00Z") });
   assert.equal(R.lastDisposition({ calls: [] }, cfg), null);
 });
+
+test("whyLabel groups findings into reasons", () => {
+  assert.equal(R.whyLabel({ rule: 1, reason: "Call outcome: Wrong number (bad phone, not a conversation)" }), "Call outcome: Wrong number");
+  assert.equal(R.whyLabel({ rule: 1, reason: "Call outcome: Not interested" }), "Call outcome: Not interested");
+  assert.equal(R.whyLabel({ rule: 2, reason: 'Call logged "Wrong number" but the summary says they spoke: "We talked."' }), 'Call summary overrides "Wrong number"');
+  assert.equal(R.whyLabel({ rule: 2, reason: "No-disposition call lasted 3m 10s" }), "Long call, no disposition");
+  assert.equal(R.whyLabel({ rule: 9, reason: 'HubSpot deal "Acme": Closed lost Mar 4, 2026 (stage: Lost)' }), "Deal: Closed lost");
+  assert.equal(R.whyLabel({ rule: 18, reason: 'Company already engaged: Switchboard deal "X": Open, opened Mar 4, 2026' }), "Company deal: Open");
+  assert.equal(R.whyLabel({ rule: 7, reason: "Held meeting: Intro" }), "Held meeting");
+  assert.equal(R.whyLabel({ rule: 11, reason: '"Old seq" ended: Contact replied' }), "Earlier sequence ended: Contact replied");
+});
+
+test("whyKeys: bucket reasons plus logged dispositions", () => {
+  const cfg = { outcomes: { noAnswer: "na" }, outcomeLabels: { wn: "Wrong number", na: "No answer" } };
+  const p = { bucket: "REMOVE", findings: [
+    { rule: 1, effect: "remove", reason: "Call outcome: Not interested" },
+    { rule: 12, effect: "conflict", reason: 'Active in "Other"' },
+  ], calls: [{ outcomeId: "wn", at: "2026-11-01T00:00:00Z" }, { outcomeId: "na", at: "2026-11-02T00:00:00Z" }] };
+  const keys = R.whyKeys(p, cfg).map((k) => k.key);
+  assert.deepEqual(keys, ["w:Call outcome: Not interested", "c:Wrong number"]);
+  assert.deepEqual(R.whyKeys({ bucket: "KEEP", keepGroup: "Never touched", findings: [], calls: [] }, cfg).map((k) => k.key), ["w:Never touched"]);
+});
+
+test("dateWindow: last N days, months and custom ranges", () => {
+  const now = new Date(2026, 11, 15, 12).getTime();
+  const DAY = 86400000;
+  const w30 = R.dateWindow({ preset: "30" }, now);
+  assert.ok(R.inWindow(now - 10 * DAY, w30) && !R.inWindow(now - 40 * DAY, w30));
+  const last = R.dateWindow({ preset: "last-month" }, now);
+  assert.ok(R.inWindow(new Date(2026, 10, 30, 23).getTime(), last) && !R.inWindow(new Date(2026, 11, 1, 1).getTime(), last));
+  const m = R.dateWindow({ preset: "month", month: "2026-03" }, now);
+  assert.ok(R.inWindow(new Date(2026, 2, 31, 22).getTime(), m) && !R.inWindow(new Date(2026, 3, 1, 0).getTime(), m));
+  const c = R.dateWindow({ preset: "custom", from: "2026-12-01", to: "2026-12-05" }, now);
+  assert.ok(R.inWindow(new Date(2026, 11, 5, 23).getTime(), c) && !R.inWindow(new Date(2026, 11, 6, 0, 1).getTime(), c));
+  assert.equal(R.dateWindow({ preset: "" }, now), null);
+  assert.equal(R.dateWindow({ preset: "custom" }, now), null);
+  assert.equal(R.inWindow(0, w30), false);
+});

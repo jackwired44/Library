@@ -890,3 +890,16 @@ h2 .info, h3 .info { font-size: 10px; }
 }
 .sb-line .gen-angles { display: flex; flex-wrap: wrap; gap: 6px; }
 .sb-line .gen-angle { padding: 5px 12px; border-radius: 999px; font-size: 13px; min-height: 0; width: auto; }
+
+/* v59 Review quick filters: Why reasons and a date window */
+.qf { border: 1px solid var(--line); border-radius: 12px; background: var(--surface); padding: 8px 10px; margin-top: 10px; }
+.qf-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.qf-h { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.qf-sep { width: 1px; height: 22px; background: var(--line); margin: 0 4px; }
+.qf .input.sm { padding: 5px 8px; font-size: 13px; width: auto; }
+.qf-panel { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 8px; display: grid; gap: 10px; }
+.qf-gh { font-size: 12px; font-weight: 600; color: var(--ink-2); margin-bottom: 6px; }
+.why-chip .n { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.why-chip.on .n { color: inherit; }
+.qf-panel p { margin: 0; }
+@media (max-width: 760px) { .qf-sep { display: none; } }
