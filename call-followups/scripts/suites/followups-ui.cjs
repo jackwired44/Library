@@ -206,11 +206,25 @@ const MOCK = () => {
   t = await page.locator('main').innerText();
   ok('row shows Drafted and Open draft', /Drafted/.test(t) && /Open draft/.test(t));
 
+  // The cold info prompt is editable too, on its own tab.
+  await page.click('button:has-text("Prompt")'); await sleep(300);
+  await page.click('aside[aria-label="Email prompt"] button[role="tab"]:has-text("Cold info email")'); await sleep(200);
+  {
+    const cold = await page.locator('textarea[aria-label="Cold email instructions"]').inputValue();
+    ok('cold prompt tab shows the cold instructions', /short cold introduction/.test(cold) && /{{greeting}}/.test(cold));
+    await page.locator('textarea[aria-label="Cold email instructions"]').fill(cold + '\n- ZZCOLD mention the free assessment.');
+    await page.click('button:has-text("Save prompt")'); await sleep(400);
+    ok('cold prompt saves and tab shows edited', /Cold info email \(edited\)/.test(await page.locator('aside[aria-label="Email prompt"]').innerText()));
+    await page.click('aside[aria-label="Email prompt"] button[role="tab"]:has-text("Follow-up email")'); await sleep(200);
+    ok('follow-up tab keeps its own edit', /ZZMARKER/.test(await page.locator('textarea[aria-label="Writing instructions"]').inputValue()));
+    await page.click('aside[aria-label="Email prompt"] button:has-text("Close")'); await sleep(200);
+  }
   // Info Requested with no notes: drafts a cold info email straight away.
   await page.locator('tr', { hasText: 'Priya Shah' }).locator('button:has-text("Draft")').click(); await sleep(900);
   {
     const cp = await page.evaluate(() => window.__prompt || '');
     const dt = await page.locator('.fu-drawer').innerText();
+    ok('edited cold prompt is what Claude gets', /ZZCOLD/.test(cp));
     ok('no-notes Info Requested drafts a cold info email', /short cold introduction/.test(cp) && /asked for more information/.test(cp) && /Priya/.test(cp), cp.slice(0, 300));
     ok('panel says it is a cold info email', /written as a cold info email/.test(dt) && /Cold info email \(no call notes\)/.test(dt), dt.slice(0, 400));
     await page.click('.fu-drawer button:has-text("Template")'); await sleep(400);

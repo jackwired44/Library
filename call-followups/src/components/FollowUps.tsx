@@ -40,6 +40,8 @@ import {
   applyEmailHistory,
   emailedBy,
   DEFAULT_WRITING_INSTRUCTIONS,
+  COLD_INFO_INSTRUCTIONS,
+  COLD_PROMPT_PLACEHOLDERS,
   undoApolloAutoSent,
   isColdInfo,
   canDraftFollowUp,
@@ -202,9 +204,11 @@ export default function FollowUps({ onMarkedSent }: Props) {
 
   // Jack's editable writing instructions (null = the built-in default).
   const [customPrompt, setCustomPrompt] = useState<string | null>(null);
+  const [customColdPrompt, setCustomColdPrompt] = useState<string | null>(null);
   const [showPrompt, setShowPrompt] = useState(false);
   useEffect(() => {
     loadSetting("writing_instructions").then((v) => setCustomPrompt(v && v.trim() ? v : null)).catch(() => {});
+    loadSetting("cold_instructions").then((v) => setCustomColdPrompt(v && v.trim() ? v : null)).catch(() => {});
   }, []);
 
   // Email history: Apollo + Outlook, one contact at a time, read only.
@@ -403,7 +407,7 @@ export default function FollowUps({ onMarkedSent }: Props) {
         </div>
         <div style={{ display: "flex", gap: 8 }}>
           <button className="btn btn-ghost" onClick={() => setShowPrompt(true)} title="Change how the emails are written">
-            ✎ Prompt{customPrompt ? " (edited)" : ""}
+            ✎ Prompt{customPrompt || customColdPrompt ? " (edited)" : ""}
           </button>
           <button className="btn btn-secondary" onClick={() => checkEmailHistory(visible, users)} disabled={pulling || !!histProgress || visible.length === 0} title="Look up every email already sent to these people in Apollo and your Outlook">
             {histProgress ? `Checking emails ${histProgress.done}/${histProgress.total}…` : "Check emails"}
@@ -634,14 +638,39 @@ export default function FollowUps({ onMarkedSent }: Props) {
 
       {showPrompt && (
         <PromptPanel
-          value={customPrompt || DEFAULT_WRITING_INSTRUCTIONS}
-          isCustom={!!customPrompt}
           onClose={() => setShowPrompt(false)}
-          onSave={async (v) => {
-            const next = v.trim() === DEFAULT_WRITING_INSTRUCTIONS.trim() || !v.trim() ? null : v;
-            setCustomPrompt(next);
-            await saveSetting("writing_instructions", next);
-          }}
+          prompts={[
+            {
+              key: "followup",
+              label: "Follow-up email",
+              ariaLabel: "Writing instructions",
+              value: customPrompt || DEFAULT_WRITING_INSTRUCTIONS,
+              defaultValue: DEFAULT_WRITING_INSTRUCTIONS,
+              isCustom: !!customPrompt,
+              placeholders: PROMPT_PLACEHOLDERS,
+              note: "Used when there are call notes or a transcript to draft from.",
+              onSave: async (v: string) => {
+                const next = v.trim() === DEFAULT_WRITING_INSTRUCTIONS.trim() || !v.trim() ? null : v;
+                setCustomPrompt(next);
+                await saveSetting("writing_instructions", next);
+              },
+            },
+            {
+              key: "cold",
+              label: "Cold info email",
+              ariaLabel: "Cold email instructions",
+              value: customColdPrompt || COLD_INFO_INSTRUCTIONS,
+              defaultValue: COLD_INFO_INSTRUCTIONS,
+              isCustom: !!customColdPrompt,
+              placeholders: COLD_PROMPT_PLACEHOLDERS,
+              note: "Used for Info Requested calls with no call notes.",
+              onSave: async (v: string) => {
+                const next = v.trim() === COLD_INFO_INSTRUCTIONS.trim() || !v.trim() ? null : v;
+                setCustomColdPrompt(next);
+                await saveSetting("cold_instructions", next);
+              },
+            },
+          ]}
         />
       )}
 
@@ -651,6 +680,7 @@ export default function FollowUps({ onMarkedSent }: Props) {
           row={open}
           senderFirst={(open.callerName || "").trim().split(/\s+/)[0] || senderFirst || (me?.name || "").split(/\s+/)[0] || ""}
           instructions={customPrompt || DEFAULT_WRITING_INSTRUCTIONS}
+          coldInstructions={customColdPrompt || COLD_INFO_INSTRUCTIONS}
           onSave={persist}
           onClose={() => setOpenId(null)}
           onMarkSent={(r) => {
@@ -769,6 +799,7 @@ function DraftPanel({
   row,
   senderFirst,
   instructions,
+  coldInstructions,
   onSave,
   onClose,
   onMarkSent,
@@ -776,6 +807,7 @@ function DraftPanel({
   row: FollowUp;
   senderFirst: string;
   instructions: string;
+  coldInstructions: string;
   onSave: (f: FollowUp) => void;
   onClose: () => void;
   onMarkSent: (f: FollowUp) => void;
@@ -819,7 +851,7 @@ function DraftPanel({
       const sample = await getSample();
       if (sample) {
         try {
-          const prompt = cold ? buildColdInfoPrompt(working, senderFirst) : buildDraftPrompt(working, senderFirst, new Date(), instructions);
+          const prompt = cold ? buildColdInfoPrompt(working, senderFirst, new Date(), coldInstructions) : buildDraftPrompt(working, senderFirst, new Date(), instructions);
           out = parseDraftJson(await sample.json(prompt, { modelTier: "default", cache: false }));
           if (out) {
             const banned = findBannedPhrases(`${out.subject}\n${out.body}`, `${draftSource(working)}\n${working.summary}`);
@@ -1072,16 +1104,34 @@ function DraftPanel({
 
 // Edit how the emails are written. The always-on rules show below the
 // editor, read only, so it's clear an edit can't remove them.
-function PromptPanel({ value, isCustom, onSave, onClose }: { value: string; isCustom: boolean; onSave: (v: string) => Promise<void>; onClose: () => void }) {
-  const [text, setText] = useState(value);
+interface PromptDef {
+  key: string;
+  label: string;
+  ariaLabel: string;
+  value: string;
+  defaultValue: string;
+  isCustom: boolean;
+  placeholders: { token: string; meaning: string }[];
+  note: string;
+  onSave: (v: string) => Promise<void>;
+}
+
+// Edit how the emails are written: one tab per kind of email. The always-on
+// rules show below the editor, read only, so it's clear an edit can't remove them.
+function PromptPanel({ prompts, onClose }: { prompts: PromptDef[]; onClose: () => void }) {
+  const [tab, setTab] = useState(prompts[0].key);
+  const p = prompts.find((x) => x.key === tab) || prompts[0];
+  const [texts, setTexts] = useState<Record<string, string>>(() => Object.fromEntries(prompts.map((x) => [x.key, x.value])));
+  const text = texts[p.key];
+  const setText = (v: string) => setTexts((t) => ({ ...t, [p.key]: v }));
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
-  const dirty = text !== value;
+  const dirty = text !== p.value;
   async function save(v: string) {
     setSaving(true);
     setMsg(null);
     try {
-      await onSave(v);
+      await p.onSave(v);
       setMsg("Saved. The next draft uses it.");
     } catch (e) {
       setMsg(`Couldn't save: ${String((e as Error)?.message || e)}`);
@@ -1095,22 +1145,36 @@ function PromptPanel({ value, isCustom, onSave, onClose }: { value: string; isCu
         <header className="fu-drawer-head">
           <div>
             <div style={{ fontWeight: 700 }}>How the emails are written</div>
-            <div className="fu-muted">{isCustom ? "Your edited version" : "The built-in version"} · saved to your account</div>
+            <div className="fu-muted">{p.isCustom ? "Your edited version" : "The built-in version"} · saved to your account</div>
           </div>
           <button className="btn btn-ghost btn-sm" onClick={onClose} aria-label="Close">✕</button>
         </header>
+        <div className="seg fu-prompt-tabs" role="tablist" aria-label="Which prompt" style={{ margin: "14px 18px 0" }}>
+          {prompts.map((x) => (
+            <button
+              key={x.key}
+              role="tab"
+              aria-selected={tab === x.key}
+              className={`seg-btn${tab === x.key ? " active" : ""}`}
+              onClick={() => { setTab(x.key); setMsg(null); }}
+            >
+              {x.label}{x.isCustom ? " (edited)" : ""}
+            </button>
+          ))}
+        </div>
         <section className="fu-source">
           <p className="fu-note" style={{ marginTop: 0 }}>
-            Claude follows these instructions for every draft. Placeholders in double braces are filled in per call:
+            {p.note} Placeholders in double braces are filled in per call:
           </p>
           <ul className="fu-muted" style={{ margin: "0 0 8px 18px", padding: 0, fontSize: 12 }}>
-            {PROMPT_PLACEHOLDERS.map((p) => (
-              <li key={p.token}><code>{p.token}</code> {p.meaning}</li>
+            {p.placeholders.map((ph) => (
+              <li key={ph.token}><code>{ph.token}</code> {ph.meaning}</li>
             ))}
           </ul>
           <textarea
+            key={p.key}
             className="field"
-            aria-label="Writing instructions"
+            aria-label={p.ariaLabel}
             value={text}
             onChange={(e) => setText(e.target.value)}
             rows={22}
@@ -1123,7 +1187,7 @@ function PromptPanel({ value, isCustom, onSave, onClose }: { value: string; isCu
                 <li key={r}>{r.replace(/^- /, "").length > 220 ? r.replace(/^- /, "").slice(0, 220) + "…" : r.replace(/^- /, "")}</li>
               ))}
             </ul>
-            <p className="fu-muted" style={{ fontSize: 12 }}>The call notes or transcript, their name and the reply format are added automatically.</p>
+            <p className="fu-muted" style={{ fontSize: 12 }}>Their name, the call notes or transcript, the length and extra details you set, and the reply format are added automatically.</p>
           </div>
           {msg && <p className="fu-note" role="status">{msg}</p>}
         </section>
@@ -1131,8 +1195,8 @@ function PromptPanel({ value, isCustom, onSave, onClose }: { value: string; isCu
           <button className="btn btn-primary" onClick={() => save(text)} disabled={saving || !dirty}>{saving ? "Saving…" : "Save prompt"}</button>
           <button
             className="btn btn-ghost"
-            onClick={() => { if (window.confirm("Reset to the built-in prompt? Your edits will be replaced.")) { setText(DEFAULT_WRITING_INSTRUCTIONS); void save(DEFAULT_WRITING_INSTRUCTIONS); } }}
-            disabled={saving || (!isCustom && !dirty)}
+            onClick={() => { if (window.confirm(`Reset the ${p.label.toLowerCase()} prompt to the built-in version? Your edits will be replaced.`)) { setText(p.defaultValue); void save(p.defaultValue); } }}
+            disabled={saving || (!p.isCustom && !dirty)}
           >
             Reset to default
           </button>

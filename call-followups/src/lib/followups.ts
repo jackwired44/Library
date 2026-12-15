@@ -911,7 +911,15 @@ export const COLD_INFO_INSTRUCTIONS = [
   `(8) Subject, 2 to 4 words, all lowercase, e.g. "wired cio overview" or "the info you asked for".`,
 ].join("\n");
 
-export function buildColdInfoPrompt(f: FollowUp, senderFirstName: string, now: Date = new Date()): string {
+export const COLD_PROMPT_PLACEHOLDERS: { token: string; meaning: string }[] = [
+  { token: "{{first_name}}", meaning: "their first name (from Apollo)" },
+  { token: "{{when}}", meaning: "when you called: today, yesterday, last week…" },
+  { token: "{{sender}}", meaning: "your first name" },
+  { token: "{{greeting}}", meaning: "the greeting line, e.g. Hi Dana," },
+  { token: "{{max_words}}", meaning: "the word limit" },
+];
+
+export function buildColdInfoPrompt(f: FollowUp, senderFirstName: string, now: Date = new Date(), instructions: string = COLD_INFO_INSTRUCTIONS): string {
   const when = callWhenPhrase(f.callAt, now);
   const vars: Record<string, string> = {
     first_name: f.firstName || "they",
@@ -921,7 +929,7 @@ export function buildColdInfoPrompt(f: FollowUp, senderFirstName: string, now: D
     max_words: String(Math.min(maxWordsFor(f.draftLength), 90)),
   };
   return [
-    fillPromptPlaceholders(COLD_INFO_INSTRUCTIONS, vars),
+    fillPromptPlaceholders((instructions || "").trim() || COLD_INFO_INSTRUCTIONS, vars),
     ...(f.draftLength === "short" ? [``, `LENGTH FOR THIS DRAFT: Short, up to ${maxWordsFor("short")} words.`] : []),
     ...((f.draftExtra || "").trim()
       ? [``, `EXTRA FROM ${(senderFirstName || "THE REP").toUpperCase()} (work these in naturally, they come from the rep and are true):`, (f.draftExtra || "").trim().slice(0, 2000)]
