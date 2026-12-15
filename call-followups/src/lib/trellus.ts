@@ -18,6 +18,8 @@ export interface TrellusCall {
   summary: string | null;
   connected: boolean | null;
   talkSeconds: number | null;
+  // Who the call was with, when Trellus has it (customer_data).
+  customer: { name: string; title: string; company: string; email: string } | null;
 }
 
 // The id in the Trellus link Apollo stores (…/transcripts?id=<hex>) is the
@@ -97,6 +99,13 @@ export function parseTrellusSession(result: unknown, _repLabel?: string, _prospe
     summary: typeof notes === "string" && notes.trim() ? notes.trim() : null,
     connected: typeof connected === "boolean" ? connected : null,
     talkSeconds: typeof talk === "number" ? Math.round(talk) : null,
+    customer: (() => {
+      const cd = (pick(rec, "customerData", "customer_data") as Obj) || null;
+      if (!cd || typeof cd !== "object") return null;
+      const str = (...k: string[]) => { const v = pick(cd, ...k); return typeof v === "string" ? v.trim() : ""; };
+      const c = { name: str("name", "fullName", "full_name"), title: str("title"), company: str("companyName", "company_name", "company"), email: str("email") };
+      return c.name || c.company || c.email ? c : null;
+    })(),
   };
 }
 

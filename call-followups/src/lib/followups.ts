@@ -299,6 +299,7 @@ export interface FollowUp {
   nextTouchAt?: string; // YYYY-MM-DD, local
   boardNote?: string;
   manual?: boolean; // added by hand, not from an Apollo call
+  quick?: boolean; // started from a pasted Trellus link
 
   // Per-draft controls in the draft panel (Jack: "add more details and the
   // length of the email being drafted").
@@ -526,6 +527,21 @@ export function boardCards(rows: FollowUp[]): FollowUp[] {
     if (!cur || (r.callAt || "") > (cur.callAt || "")) best.set(k, r);
   }
   return [...best.values()];
+}
+
+// One-off draft from a pasted Trellus link (Jack: "pop the trellus link in
+// myself and generate the email off it ... one by one"). Who it was with
+// comes from Trellus once the transcript is pulled.
+export function newQuickFollowUp(trellusUrl: string, now: Date = new Date()): FollowUp {
+  return {
+    ...newManualFollowUp({ name: "" }, now),
+    callId: `quick_${now.getTime().toString(36)}${Math.random().toString(36).slice(2, 7)}`,
+    manual: false,
+    quick: true,
+    outcomeLabel: "From a Trellus link",
+    trellusUrl: trellusUrl.trim(),
+    boardStage: undefined,
+  };
 }
 
 export function newManualFollowUp(

@@ -221,3 +221,6 @@ textarea.field { padding: 8px 10px; resize: vertical; }
 .fu-conn-more { margin: 2px 0 4px 16px; color: var(--muted); font-size: 11px; line-height: 1.4; }
 .fu-conn-fix { color: var(--ink, #12312f); margin-top: 2px; }
 .fu-conn-foot { display: flex; align-items: center; gap: 8px; font-size: 11px; }
+.fu-contacted { display: grid; gap: 3px; font-size: 12px; white-space: nowrap; }
+.fu-quick { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; border: 1px solid var(--line, #dbe4e6); border-radius: 10px; padding: 8px 12px; margin: 0 0 12px; background: var(--surface, #fff); }
+.fu-quick .field { flex: 1; min-width: 240px; }

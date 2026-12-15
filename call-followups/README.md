@@ -55,6 +55,18 @@ ended), *Open ended* (reach out if it's worth talking through, or send a
 better time to call), *Confirm the date* (restates the agreed date, never
 invents one).
 
+**Three ways in.** Refresh today, a date range (Pull calls), or one call
+at a time: paste a Trellus link in "Just off a call?" and press Draft. It
+pulls that call's transcript, takes who it was with from Trellus (name,
+company, email when Trellus has them), and drafts straight away. A link for
+a call already pulled opens that row. The To field is editable when there's
+no email on file.
+
+**Contacted column.** Two lines per lead: the Outlook follow-up ("Followed
+up" after the call, "Emailed before call" for an earlier email, or "No
+follow-up in Outlook"), and Apollo sequence cold emails with the count and
+last date. Sequence emails never count as a follow-up.
+
 **Newest call wins.** A contact's newest call decides, whatever its
 disposition and even past the range end. An older call for the same
 person is marked superseded and drops off "Owe an email" (Derrick: Info

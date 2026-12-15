@@ -1,5 +1,6 @@
 import { parseTrellusSession, trellusSessionId, sameDisposition } from "../../src/lib/trellus";
 import { spokeOnCall, newestCallByContact, closeInstruction, priorOutlookEmail } from "../../src/lib/followups";
+import { outlookResultItems } from "../../src/lib/apolloCalls";
 import {
   parseTrellusNote, resolveRange, filterCalls, latestCallPerContact, toFollowUp, mergeFollowUp,
   findBannedPhrases, checkDraft, templateDraft, buildDraftPrompt, parseDraftJson, findOutcomeByName,
@@ -354,6 +355,20 @@ chk("transcript prompt keeps the same structure", tp.includes("Thanks for taking
 const tt = templateDraft(withT, "Jack");
 chk("template never dumps raw transcript lines into the email", !/\d{1,2}:\d{2}/.test(tt.body) && !/Jack:/.test(tt.body), tt.body);
 chk("template never drafts from the summary", !tt.body.includes("evaluating NetSuite"), tt.body);
+
+console.log("\nOutlook live response shape");
+{
+  const live = { content: [
+    { type: "text", text: JSON.stringify({ sender: "Jack@wiredcio.com", senderName: "Jack Snellgrove", subject: "solutions follow up", receivedDateTime: "2026-12-15T20:21:49.000Z" }) },
+    { type: "text", text: JSON.stringify({ sender: "Jack@wiredcio.com", senderName: "Jack Snellgrove", subject: "dynamics follow up", receivedDateTime: "2026-12-15T20:17:11.000Z" }) },
+    { type: "text", text: JSON.stringify({ moreResults: true, nextOffset: 2 }) },
+  ] };
+  const items = outlookResultItems(live);
+  chk("one text block per email is read, paging block skipped", items.length === 2 && items[0].subject === "solutions follow up", JSON.stringify(items));
+  const glued = { content: [{ type: "text", text: live.content.map((c) => c.text).join("") }] };
+  chk("objects glued in one block are read", outlookResultItems(glued).length === 2, JSON.stringify(outlookResultItems(glued)));
+  chk("structured payload still wins", outlookResultItems({ payload: [{ subject: "a", sender: "x" }] }).length === 1);
+}
 
 console.log("\nEnding and newest call");
 {

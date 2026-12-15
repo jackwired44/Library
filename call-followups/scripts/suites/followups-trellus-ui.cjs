@@ -44,6 +44,7 @@ const MOCK = () => {
         if (window.__trellusFail) throw { code: 'needs_reauth', message: 'Trellus sign-in expired' };
         if (input.session_id === ID_OK) return { payload: session(ID_OK, 'Info Requested ', [[true, 'Hello.'], [false, 'Hi Nina, it is Jack from the team.'], [true, 'Our month end close takes three weeks in Sage.'], [false, 'Got it.'], [true, 'Send me a Business Central outline and call me after the 15th.']]) };
         if (input.session_id === ID_DIFF) return { content: [{ type: 'text', text: JSON.stringify({ session: { session_id: ID_DIFF, user_log: { disposition: 'Call Back Scheduled' }, turn_data: { texts: ['Hi.', 'Busy, call me Friday.'], is_customers: [false, true], starts: [0, 5] } } }) }] };
+        if (input.session_id === 'ef'.repeat(24)) return { payload: { ...session('ef'.repeat(24), 'Info Requested ', [[false, 'Hi Lena, Jack here.'], [true, 'We are stuck on QuickBooks and want Business Central by March.'], [false, 'Got it.'], [true, 'Send me pricing and call me Tuesday.']]), customerData: { name: 'Lena Quick', title: 'CFO', companyName: 'Quick Co', email: 'lena@quick.co' } } };
         throw { code: 'tool_error', message: 'not found' };
       }
       throw { code: 'tool_error', message: 'unexpected tool ' + tool };
@@ -99,6 +100,27 @@ const drawerText = async (page) => { await page.evaluate(() => document.querySel
   await page.click('.fu-drawer button:has-text("Pull transcript from Trellus"), .fu-drawer button:has-text("Try again")').catch(() => {});
   await sleep(800);
   ok('saved transcript survives a reload', /Full transcript from Trellus/.test(await drawerText(page)));
+
+  // One by one: paste a Trellus link right after a call.
+  await page.reload(); await sleep(1200);
+  await page.evaluate(() => { window.__trellusFail = false; window.__prompts = []; });
+  await page.fill('input[aria-label="Trellus link"]', 'nope');
+  await page.click('form[aria-label="Draft from a Trellus link"] button:has-text("Draft")'); await sleep(200);
+  ok('a bad link is refused with a reason', /doesn't look like a Trellus call link/.test(await page.locator('main').innerText()));
+  await page.fill('input[aria-label="Trellus link"]', 'https://app.trellus.ai/transcripts?id=' + 'ef'.repeat(24));
+  await page.click('form[aria-label="Draft from a Trellus link"] button:has-text("Draft")'); await sleep(1800);
+  {
+    const q = await drawerText(page);
+    const qp = ((await page.evaluate(() => window.__prompts || []))[0]) || '';
+    ok('pasted link pulls that Trellus call and drafts straight away', /QuickBooks/.test(qp) && /CALL TRANSCRIPT/.test(qp) && (await page.locator('textarea[aria-label="Body"]').inputValue()).length > 0, qp.slice(-300));
+    ok('who it was with comes from Trellus: name, company, email', /Lena Quick/.test(q) && /Quick Co/.test(q) && (await page.locator('input[aria-label="To"]').inputValue()) === 'lena@quick.co', q.slice(0, 300));
+    await page.click('button[aria-label="Close"]'); await sleep(300);
+  }
+  await page.fill('input[aria-label="Trellus link"]', 'https://app.trellus.ai/transcripts?id=' + 'ab'.repeat(24));
+  await page.click('button:has-text("Pull calls")'); await sleep(1500);
+  await page.click('form[aria-label="Draft from a Trellus link"] button:has-text("Draft")'); await sleep(900);
+  ok('a link for a call already pulled opens that row', /Nina Test/.test(await drawerText(page)));
+  await page.click('button[aria-label="Close"]'); await sleep(300);
 
   ok('no page errors', errs.length === 0, errs.join(' | '));
   console.log(`\n${pass}/${pass + fail} passed`);

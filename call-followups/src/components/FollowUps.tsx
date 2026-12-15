@@ -47,6 +47,7 @@ import {
   undoApolloAutoSent,
   isColdInfo,
   priorOutlookEmail,
+  newQuickFollowUp,
   canDraftFollowUp,
   buildColdInfoPrompt,
   templateColdInfo,
@@ -73,7 +74,7 @@ import {
   pullCallsSince,
 } from "../lib/apolloCalls";
 import LocalTime from "./LocalTime";
-import { sameDisposition } from "../lib/trellus";
+import { sameDisposition, trellusSessionId } from "../lib/trellus";
 import FollowUpBoard from "./FollowUpBoard";
 import { loadSetting, saveSetting, deleteRow } from "../lib/store";
 import { useNow } from "../lib/useNow";
@@ -306,7 +307,7 @@ export default function FollowUps({ onMarkedSent }: Props) {
         if (userSel !== ALL && resolvedUserId && r.userId !== resolvedUserId) return false;
         if (userSel === ALL && r.userId && !repIds.has(r.userId)) return false;
         if (lastPullKeys && !lastPullKeys.has(r.callId)) return false;
-        if (r.manual) return false;
+        if (r.manual || r.quick) return false;
         // A newer call replaced this one; only keep it if it was handled.
         if (r.supersededBy && !(r.status === "sent" || r.status === "skipped")) return false;
         return true;
@@ -337,6 +338,8 @@ export default function FollowUps({ onMarkedSent }: Props) {
     };
   }, [visible, rows]);
 
+  const [quickLink, setQuickLink] = useState("");
+  const [quickErr, setQuickErr] = useState<string | null>(null);
   function persist(next: FollowUp) {
     setRows((prev) => {
       const i = prev.findIndex((r) => r.callId === next.callId);
@@ -447,6 +450,35 @@ export default function FollowUps({ onMarkedSent }: Props) {
           ✎ Prompt{customPrompt || customColdPrompt ? " (edited)" : ""}
         </button>
       </div>
+
+      <form
+        className="fu-quick"
+        aria-label="Draft from a Trellus link"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const link = quickLink.trim();
+          const id = trellusSessionId(link);
+          if (!id) { setQuickErr("That doesn't look like a Trellus call link. Copy it from Trellus or the Apollo call (…/transcripts?id=…)."); return; }
+          setQuickErr(null);
+          const existing = rows.find((r) => trellusSessionId(r.trellusUrl) === id);
+          if (existing) { setOpenId(existing.callId); setQuickLink(""); return; }
+          const row = newQuickFollowUp(link);
+          persist(row);
+          setOpenId(row.callId);
+          setQuickLink("");
+        }}
+      >
+        <span className="fu-label" style={{ margin: 0 }}>Just off a call?</span>
+        <input
+          className="field"
+          value={quickLink}
+          onChange={(e) => setQuickLink(e.target.value)}
+          placeholder="Paste the Trellus link and press Draft"
+          aria-label="Trellus link"
+        />
+        <button className="btn btn-primary btn-sm" type="submit" disabled={!quickLink.trim()}>Draft</button>
+        {quickErr && <span className="fu-error" role="status">{quickErr}</span>}
+      </form>
 
       <div className="seg fu-tabs" role="tablist" aria-label="View">
         <button className={`seg-btn${tab === "queue" ? " active" : ""}`} role="tab" aria-selected={tab === "queue"} onClick={() => setTab("queue")}>Queue</button>
@@ -564,7 +596,7 @@ export default function FollowUps({ onMarkedSent }: Props) {
               <th>Contact</th>
               <th>Company</th>
               <th>Call</th>
-              <th>Last email</th>
+              <th>Contacted</th>
               <th>Their time</th>
               <th>From the transcript</th>
               <th>Status</th>
@@ -602,24 +634,26 @@ export default function FollowUps({ onMarkedSent }: Props) {
                 </td>
                 <td style={{ whiteSpace: "nowrap" }}>
                   {(() => {
+                    // Jack: "see if who i am reviewing ... has been contacted and show
+                    // if a cold email was sent from an apollo sequence". Two lines:
+                    // the Outlook follow-up, and Apollo sequence emails (cold steps,
+                    // never counted as a follow-up).
                     const t = touches.get(contactKeyOf(r));
-                    const ever = emailedBy(r.emailHistory);
-                    if (!t) {
-                      const seq = (r.emailHistory?.emails || []).filter((e) => e.source === "apollo").length;
-                      if (seq) return <div className="fu-muted" title="Apollo sequence emails are cold steps, not follow-ups">No follow-up sent<div>{seq} sequence email{seq === 1 ? "" : "s"}</div></div>;
-                      return <span className="fu-muted">{r.emailHistory ? "Never emailed" : "None sent"}</span>;
-                    }
-                    const tip = [
-                      t.subject ? `Last subject: ${t.subject}` : "",
-                      ever.length ? `Emailed by: ${ever.map((e) => `${e.by} (${e.count}, ${e.sources.join(" + ")})`).join("; ")}` : "",
-                    ].filter(Boolean).join("\n");
+                    const followUp = t && t.source !== "apollo" ? t : null;
+                    const seq = (r.emailHistory?.emails || []).filter((e) => e.source === "apollo");
+                    const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+                    const checked = !!r.emailHistory;
                     return (
-                      <div title={tip || undefined}>
-                        <div>{new Date(t.at).toLocaleDateString(undefined, { month: "short", day: "numeric" })}{t.by ? ` · ${t.by.split(/\s+/)[0]}` : ""}</div>
-                        <div className="fu-muted">
-                          {daysAgoLabel(t.at, now)}
-                          {t.source === "outlook" ? " · Outlook" : t.source === "apollo" ? " · Apollo" : ""}
-                          {ever.length > 1 ? ` · ${ever.length} people` : t.count > 1 ? ` · ${t.count} sent` : ""}
+                      <div className="fu-contacted">
+                        <div title={followUp?.subject ? `Last subject: ${followUp.subject}` : undefined}>
+                          {followUp
+                            ? <><span className={`status-pill ${Date.parse(followUp.at) >= Date.parse(r.callAt) ? "success" : "neutral"}`}>{Date.parse(followUp.at) >= Date.parse(r.callAt) ? "Followed up" : "Emailed before call"}</span> {followUp.source === "outlook" ? "Outlook · " : ""}{day(followUp.at)} · {daysAgoLabel(followUp.at, now)}{followUp.by ? ` · ${followUp.by.split(/\s+/)[0]}` : ""}{followUp.source === "manual" ? " · marked sent" : ""}</>
+                            : <span className="fu-muted">{checked ? "No follow-up in Outlook" : "Outlook not checked yet"}</span>}
+                        </div>
+                        <div title={seq[0]?.subject ? `Last sequence email: ${seq[0].subject}` : undefined}>
+                          {seq.length
+                            ? <><span className="status-pill info">Apollo sequence</span> {seq.length} cold email{seq.length === 1 ? "" : "s"} · last {day(seq[0].at)}</>
+                            : <span className="fu-muted">{checked ? "No Apollo sequence email" : ""}</span>}
                         </div>
                       </div>
                     );
@@ -906,6 +940,8 @@ function DraftPanel({
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [outlookLink, setOutlookLink] = useState<string | null>(row.outlookWebLink || null);
+  const [to, setTo] = useState(row.email || "");
+  const [who, setWho] = useState({ name: row.name, firstName: row.firstName, company: row.company, title: row.title });
   const started = useRef(false);
 
   // Full transcript + disposition pulled from the Trellus connector.
@@ -918,7 +954,7 @@ function DraftPanel({
   });
   const [txState, setTxState] = useState<"idle" | "loading" | "error">("idle");
   const [txErr, setTxErr] = useState<string | null>(null);
-  const working: FollowUp = { ...row, ...tx, pastedNotes: pasted, draftLength: length, draftExtra: extra.trim() || undefined, emailKind: kind, draftClose: close };
+  const working: FollowUp = { ...row, ...who, email: to.trim(), ...tx, pastedNotes: pasted, draftLength: length, draftExtra: extra.trim() || undefined, emailKind: kind, draftClose: close };
 
   async function pullTranscript(): Promise<FollowUp | null> {
     if (!row.trellusUrl) return null;
@@ -935,10 +971,18 @@ function DraftPanel({
       };
       setTx(next);
       setTxState("idle");
+      // A pasted link starts with nobody attached: take who it was with from Trellus.
+      let whoNext = who;
+      if (call.customer && !who.name) {
+        whoNext = { name: call.customer.name, firstName: call.customer.name.split(/\s+/)[0] || "", company: call.customer.company || who.company, title: call.customer.title || who.title };
+        setWho(whoNext);
+        if (!to && call.customer.email) setTo(call.customer.email);
+      }
       if (!call.hasTranscript) setTxErr("No transcript in Trellus for this call. Nothing is drafted from the call; switch to Cold email to try to reach them.");
       else if (!/^(?:\[\d{2}:\d{2}\] )?PROSPECT:/m.test(call.transcript)) setTxErr("Trellus has this call, but the prospect never spoke (voicemail or no answer). Drafting it as a cold email.");
-      onSave({ ...row, pastedNotes: pasted, draftLength: length, draftExtra: extra.trim() || undefined, emailKind: kind, ...next });
-      return { ...working, ...next };
+      const email = to || call.customer?.email || "";
+      onSave({ ...row, ...whoNext, email, pastedNotes: pasted, draftLength: length, draftExtra: extra.trim() || undefined, emailKind: kind, ...next });
+      return { ...working, ...whoNext, email, ...next };
     } catch (e) {
       setTxState("error");
       setTxErr(String((e as Error)?.message || e));
@@ -954,7 +998,7 @@ function DraftPanel({
   const check = body ? checkDraft(subject, body, working) : null;
 
   function commit(patch: Partial<FollowUp>) {
-    onSave({ ...row, ...tx, pastedNotes: pasted, draftLength: length, draftExtra: extra.trim() || undefined, emailKind: kind, draftClose: close, draftEvidence: evidence, draftSubject: subject, draftBody: body, draftSource: source, ...patch });
+    onSave({ ...row, ...who, email: to.trim(), ...tx, pastedNotes: pasted, draftLength: length, draftExtra: extra.trim() || undefined, emailKind: kind, draftClose: close, draftEvidence: evidence, draftSubject: subject, draftBody: body, draftSource: source, ...patch });
   }
 
   async function generate(mode: "ai" | "template", override?: FollowUp) {
@@ -1026,6 +1070,11 @@ function DraftPanel({
     setAppliedSettings(`${length}|${close}`);
     onSave({
       ...row,
+      name: w.name,
+      firstName: w.firstName,
+      company: w.company,
+      title: w.title,
+      email: w.email,
       trellusTranscript: w.trellusTranscript,
       trellusDisposition: w.trellusDisposition,
       trellusDispositionSource: w.trellusDispositionSource,
@@ -1069,7 +1118,7 @@ function DraftPanel({
     setErr(null);
     setMsg(null);
     try {
-      const res = await createOutlookDraft({ to: row.email, subject, body: normalizeBody(body) });
+      const res = await createOutlookDraft({ to: to.trim(), subject, body: normalizeBody(body) });
       setOutlookLink(res.webLink);
       commit({ outlookDraftId: res.id || undefined, outlookWebLink: res.webLink || undefined, status: row.status === "new" ? "drafted" : row.status, draftedAt: new Date().toISOString() });
       setMsg("Draft is in your Outlook Drafts folder. Review and send it from Outlook.");
@@ -1082,7 +1131,7 @@ function DraftPanel({
 
   async function copy(what: "all" | "to" | "subject" | "body" = "all") {
     const text =
-      what === "to" ? row.email || "" :
+      what === "to" ? to.trim() :
       what === "subject" ? subject :
       what === "body" ? normalizeBody(body) :
       `Subject: ${subject}\n\n${normalizeBody(body)}`;
@@ -1101,7 +1150,7 @@ function DraftPanel({
         <header className="fu-drawer-head">
           <div>
             <div className="fu-step-kicker"><span className="fu-step-num fu-step-num-sm" aria-hidden="true">3</span> Draft and copy</div>
-            <div style={{ fontWeight: 700 }}>{row.name || "Unknown contact"}</div>
+            <div style={{ fontWeight: 700 }}>{who.name || (row.quick ? "Call from a Trellus link" : "Unknown contact")}</div>
             <div className="fu-muted">
               {[row.title, row.company].filter(Boolean).join(" · ")} · {fmtCall(row.callAt)}
             </div>
@@ -1114,9 +1163,9 @@ function DraftPanel({
           <div className="fu-copyrow">
             <label className="fu-label">
               To
-              <input className="field" value={row.email || ""} readOnly placeholder="No email on file" aria-label="To" />
+              <input className="field" value={to} onChange={(e) => setTo(e.target.value)} onBlur={() => commit({})} readOnly={!!row.email && !row.quick} placeholder="No email on file, type it here" aria-label="To" />
             </label>
-            <button className="btn btn-secondary btn-sm" onClick={() => copy("to")} disabled={!row.email} aria-label="Copy email address">Copy</button>
+            <button className="btn btn-secondary btn-sm" onClick={() => copy("to")} disabled={!to.trim()} aria-label="Copy email address">Copy</button>
           </div>
           <div className="fu-copyrow">
             <label className="fu-label">

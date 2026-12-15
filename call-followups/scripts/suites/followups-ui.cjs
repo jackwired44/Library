@@ -44,7 +44,7 @@ const MOCK = () => {
     },
     async callTool(server, tool, input) {
       window.__calls.push({ server, tool, input });
-      if (tool === 'get_granted_scopes') return { payload: { grantedScopes: ['Mail.Read', 'Mail.ReadWrite', 'User.Read'] } };
+      if (tool === 'get_granted_scopes') return { content: [{ type: 'text', text: JSON.stringify({ grantedScopes: ['Mail.Read', 'Mail.ReadWrite', 'User.Read'] }) }] };
       if (tool === 'trellus_bootstrap') return { payload: { timezone: 'America/Chicago' } };
       if (tool === 'apollo_users_api_profile') return { payload: { id: window.__profileId || '68bf4ba5f68a0600194acd11', first_name: window.__profileId ? 'Pat' : 'Jack', last_name: 'Test' } };
       if (tool === 'apollo_users_search') return { payload: { pagination: { total_pages: 1 }, users: [{ id: '68bf4ba5f68a0600194acd11', name: 'Jack Test' }, { id: 'u-carly', name: 'Carly Test' }] } };
@@ -60,7 +60,7 @@ const MOCK = () => {
       }
       if (tool === 'outlook_email_search') {
         // Priya got an email from Jack's Outlook three days before her call.
-        if (input.recipient === 'priya@cedar.io') return { payload: [{ subject: 'cedar intro', sender: 'jack@example.com', senderName: 'Jack Test', sentDateTime: iso(100) }] };
+        if (input.recipient === 'priya@cedar.io') return { content: [{ type: 'text', text: JSON.stringify({ subject: 'cedar intro', sender: 'jack@example.com', senderName: 'Jack Test', receivedDateTime: iso(100) }) }, { type: 'text', text: JSON.stringify({ moreResults: false }) }] };
         return { payload: [] };
       }
       if (tool === 'outlook_create_draft') return { payload: { id: 'draft-1', webLink: 'https://outlook.office.com/mail/drafts/id/draft-1' } };
@@ -92,7 +92,10 @@ const drawerText = async (page) => { await page.evaluate(() => document.querySel
   ok('three steps are laid out', /Pick the calls/.test(t) && /Choose who to email/.test(t) && /Click Draft on a row/.test(t), JSON.stringify(t.slice(0, 700)));
   {
     const conns = await page.locator('aside[aria-label="Connection health"]').innerText();
-    ok('connection agent: Apollo and Outlook healthy, Trellus not set up with the fix', /Apollo\s*Healthy/.test(conns) && /Outlook\s*Healthy/.test(conns) && /Trellus\s*Not set up/.test(conns) && /Add custom connector/.test(conns), conns);
+    ok('connection agent: Apollo and Outlook healthy, Trellus not set up', /Apollo\s*Healthy/.test(conns) && /Outlook\s*Healthy/.test(conns) && /Trellus\s*Not set up/.test(conns) && /1 needs attention/.test(conns), conns);
+    await page.click('.fu-conns-head'); await sleep(200);
+    ok('expanding the agent shows the exact fix', /Add custom connector/.test(await page.locator('aside[aria-label="Connection health"]').innerText()));
+    await page.click('.fu-conns-head'); await sleep(200);
   }
   ok('defaults to Last 7 days', await page.locator('[aria-label="Date range"] .seg-btn.active').innerText() === 'Last 7 days');
 
@@ -124,7 +127,7 @@ const drawerText = async (page) => { await page.evaluate(() => document.querySel
   await sleep(800);
   t = await page.locator('main').innerText();
   ok('email history checked after the pull', /Checked Apollo and Outlook for 2 contacts/.test(t), t.slice(0, 700));
-  ok('Priya shows Jack emailed her from Outlook before', /Outlook/.test(await page.locator('tr', { hasText: 'Priya Shah' }).innerText()));
+  ok('Priya shows Jack emailed her from Outlook before the call', /Emailed before call/.test(await page.locator('tr', { hasText: 'Priya Shah' }).innerText()) && /Outlook/.test(await page.locator('tr', { hasText: 'Priya Shah' }).innerText()));
   ok('an email before the call does not mark it sent', /Priya Shah/.test(await page.locator('.table-card').first().innerText()));
   ok('history lookups use contact id and email', await page.evaluate(() => window.__calls.some((c) => c.tool === 'apollo_contacts_activity_history' && c.input.contact_id === 'p1') && window.__calls.some((c) => c.tool === 'outlook_email_search' && c.input.recipient === 'priya@cedar.io')));
 
@@ -265,7 +268,9 @@ const drawerText = async (page) => { await page.evaluate(() => document.querySel
   ok('undo offered after marking sent', /Marked Priya Shah as sent/.test(t));
   {
     const dr = await page.locator('tr', { hasText: 'Dana Reed' }).innerText();
-    ok('Apollo sequence email is not a follow-up: Dana reads No follow-up sent, 1 sequence email', /No follow-up sent/.test(dr) && /1 sequence email/.test(dr), dr);
+    ok('Contacted column: Dana has no Outlook follow-up, and her Apollo sequence cold email shows on its own line', /No follow-up in Outlook/.test(dr) && /Apollo sequence/.test(dr) && /1 cold email/.test(dr), dr);
+    const pr = await page.evaluate(() => document.querySelector('th') && [...document.querySelectorAll('th')].map((x) => x.textContent).join('|'));
+    ok('column is called Contacted', /Contacted/.test(pr), pr);
   }
 
   // Persistence across reload

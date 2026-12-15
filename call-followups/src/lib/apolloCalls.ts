@@ -154,7 +154,7 @@ export async function loadEmailHistory(
       if (!h) out.errors.push("Outlook search isn't granted to this page.");
       else {
         const res = await mcp.callTool(h.server, h.tool, { recipient: email, limit: 25 });
-        for (const m of outlookItems(res?.payload)) {
+        for (const m of outlookResultItems(res)) {
           const at = (m.sentDateTime || m.receivedDateTime) as string | undefined;
           const sender = String(m.sender || "").toLowerCase();
           if (!at || !sender || sender === email.toLowerCase()) continue; // their own emails aren't ours
@@ -171,6 +171,28 @@ export async function loadEmailHistory(
 
 // Outlook search results arrive as an array, a wrapped list, or (one hit)
 // a single message object. Read all three.
+// The live Microsoft 365 connector answers with one JSON text block per
+// email (seen Dec 15, 2026: {"sender","senderName","subject",
+// "receivedDateTime"} blocks, then a paging block). Read the structured
+// payload when there is one, else every text block.
+export function outlookResultItems(res: unknown): Record<string, unknown>[] {
+  const r = (res || {}) as { payload?: unknown; structuredContent?: unknown; content?: unknown };
+  const fromPayload = outlookItems(r.payload ?? r.structuredContent);
+  if (fromPayload.length) return fromPayload;
+  const out: Record<string, unknown>[] = [];
+  const blocks = Array.isArray(r.content) ? r.content : [];
+  for (const b of blocks) {
+    const text = b && typeof b === "object" ? (b as { text?: unknown }).text : null;
+    if (typeof text !== "string") continue;
+    out.push(...outlookItems(text));
+    // Several objects glued in one block: split on "}{".
+    if (!outlookItems(text).length && /\}\s*\{/.test(text)) {
+      for (const part of text.replace(/\}\s*\{/g, "}\u0000{").split("\u0000")) out.push(...outlookItems(part));
+    }
+  }
+  return out;
+}
+
 export function outlookItems(payload: unknown): Record<string, unknown>[] {
   let p: unknown = payload;
   if (typeof p === "string") { try { p = JSON.parse(p); } catch { return []; } }
@@ -495,6 +517,20 @@ const fixFor = (code: string | undefined, name: string, missing: string): string
   return undefined;
 };
 
+// Structured payload when present, else the first JSON object in the text
+// blocks (Microsoft 365 answers get_granted_scopes as JSON text).
+function replyObject(r: unknown): Record<string, unknown> {
+  const fromPayload = payloadOf(r as { payload?: unknown });
+  if (Object.keys(fromPayload).length) return fromPayload;
+  const blocks = Array.isArray((r as { content?: unknown })?.content) ? ((r as { content: unknown[] }).content) : [];
+  for (const b of blocks) {
+    const t = b && typeof b === "object" ? (b as { text?: unknown }).text : null;
+    if (typeof t !== "string") continue;
+    try { const o = JSON.parse(t); if (o && typeof o === "object") return o as Record<string, unknown>; } catch { /* next */ }
+  }
+  return {};
+}
+
 export async function checkConnectionHealth(): Promise<ConnHealth[]> {
   const now = () => new Date().toISOString();
   const mcp = await getMcp();
@@ -515,7 +551,7 @@ export async function checkConnectionHealth(): Promise<ConnHealth[]> {
       const started = Date.now();
       try {
         const r = await mcp.callTool(s.server, p.tool, p.args);
-        const out = p.read(payloadOf(r as { payload?: unknown }));
+        const out = p.read(replyObject(r));
         return { name: p.name, state: out.ok ? "ok" : "broken", detail: out.detail, fix: out.fix, ms: Date.now() - started, checkedAt: now() };
       } catch (err) {
         const code = (err as { code?: string })?.code;

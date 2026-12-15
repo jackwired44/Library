@@ -93,7 +93,7 @@ export default function App() {
         <aside className={`fu-conns${openConn ? " open" : ""}`} aria-label="Connection health">
           <button className="fu-conns-head" onClick={() => setOpenConn((v) => !v)} aria-expanded={openConn}>
             <span className="fu-conn-name">Connections</span>
-            <span className="fu-conn-detail">{checking && !conns ? "Checking…" : bad ? `${bad} need${bad === 1 ? "s" : ""} attention` : "All healthy"}</span>
+            <span className="fu-conn-detail">{checking && !conns ? "Checking…" : bad ? `${bad} need${bad === 1 ? "s" : ""} attention · ${openConn ? "hide" : "see fix"}` : "All healthy"}</span>
           </button>
           {(conns || []).map((c) => (
             <div key={c.name} className="fu-conn-block">
@@ -105,7 +105,7 @@ export default function App() {
                   {c.ms != null && c.state === "ok" ? ` · ${c.ms} ms` : ""}
                 </span>
               </div>
-              {(openConn || c.state !== "ok") && (
+              {openConn && (
                 <div className="fu-conn-more">
                   <div>{c.detail}</div>
                   {c.fix && <div className="fu-conn-fix">Fix: {c.fix}</div>}
