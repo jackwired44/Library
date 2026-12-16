@@ -51,7 +51,7 @@ const MOCK = () => {
     },
   };
   const sample = async () => ({ text: '', truncated: false });
-  sample.json = async (prompt) => { window.__prompts = (window.__prompts || []).concat(prompt); return { subject: 'business central follow up', body: 'Hi Nina,\n\nThanks for taking the time to talk today. It sounded like month end close is the sticking point.\n\nFor next steps, I will send the outline and call after the 15th.\n\nJack' }; };
+  sample.json = async (prompt) => { if (/next_follow_up/.test(prompt)) return { next_follow_up: null, details: [] }; window.__prompts = (window.__prompts || []).concat(prompt); return { subject: 'business central follow up', body: 'Hi Nina,\n\nThanks for taking the time to talk today. It sounded like month end close is the sticking point.\n\nFor next steps, I will send the outline and call after the 15th.\n\nJack' }; };
   window.claude = { use: async (n) => (n === 'mcp' ? mcp : n === 'sample' ? sample : null) };
 };
 

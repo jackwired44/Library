@@ -58,6 +58,11 @@ const MOCK = () => {
         if (input.contact_id === 'p1') return { payload: { contact_id: 'p1', activities: [{ id: 'm1', type: 'emailer_message', user_id: 'u-carly', subject: 'quick intro', completed_at: iso(240) }] } };
         return { payload: { contact_id: input.contact_id, activities: [] } };
       }
+      if (tool === 'outlook_email_search' && input.sender) {
+        // Dana's reply, once the test says she wrote back.
+        if (input.sender === 'dana@acmemfg.com' && window.__danaReplied) return { content: [{ type: 'text', text: JSON.stringify({ id: 'm-dana-re', subject: 'RE: business central next steps', sender: 'dana@acmemfg.com', senderName: 'Dana Reed', receivedDateTime: iso(0.2), summary: 'Thanks Jack. Our NetSuite demo wraps up January 11, so circle back after January 11 and we can compare.', webLink: 'https://outlook.office365.com/owa/?ItemID=DANARE' }) }] };
+        return { payload: [] };
+      }
       if (tool === 'outlook_email_search') {
         // Priya got an email from Jack's Outlook three days before her call.
         // Dana's follow-up shows up in Outlook once the test says it was sent.
@@ -71,6 +76,17 @@ const MOCK = () => {
   };
   const sample = async () => ({ text: '', truncated: false });
   sample.json = async (prompt) => {
+    if (/next_follow_up/.test(prompt)) {
+      window.__detailPrompts = (window.__detailPrompts || 0) + 1;
+      if (/Dana Reed/.test(prompt) && /kind="reply"/.test(prompt)) return {
+        next_follow_up: { date: '2027-01-12', source: 'reply', quote: 'circle back after January 11' },
+        details: [
+          { date: '2027-01-11', what: 'NetSuite demo wraps up', source: 'reply', quote: 'Our NetSuite demo wraps up January 11' },
+          { date: null, what: 'Made up detail', source: 'call', quote: 'we will sign a contract tomorrow for sure' },
+        ],
+      };
+      return { next_follow_up: null, details: [] };
+    }
     window.__prompt = prompt;
     return { subject: 'Business Central Next Steps', body: 'Hi Dana,\n\nThanks for taking the time to talk yesterday. It sounded like SL is what makes inventory reporting harder than it needs to be, and you are comparing NetSuite and Business Central.\n\nFor next steps, we agreed to reconnect once your NetSuite demo wraps so we can compare notes.\n\nJack' };
   };
@@ -129,7 +145,7 @@ const drawerText = async (page) => { await page.evaluate(() => document.querySel
   ok('recording link present', await page.locator('a:has-text("Recording ↗")').count() === 2);
   {
     const th = (await page.locator('.fu-table thead').innerText()).replace(/\s+/g, ' ');
-    ok('columns: contact, call, emailed before, follow-up date, call link, email', /Contact Call Emailed before Said I'd follow up Call link Email/i.test(th) && !/Their time|From the transcript/i.test(th), th);
+    ok('columns: contact, call, emailed before, follow-up date, call link, email', /Contact Call Emailed before Said I'd follow up Dates & details Call link Email/i.test(th) && !/Their time|From the transcript/i.test(th), th);
   }
   {
     const owe = await page.locator('.fu-table').innerText();
@@ -145,8 +161,15 @@ const drawerText = async (page) => { await page.evaluate(() => document.querySel
   ok('Dana shows the earlier Apollo email', /Apollo/.test(await page.locator('tr[aria-label="Dana Reed"]').innerText()));
   ok('an email before the call does not mark it sent', /Priya Shah/.test(await page.locator('.fu-table').innerText()));
   // Follow-up date promised on the call, and pasting a different call link.
+  {
+    const dana = await page.locator('tr[aria-label="Dana Reed"]').innerText();
+    const date = await page.locator('tr[aria-label="Dana Reed"] input[aria-label="Said I\'d follow up by"]').inputValue();
+    const time = await page.locator('tr[aria-label="Dana Reed"] input[aria-label="Follow up by time"]').inputValue();
+    const want = await page.evaluate(() => { const r = (window.__calls || []).length; return r; });
+    ok('follow-up date fills itself in: 1 hour after the call', /^\d{4}-\d{2}-\d{2}$/.test(date) && /^\d{2}:\d{2}$/.test(time) && /1 hour after the call/.test(dana) && want >= 0, `${date} ${time} ${dana}`);
+  }
   await page.locator('tr[aria-label="Dana Reed"] input[aria-label="Said I\'d follow up by"]').fill('2020-01-02'); await sleep(300);
-  ok('a past follow-up date shows Due', /Due/.test(await page.locator('tr[aria-label="Dana Reed"]').innerText()));
+  ok('a past follow-up date shows Overdue', /Overdue/.test(await page.locator('tr[aria-label="Dana Reed"]').innerText()));
   await page.locator('tr[aria-label="Priya Shah"] button:has-text("Change")').click(); await sleep(150);
   await page.locator('tr[aria-label="Priya Shah"] input[aria-label="Trellus link"]').fill('not a link');
   await page.locator('tr[aria-label="Priya Shah"] input[aria-label="Trellus link"]').press('Enter'); await sleep(200);
@@ -319,6 +342,21 @@ const drawerText = async (page) => { await page.evaluate(() => document.querySel
     const href = await page.locator('tr[aria-label="Dana Reed"] a:has-text("Open in Outlook")').getAttribute('href').catch(() => null);
     ok('Find in Outlook links the sent email', href === 'https://outlook.office365.com/owa/?ItemID=DANA1', String(href));
   }
+  // Dana writes back with a date: the next follow-up and the key dates come
+  // from her reply, and a detail not in any source is dropped.
+  await page.evaluate(() => { window.__danaReplied = true; });
+  await page.click('button:has-text("Check emails")'); await sleep(1500);
+  {
+    const row = await page.locator('tr[aria-label="Dana Reed"]').innerText();
+    const next = await page.locator('tr[aria-label="Dana Reed"] input[aria-label="Next follow-up"]').inputValue();
+    ok('next follow-up set from their reply', next === '2027-01-12' && /Their reply/.test(row) && /circle back after January 11/.test(row), `${next} | ${row}`);
+    ok('key dates listed with their source', /NetSuite demo wraps up/.test(row) && /Jan 11/.test(row), row);
+    ok('a detail not found in any source is dropped', !/Made up detail/.test(row), row);
+  }
+  await page.locator('tr[aria-label="Dana Reed"] input[aria-label="Next follow-up"]').fill('2027-02-01'); await sleep(300);
+  ok('setting it by hand marks it Set by you', /Set by you/.test(await page.locator('tr[aria-label="Dana Reed"]').innerText()));
+  await page.locator('tr[aria-label="Dana Reed"] button:has-text("Read again")').click(); await sleep(1000);
+  ok('a hand-set next follow-up is not replaced on a re-read', (await page.locator('tr[aria-label="Dana Reed"] input[aria-label="Next follow-up"]').inputValue()) === '2027-02-01');
   // Same people, board layout.
   await page.click('[aria-label="Layout"] button:has-text("Board")'); await sleep(300);
   {
@@ -337,6 +375,7 @@ const drawerText = async (page) => { await page.evaluate(() => document.querySel
   ok('history search narrows by company', /Priya Shah/.test(log) && !/Dana Reed/.test(log), log.slice(0, 300));
   await page.reload(); await sleep(1400);
   await page.click('button:has-text("Follow-up history")'); await sleep(300);
+  ok('history shows the next follow-up', /Next: .*Feb 1/.test(await page.locator('.fu-history').innerText()));
   ok('history survives reload', /Follow-up history \(2\)/.test(await page.locator('.fu-history').innerText()) && (await page.locator('.fu-history a:has-text("Open in Outlook")').count()) === 1);
   await page.click('[aria-label="Date range"] .seg-btn:has-text("Last 7 days")'); await sleep(200);
   ok('disposition choice survives reload', /^Info Requested/.test(await page.locator('button[aria-label="Dispositions"]').innerText()));

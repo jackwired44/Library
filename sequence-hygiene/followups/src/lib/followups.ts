@@ -304,6 +304,19 @@ export interface FollowUp {
   boardNote?: string;
   // The date the rep told them they'd follow up by (YYYY-MM-DD, local).
   followUpBy?: string;
+  // The time on that date (HH:MM, local). Unset = the default: one hour
+  // after the call ended (Jack: "by end of day within the hour of
+  // concluding the call").
+  followUpByTime?: string;
+  // After the follow-up goes out: the next time to reach out, as agreed in
+  // the call, the sent email or their reply, or set by hand.
+  nextFollowUpAt?: string; // YYYY-MM-DD, local
+  nextFollowUpSource?: DetailSource | "manual";
+  nextFollowUpQuote?: string;
+  // Important dates and details, each with the exact words it came from.
+  keyDetails?: KeyDetail[];
+  detailsSig?: string; // what the details were read from, to re-read on change
+  detailsReadAt?: string;
   // A Trellus link the rep pasted onto this call. Wins over the link in the
   // Apollo call note and survives later pulls.
   trellusUrlManual?: string;
@@ -363,7 +376,25 @@ export interface PastEmail {
 export interface EmailHistory {
   checkedAt: string;
   emails: PastEmail[]; // newest first
+  // Emails FROM them (their replies), newest first. Kept apart from
+  // `emails`, which is only what the team sent.
+  replies?: PastEmail[];
   errors: string[];
+}
+
+export type DetailSource = "call" | "sent" | "reply";
+export const DETAIL_SOURCE_LABEL: Record<DetailSource | "manual", string> = {
+  call: "Call",
+  sent: "Your email",
+  reply: "Their reply",
+  manual: "Set by you",
+};
+
+export interface KeyDetail {
+  date?: string; // YYYY-MM-DD when the detail is a date
+  what: string; // short plain label
+  quote: string; // their exact words
+  source: DetailSource;
 }
 
 export function toFollowUp(call: ApolloCall, count: number, facets: CallOutcomeFacet[]): FollowUp {
@@ -396,7 +427,8 @@ export function toFollowUp(call: ApolloCall, count: number, facets: CallOutcomeF
 const STICKY: (keyof FollowUp)[] = [
   "status", "pastedNotes", "draftSubject", "draftBody", "draftSource", "draftBasis", "draftEvidence", "emailKind", "draftClose",
   "draftedAt", "outlookDraftId", "outlookWebLink", "sentAt", "sentSubject", "sentVia", "sentWebLink", "sentSummary", "emailHistory",
-  "boardStage", "nextTouchAt", "boardNote", "manual", "followUpBy", "trellusUrlManual",
+  "boardStage", "nextTouchAt", "boardNote", "manual", "followUpBy", "followUpByTime", "trellusUrlManual",
+  "nextFollowUpAt", "nextFollowUpSource", "nextFollowUpQuote", "keyDetails", "detailsSig", "detailsReadAt",
   "draftLength", "draftExtra",
   "trellusTranscript", "trellusDisposition", "trellusDispositionSource", "trellusTalkSeconds", "trellusFetchedAt",
 ];
@@ -1293,4 +1325,176 @@ export function lastEmailsBySource(r: FollowUp): { outlook: PastEmail | null; ap
   const o = all.filter((e) => e.source === "outlook");
   const a = all.filter((e) => e.source === "apollo");
   return { outlook: o[0] || null, apollo: a[0] || null, outlookCount: o.length, apolloCount: a.length };
+}
+
+/* ------------------------------------------------------------------ */
+/* When the follow-up is due                                           */
+/* ------------------------------------------------------------------ */
+
+const pad2 = (n: number) => String(n).padStart(2, "0");
+export const localDateKey = (d: Date) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+export const localTimeKey = (d: Date) => `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+
+// The default promise: one hour after the call ended, the same day. The end
+// is the start plus the talk time when Trellus gave it. Never later than the
+// end of the call's own day (Jack: "by end of day within the hour of
+// concluding the call").
+export function defaultFollowUpDue(r: FollowUp): Date | null {
+  const start = Date.parse(r.callAt);
+  if (!Number.isFinite(start)) return null;
+  const end = start + Math.max(0, r.trellusTalkSeconds || 0) * 1000;
+  const due = new Date(end + 3600000);
+  const eod = new Date(start);
+  eod.setHours(23, 59, 0, 0);
+  return due > eod ? eod : due;
+}
+
+// The follow-up due moment: what the rep set, else the default above.
+export function followUpDueOf(r: FollowUp): { at: Date; date: string; time: string; auto: boolean } | null {
+  const def = defaultFollowUpDue(r);
+  if (!r.followUpBy && !r.followUpByTime) {
+    if (!def) return null;
+    return { at: def, date: localDateKey(def), time: localTimeKey(def), auto: true };
+  }
+  const date = r.followUpBy || (def ? localDateKey(def) : "");
+  const time = r.followUpByTime || (def ? localTimeKey(def) : "17:00");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
+  const at = new Date(`${date}T${/^\d{2}:\d{2}$/.test(time) ? time : "17:00"}:00`);
+  if (isNaN(at.getTime())) return null;
+  return { at, date, time, auto: false };
+}
+
+// Owed and past the promised moment.
+export function followUpOverdue(r: FollowUp, now: Date = new Date()): boolean {
+  if (r.status === "sent" || r.status === "skipped") return false;
+  const d = followUpDueOf(r);
+  return !!d && now.getTime() >= d.at.getTime();
+}
+
+// The next follow-up (after one went out) is due today or earlier.
+export function nextFollowUpDue(r: FollowUp, now: Date = new Date()): boolean {
+  return r.status === "sent" && !!r.nextFollowUpAt && r.nextFollowUpAt <= localDateKey(now);
+}
+
+/* ------------------------------------------------------------------ */
+/* Next follow-up and key details, read from the call and the emails   */
+/* ------------------------------------------------------------------ */
+
+export interface DetailSourceText {
+  source: DetailSource;
+  at: string; // the moment it was said or sent, for relative dates
+  text: string;
+}
+
+const MAX_DETAIL_SOURCE_CHARS = 30000;
+
+// What can be read for this row: the call transcript (or notes), the email
+// that went out, and their replies since the call.
+export function detailSources(r: FollowUp): DetailSourceText[] {
+  const out: DetailSourceText[] = [];
+  const call = (r.trellusTranscript || "").trim() || draftSource(r);
+  if (call) out.push({ source: "call", at: r.callAt, text: call.slice(0, MAX_DETAIL_SOURCE_CHARS) });
+  if (r.status === "sent") {
+    const sent = [r.sentSubject || r.draftSubject, r.draftBody || r.sentSummary].filter(Boolean).join("\n").trim();
+    if (sent) out.push({ source: "sent", at: r.sentAt || r.callAt, text: sent.slice(0, 6000) });
+  }
+  const callMs = Date.parse(r.callAt);
+  for (const e of r.emailHistory?.replies || []) {
+    if (Number.isFinite(callMs) && Date.parse(e.at) < callMs) continue;
+    const text = [e.subject, e.summary].filter(Boolean).join("\n").trim();
+    if (text) out.push({ source: "reply", at: e.at, text: text.slice(0, 6000) });
+  }
+  return out;
+}
+
+// A cheap fingerprint of what the details were read from. A new reply, a
+// send or a transcript changes it, so the details are read again.
+export function detailsSignature(r: FollowUp): string {
+  const parts = detailSources(r).map((s) => `${s.source}:${s.at}:${s.text.length}`);
+  return parts.join("|");
+}
+
+// Read again only when there is something to read and it changed.
+export const needsDetailsRead = (r: FollowUp) => {
+  if (r.status === "skipped") return false;
+  const sig = detailsSignature(r);
+  return !!sig && sig !== r.detailsSig;
+};
+
+const dayOf = (iso: string) => {
+  const d = new Date(iso);
+  return isNaN(d.getTime()) ? "unknown" : `${localDateKey(d)} (${d.toLocaleDateString("en-US", { weekday: "long" })})`;
+};
+
+export function buildDetailsPrompt(r: FollowUp, sources: DetailSourceText[]): string {
+  const blocks = sources
+    .map((s, i) => `<source id="${i + 1}" kind="${s.source}" date="${dayOf(s.at)}">\n${s.text}\n</source>`)
+    .join("\n\n");
+  return [
+    `You are reading a sales follow-up record for ${r.name || "a prospect"}${r.company ? ` at ${r.company}` : ""}.`,
+    "Sources: kind=call is the call transcript or notes, kind=sent is the follow-up email we sent, kind=reply is an email they sent us.",
+    "",
+    "Return JSON only, in this shape:",
+    '{"next_follow_up": {"date": "YYYY-MM-DD", "source": "call|sent|reply", "quote": "..."} or null,',
+    ' "details": [{"date": "YYYY-MM-DD or null", "what": "...", "source": "call|sent|reply", "quote": "..."}]}',
+    "",
+    "Rules:",
+    "- Use only what a source says outright. Never guess or infer a date or a fact.",
+    "- Every quote is copied word for word from that source, 3 to 25 words.",
+    "- Resolve relative dates (\"next Tuesday\", \"after the 1st\", \"end of the month\") against that source's date. If a date can't be pinned to one day, use the first day it could mean.",
+    "- next_follow_up: the next time we agreed to reach out, or they asked us to. If several sources set one, the newest source wins (reply over sent over call). null if none is stated.",
+    "- details: up to 8 items worth remembering: dates (meetings, renewals, contract end, go-live, budget timing, holidays or time off), who decides or who else is involved, what they asked for, current systems or providers, and counts they gave. Skip greetings and small talk.",
+    "- what: a short plain label, under 10 words, no dashes.",
+    "",
+    blocks,
+  ].join("\n");
+}
+
+const normForMatch = (s: string) => s.toLowerCase().replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[^a-z0-9']+/g, " ").trim();
+const SOURCES: DetailSource[] = ["call", "sent", "reply"];
+
+// Keep only what the sources really say: a quote that isn't found word for
+// word in a source of that kind is dropped, with its date.
+export function parseDetails(raw: unknown, sources: DetailSourceText[]): { next: { date: string; source: DetailSource; quote: string } | null; details: KeyDetail[] } {
+  const obj = (typeof raw === "string" ? safeJson(raw) : raw) as Record<string, unknown> | null;
+  const out = { next: null as { date: string; source: DetailSource; quote: string } | null, details: [] as KeyDetail[] };
+  if (!obj || typeof obj !== "object") return out;
+  const textFor = (src: DetailSource) => sources.filter((s) => s.source === src).map((s) => normForMatch(s.text)).join(" \n ");
+  const verified = (src: unknown, quote: unknown): src is DetailSource => {
+    if (typeof quote !== "string" || !SOURCES.includes(src as DetailSource)) return false;
+    const q = normForMatch(quote);
+    return q.split(" ").length >= 2 && textFor(src as DetailSource).includes(q);
+  };
+  const isDate = (d: unknown): d is string => typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d) && !isNaN(new Date(`${d}T12:00:00`).getTime());
+  const n = obj.next_follow_up as Record<string, unknown> | null | undefined;
+  if (n && isDate(n.date) && verified(n.source, n.quote)) out.next = { date: n.date, source: n.source as DetailSource, quote: String(n.quote).trim() };
+  const list = Array.isArray(obj.details) ? obj.details : [];
+  const seen = new Set<string>();
+  for (const d of list as Record<string, unknown>[]) {
+    if (!d || typeof d.what !== "string" || !d.what.trim() || !verified(d.source, d.quote)) continue;
+    const key = normForMatch(String(d.quote));
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.details.push({ what: stripDashes(d.what.trim()).slice(0, 80), quote: String(d.quote).trim(), source: d.source as DetailSource, ...(isDate(d.date) ? { date: d.date } : {}) });
+    if (out.details.length >= 8) break;
+  }
+  out.details.sort((a, b) => (a.date || "9999").localeCompare(b.date || "9999"));
+  return out;
+}
+
+function safeJson(s: string): unknown {
+  const m = s.match(/\{[\s\S]*\}/);
+  if (!m) return null;
+  try { return JSON.parse(m[0]); } catch { return null; }
+}
+
+// Apply a read. A next follow-up the rep set by hand is never replaced.
+export function applyDetails(r: FollowUp, read: ReturnType<typeof parseDetails>, sig: string, at: Date = new Date()): FollowUp {
+  const next: FollowUp = { ...r, keyDetails: read.details, detailsSig: sig, detailsReadAt: at.toISOString() };
+  if (r.nextFollowUpSource !== "manual" && read.next && r.status === "sent") {
+    next.nextFollowUpAt = read.next.date;
+    next.nextFollowUpSource = read.next.source;
+    next.nextFollowUpQuote = read.next.quote;
+  }
+  return next;
 }

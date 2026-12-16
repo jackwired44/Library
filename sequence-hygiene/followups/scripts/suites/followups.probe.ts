@@ -1,6 +1,7 @@
 import { parseTrellusSession, trellusSessionId, sameDisposition } from "../../src/lib/trellus";
 import { spokeOnCall, newestCallByContact, closeInstruction, priorOutlookEmail } from "../../src/lib/followups";
 import { outlookResultItems } from "../../src/lib/apolloCalls";
+import { defaultFollowUpDue, followUpDueOf, followUpOverdue, parseDetails, applyDetails, detailSources, needsDetailsRead, detailsSignature, nextFollowUpDue, type FollowUp } from "../../src/lib/followups";
 import {
   parseTrellusNote, resolveRange, filterCalls, latestCallPerContact, toFollowUp, mergeFollowUp,
   findBannedPhrases, checkDraft, templateDraft, buildDraftPrompt, parseDraftJson, findOutcomeByName,
@@ -411,6 +412,40 @@ const multi = filterCalls([
 ], { outcomeIds: ["o-info", "o-cb", NO_OUTCOME], userId: null, range: last7 });
 chk("multi-select keeps exactly the chosen dispositions", multi.map((c) => c.id).sort().join() === "m1,m2,m4", multi.map((c) => c.id).join());
 chk("unknown custom outcome lands in Other", groupOutcomes([{ value: "x", display_name: "Sent to marketing", count: 0 }])[0].label === "Other");
+
+console.log("\nFollow-up due time and details");
+{
+  const base = { callId: "d1", callAt: "2026-12-15T15:10:00-06:00", status: "new", name: "Dana Reed", pastedNotes: "We talked through Business Central. Call me back next Tuesday." } as unknown as FollowUp;
+  const due = defaultFollowUpDue(base)!;
+  chk("default due is 1 hour after the call", due.toISOString() === new Date("2026-12-15T16:10:00-06:00").toISOString(), due.toISOString());
+  const withTalk = defaultFollowUpDue({ ...base, trellusTalkSeconds: 600 })!;
+  chk("talk time moves the call end", withTalk.toISOString() === new Date("2026-12-15T16:20:00-06:00").toISOString(), withTalk.toISOString());
+  const late = defaultFollowUpDue({ ...base, callAt: "2026-12-15T23:30:00-06:00" })!;
+  chk("never later than the end of the call's day", late.getDate() === 15 && late.getHours() === 23, late.toString());
+  const set = followUpDueOf({ ...base, followUpBy: "2026-12-17" })!;
+  chk("a set date keeps the default time", set.date === "2026-12-17" && set.time === "16:10" && !set.auto, JSON.stringify(set));
+  chk("overdue once the moment passes", followUpOverdue(base, new Date("2026-12-15T16:11:00-06:00")) && !followUpOverdue(base, new Date("2026-12-15T16:09:00-06:00")));
+  chk("a sent row is never overdue", !followUpOverdue({ ...base, status: "sent" }, new Date("2027-01-01")));
+  const src = detailSources(base);
+  const read = parseDetails({
+    next_follow_up: { date: "2026-12-22", source: "call", quote: "Call me back next Tuesday" },
+    details: [
+      { date: null, what: "Talked Business Central", source: "call", quote: "We talked through Business Central" },
+      { date: "2027-01-01", what: "Invented", source: "call", quote: "signing on New Year's Day" },
+      { date: "bad", what: "Wrong source", source: "reply", quote: "We talked through Business Central" },
+    ],
+  }, src);
+  chk("a quote found in the source is kept", read.details.length === 1 && read.details[0].what === "Talked Business Central", JSON.stringify(read.details));
+  chk("next follow-up read from the call", read.next?.date === "2026-12-22");
+  const sent = { ...base, status: "sent", sentAt: "2026-12-15T16:00:00-06:00" } as FollowUp;
+  const applied = applyDetails(sent, read, detailsSignature(sent));
+  chk("applied to a sent row", applied.nextFollowUpAt === "2026-12-22" && applied.nextFollowUpSource === "call");
+  chk("not read again until something changes", !needsDetailsRead(applied) && needsDetailsRead({ ...applied, emailHistory: { checkedAt: "", emails: [], errors: [], replies: [{ at: "2026-12-16T09:00:00Z", by: "Dana", source: "outlook", summary: "Make it January instead." }] } }));
+  const manual = applyDetails({ ...sent, nextFollowUpAt: "2027-02-01", nextFollowUpSource: "manual" }, read, "x");
+  chk("a hand-set next follow-up is kept", manual.nextFollowUpAt === "2027-02-01");
+  chk("next follow-up due on the day", nextFollowUpDue(applied, new Date("2026-12-22T08:00:00-06:00")) && !nextFollowUpDue(applied, new Date("2026-12-21T08:00:00-06:00")));
+  chk("JSON as text is read too", parseDetails('ok {"next_follow_up": null, "details": []}', src).details.length === 0);
+}
 
 console.log(bad ? `\n${bad} FAILED` : "\nAll follow-up checks passed");
 process.exit(bad ? 1 : 0);

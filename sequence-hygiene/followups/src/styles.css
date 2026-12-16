@@ -250,3 +250,13 @@ textarea.field { padding: 8px 10px; resize: vertical; }
 .fu-card-call { display: block; }
 .fu-card .fu-linkcell .field, .fu-card .field { width: 100%; }
 .fu-card .fu-date { width: 100%; }
+
+/* v62: due time, next follow-up, dates & details */
+.fu-due-row{display:flex;gap:4px;flex-wrap:wrap}
+.fu-time{width:110px}
+.fu-source{max-width:220px;font-size:12px}
+.fu-detailcell{min-width:220px;max-width:300px}
+.fu-details{list-style:none;margin:0 0 4px;padding:0;display:grid;gap:3px;font-size:13px}
+.fu-details li{display:flex;flex-wrap:wrap;gap:4px;align-items:baseline}
+.fu-detail-date{font-weight:600;white-space:nowrap}
+.fu-detail-src{font-size:11px;color:var(--muted,#5b6b70);border:1px solid var(--border,#dbe4e6);border-radius:999px;padding:0 6px}

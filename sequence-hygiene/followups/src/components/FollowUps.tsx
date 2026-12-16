@@ -57,6 +57,16 @@ import {
   type DraftLength,
   ALWAYS_RULES,
   PROMPT_PLACEHOLDERS,
+  followUpDueOf,
+  followUpOverdue,
+  nextFollowUpDue,
+  needsDetailsRead,
+  detailSources,
+  detailsSignature,
+  buildDetailsPrompt,
+  parseDetails,
+  applyDetails,
+  DETAIL_SOURCE_LABEL,
 } from "../lib/followups";
 import {
   type ApolloUser,
@@ -310,7 +320,17 @@ export default function FollowUps({ onMarkedSent }: Props) {
   });
   useEffect(() => { try { localStorage.setItem("followups.layout", layout); } catch { /* preference only */ } }, [layout]);
   const owed = useMemo(() => inScope.filter((r) => r.status === "new" || r.status === "drafted").sort((a, b) => Date.parse(a.callAt) - Date.parse(b.callAt)), [inScope]);
-  const followed = useMemo(() => inScope.filter((r) => r.status === "sent").sort((a, b) => (b.sentAt || "").localeCompare(a.sentAt || "")), [inScope]);
+  // Followed up: a next follow-up that's due comes first, soonest first;
+  // the rest newest send first.
+  const followed = useMemo(() => {
+    const now = new Date();
+    return inScope.filter((r) => r.status === "sent").sort((a, b) => {
+      const da = nextFollowUpDue(a, now), db = nextFollowUpDue(b, now);
+      if (da !== db) return da ? -1 : 1;
+      if (da && db) return (a.nextFollowUpAt || "").localeCompare(b.nextFollowUpAt || "");
+      return (b.sentAt || "").localeCompare(a.sentAt || "");
+    });
+  }, [inScope]);
   const shown = view === "owe" ? owed : followed;
 
   useEffect(() => {
@@ -333,6 +353,9 @@ export default function FollowUps({ onMarkedSent }: Props) {
   const [quickLink, setQuickLink] = useState("");
   const [quickErr, setQuickErr] = useState<string | null>(null);
   function persist(next: FollowUp) {
+    rowsRef.current = rowsRef.current.some((r) => r.callId === next.callId)
+      ? rowsRef.current.map((r) => (r.callId === next.callId ? next : r))
+      : [next, ...rowsRef.current];
     setRows((prev) => {
       const i = prev.findIndex((r) => r.callId === next.callId);
       if (i === -1) return [next, ...prev];
@@ -341,6 +364,55 @@ export default function FollowUps({ onMarkedSent }: Props) {
       return copy;
     });
     saveFollowUp(next).catch((e) => setLoadError(String(e?.message || e)));
+    // A new transcript, a send or a reply: read the dates and details again.
+    if (needsDetailsRead(next)) queueDetails(next.callId);
+  }
+
+  // Next follow-up and key dates, read by Claude from the call, the sent
+  // email and their replies. One at a time, only when something changed.
+  const rowsRef = useRef<FollowUp[]>([]);
+  useEffect(() => { rowsRef.current = rows; }, [rows]);
+  const detailsQueue = useRef<string[]>([]);
+  const detailsBusy = useRef(false);
+  const detailsTried = useRef(new Map<string, string>()); // callId -> signature tried this session
+  const [reading, setReading] = useState<Set<string>>(new Set());
+  const [detailsNote, setDetailsNote] = useState<string | null>(null);
+  function queueDetails(callId: string, force = false) {
+    if (force) detailsTried.current.delete(callId);
+    if (!detailsQueue.current.includes(callId)) detailsQueue.current.push(callId);
+    setReading((prev) => new Set(prev).add(callId));
+    void drainDetails();
+  }
+  async function drainDetails() {
+    if (detailsBusy.current) return;
+    detailsBusy.current = true;
+    try {
+      while (detailsQueue.current.length) {
+        const id = detailsQueue.current.shift()!;
+        const r = rowsRef.current.find((x) => x.callId === id);
+        const sig = r ? detailsSignature(r) : "";
+        if (!r || !sig || detailsTried.current.get(id) === sig) {
+          setReading((prev) => { const n = new Set(prev); n.delete(id); return n; });
+          continue;
+        }
+        detailsTried.current.set(id, sig);
+        try {
+          const sample = await getSample();
+          if (!sample) { setDetailsNote("Claude can't read the call and emails in this view, so dates and details weren't filled in. Set the next follow-up by hand."); }
+          else {
+            const sources = detailSources(r);
+            const read = parseDetails(await sample.json(buildDetailsPrompt(r, sources), { modelTier: "default", cache: false }), sources);
+            const latest = rowsRef.current.find((x) => x.callId === id) || r;
+            persist(applyDetails(latest, read, sig));
+          }
+        } catch (e) {
+          setDetailsNote(`Couldn't read dates and details: ${describeSampleError(e).replace(/^Draft failed: /, "")}`);
+        }
+        setReading((prev) => { const n = new Set(prev); n.delete(id); return n; });
+      }
+    } finally {
+      detailsBusy.current = false;
+    }
   }
 
   // Sent: records the send (time + subject), which drops the row out of the
@@ -533,6 +605,7 @@ export default function FollowUps({ onMarkedSent }: Props) {
           <h2 className="fu-step-title">Follow-ups</h2>
         </header>
       {histNote && !histProgress && <p className="fu-note" role="status">{histNote}</p>}
+      {detailsNote && <p className="fu-note" role="status">{detailsNote}</p>}
       {justSent && (
         <p className="fu-note" role="status">
           Marked {justSent.name || "follow up"} as sent.{" "}
@@ -590,6 +663,8 @@ export default function FollowUps({ onMarkedSent }: Props) {
                 onUndo={() => persist(unmarkSent(r))}
                 onFind={() => checkEmailHistory([r], users)}
                 onSave={persist}
+                reading={reading.has(r.callId)}
+                onReadDetails={() => queueDetails(r.callId, true)}
               />
             ))}
           </div>
@@ -602,7 +677,8 @@ export default function FollowUps({ onMarkedSent }: Props) {
               <th>Contact</th>
               <th>Call</th>
               <th>Emailed before</th>
-              <th>Said I'd follow up</th>
+              <th>{view === "owe" ? "Said I'd follow up" : "Next follow-up"}</th>
+              <th>Dates & details</th>
               <th>Call link</th>
               <th style={{ textAlign: "right" }}>{view === "owe" ? "Email" : "Sent"}</th>
             </tr>
@@ -610,7 +686,7 @@ export default function FollowUps({ onMarkedSent }: Props) {
           <tbody>
             {shown.length === 0 && (
               <tr>
-                <td colSpan={6} className="cell-empty" style={{ padding: 28, textAlign: "center" }}>
+                <td colSpan={7} className="cell-empty" style={{ padding: 28, textAlign: "center" }}>
                   {rows.length === 0
                     ? "Paste a Trellus link above, or pick a disposition and dates and click Pull calls."
                     : view === "owe"
@@ -631,6 +707,8 @@ export default function FollowUps({ onMarkedSent }: Props) {
                 onUndo={() => persist(unmarkSent(r))}
                 onFind={() => checkEmailHistory([r], users)}
                 onSave={persist}
+                reading={reading.has(r.callId)}
+                onReadDetails={() => queueDetails(r.callId, true)}
               />
             ))}
           </tbody>
@@ -669,6 +747,7 @@ export default function FollowUps({ onMarkedSent }: Props) {
                       <td style={{ whiteSpace: "nowrap" }}>
                         {new Date(r.sentAt!).toLocaleString(undefined, { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" })}
                         <div className="fu-muted">{daysAgoLabel(r.sentAt!, now)}</div>
+                        {r.nextFollowUpAt && <div className="fu-muted">Next: {fmtDay(r.nextFollowUpAt)}</div>}
                       </td>
                       <td><div style={{ fontWeight: 600 }}>{r.name || "—"}</div><div className="fu-muted">{r.company}</div></td>
                       <td style={{ maxWidth: 420 }}>
@@ -1420,7 +1499,7 @@ function PromptPanel({ prompts, onClose }: { prompts: PromptDef[]; onClose: () =
 
 // One call on the follow-up list: who, the call, earlier emails, the date
 // promised on the call, the Trellus link, and the email actions.
-function FollowUpRow({ row: r, layout, now, checking, onOpen, onSent, onUndo, onFind, onSave }: {
+function FollowUpRow({ row: r, layout, now, checking, onOpen, onSent, onUndo, onFind, onSave, reading, onReadDetails }: {
   row: FollowUp;
   layout: "list" | "board";
   now: Date;
@@ -1430,6 +1509,8 @@ function FollowUpRow({ row: r, layout, now, checking, onOpen, onSent, onUndo, on
   onUndo: () => void;
   onFind: () => void;
   onSave: (r: FollowUp) => void;
+  reading: boolean;
+  onReadDetails: () => void;
 }) {
   const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" });
   const [link, setLink] = useState(r.trellusUrl || "");
@@ -1445,8 +1526,11 @@ function FollowUpRow({ row: r, layout, now, checking, onOpen, onSent, onUndo, on
     onSave(setTrellusLink(r, v));
   }
   const prior = lastEmailsBySource(r);
-  const todayKey = new Date(now.getFullYear(), now.getMonth(), now.getDate()).toLocaleDateString("en-CA");
-  const due = r.followUpBy && r.status !== "sent" && r.followUpBy <= todayKey;
+  const dueInfo = followUpDueOf(r);
+  const overdue = followUpOverdue(r, now);
+  const nextDue = nextFollowUpDue(r, now);
+  const due = overdue || nextDue;
+  const timeLabel = (d: Date) => d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
   const c_contact = (
     <>
         <div style={{ fontWeight: 600 }}>{r.name || (r.quick ? "Trellus call" : "—")}</div>
@@ -1483,16 +1567,64 @@ function FollowUpRow({ row: r, layout, now, checking, onOpen, onSent, onUndo, on
         )}
     </>
   );
-  const c_date = (
+  const c_date = r.status === "sent" ? (
     <>
         <input
           type="date"
-          className={`field fu-date${due ? " fu-due" : ""}`}
-          aria-label="Said I'd follow up by"
-          value={r.followUpBy || ""}
-          onChange={(e) => onSave({ ...r, followUpBy: e.target.value || undefined })}
+          className={`field fu-date${nextDue ? " fu-due" : ""}`}
+          aria-label="Next follow-up"
+          value={r.nextFollowUpAt || ""}
+          onChange={(e) => onSave({ ...r, nextFollowUpAt: e.target.value || undefined, nextFollowUpSource: e.target.value ? "manual" : undefined, nextFollowUpQuote: undefined })}
         />
-        {due && <div className="fu-due-note">Due</div>}
+        {nextDue && <div className="fu-due-note">Due</div>}
+        {r.nextFollowUpAt && r.nextFollowUpSource && (
+          <div className="fu-muted fu-source" title={r.nextFollowUpQuote ? `"${r.nextFollowUpQuote}"` : undefined}>
+            {DETAIL_SOURCE_LABEL[r.nextFollowUpSource]}{r.nextFollowUpQuote ? `: "${clip(r.nextFollowUpQuote, 60)}"` : ""}
+          </div>
+        )}
+        {!r.nextFollowUpAt && <div className="fu-muted">{reading ? "Reading…" : "None set"}</div>}
+    </>
+  ) : (
+    <>
+        <div className="fu-due-row">
+          <input
+            type="date"
+            className={`field fu-date${overdue ? " fu-due" : ""}`}
+            aria-label="Said I'd follow up by"
+            value={dueInfo?.date || ""}
+            onChange={(e) => onSave({ ...r, followUpBy: e.target.value || undefined, followUpByTime: e.target.value ? dueInfo?.time : undefined })}
+          />
+          <input
+            type="time"
+            className={`field fu-time${overdue ? " fu-due" : ""}`}
+            aria-label="Follow up by time"
+            value={dueInfo?.time || ""}
+            onChange={(e) => onSave({ ...r, followUpBy: dueInfo?.date, followUpByTime: e.target.value || undefined })}
+          />
+        </div>
+        {overdue && <div className="fu-due-note">Overdue</div>}
+        {dueInfo && <div className="fu-muted">{overdue ? "Was due" : "Due by"} {timeLabel(dueInfo.at)}{dueInfo.auto ? " · 1 hour after the call" : ""}</div>}
+    </>
+  );
+  const details = r.keyDetails || [];
+  const c_details = (
+    <>
+        {details.length > 0 ? (
+          <ul className="fu-details">
+            {details.map((d, i) => (
+              <li key={i} title={`"${d.quote}" (${DETAIL_SOURCE_LABEL[d.source]})`}>
+                {d.date && <span className="fu-detail-date">{fmtDay(d.date)}</span>}
+                <span>{d.what}</span>
+                <span className="fu-detail-src">{DETAIL_SOURCE_LABEL[d.source]}</span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <div className="fu-muted">{reading ? "Reading…" : r.detailsReadAt ? "Nothing noted" : "Not read yet"}</div>
+        )}
+        <button className="btn btn-ghost btn-sm" onClick={onReadDetails} disabled={reading} title="Read the call, your email and their replies again">
+          {reading ? "Reading…" : r.detailsReadAt ? "Read again" : "Read details"}
+        </button>
     </>
   );
   const c_link = (
@@ -1550,7 +1682,8 @@ function FollowUpRow({ row: r, layout, now, checking, onOpen, onSent, onUndo, on
         <div>{c_contact}</div>
         <div className="fu-card-line fu-card-call">{c_call}</div>
         <div className="fu-card-sect"><span className="fu-card-k">Emailed before</span>{c_prior}</div>
-        <div className="fu-card-sect"><span className="fu-card-k">Said I'd follow up</span>{c_date}</div>
+        <div className="fu-card-sect"><span className="fu-card-k">{r.status === "sent" ? "Next follow-up" : "Said I'd follow up"}</span>{c_date}</div>
+        <div className="fu-card-sect"><span className="fu-card-k">Dates & details</span>{c_details}</div>
         <div className="fu-card-sect"><span className="fu-card-k">Call link</span>{c_link}</div>
         <div className="fu-card-actions">{c_actions}</div>
       </article>
@@ -1562,8 +1695,12 @@ function FollowUpRow({ row: r, layout, now, checking, onOpen, onSent, onUndo, on
       <td style={{ whiteSpace: "nowrap" }}>{c_call}</td>
       <td><div className="fu-contacted">{c_prior}</div></td>
       <td>{c_date}</td>
+      <td className="fu-detailcell">{c_details}</td>
       <td className="fu-linkcell">{c_link}</td>
       <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>{c_actions}</td>
     </tr>
   );
 }
+
+const clip = (t: string, n: number) => (t.length > n ? `${t.slice(0, n - 1).trimEnd()}…` : t);
+const fmtDay = (key: string) => new Date(`${key}T12:00:00`).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });

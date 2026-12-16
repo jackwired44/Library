@@ -40,7 +40,7 @@ const mock = () => {
     },
   };
   const sample = async () => ({ text: "", truncated: false });
-  sample.json = async (prompt) => { window.__prompts = (window.__prompts || []).concat(prompt); return { subject: "business central follow up", body: "Hi Nina,\n\nThanks for taking the time to talk today. Month end close in Sage takes three weeks today.\n\nFor next steps, I will send the outline and call after the 15th.\n\nJack" }; };
+  sample.json = async (prompt) => { if (/next_follow_up/.test(prompt)) return { next_follow_up: null, details: [] }; window.__prompts = (window.__prompts || []).concat(prompt); return { subject: "business central follow up", body: "Hi Nina,\n\nThanks for taking the time to talk today. Month end close in Sage takes three weeks today.\n\nFor next steps, I will send the outline and call after the 15th.\n\nJack" }; };
   const docs = { _m: JSON.parse(sessionStorage.getItem("mockdb") || "{}"), has(k) { return k in this._m; }, get(k) { return this._m[k]; }, set(k, v) { this._m[k] = v; sessionStorage.setItem("mockdb", JSON.stringify(this._m)); }, delete(k) { delete this._m[k]; sessionStorage.setItem("mockdb", JSON.stringify(this._m)); }, entries() { return Object.entries(this._m); } };
   if (!docs.has("data/users/u1/actor")) docs.set("data/users/u1/actor", { kind: "actor", id: JACK, name: "Jack Test" });
   const snap = (key) => ({ id: key.split("/").pop(), exists: docs.has(key), data: () => JSON.parse(JSON.stringify(docs.get(key))) });

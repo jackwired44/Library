@@ -21,7 +21,7 @@ Artifact's database under the viewer's private path.
   List or Board layout. Each call shows contact (name, title, company), the call (time, disposition,
   rep), earlier Outlook and Apollo emails, a "said I'd follow up" date (Due once past), and the call's
   Trellus link (a paste box when it has none; a pasted link sticks across pulls). Follow-up history keeps
-  every send, searchable, with Open in Outlook from the sent message's own link. The old stage board is gone. A Connections panel (the sources agent) makes one real read-only call to Apollo,
+  every send, searchable, with Open in Outlook from the sent message's own link. The old stage board is gone. Since v62 the "said I'd follow up" time defaults to one hour after the call ended (start plus Trellus talk time, capped at end of that day; shown Overdue once past), their Outlook replies are read (sender search, read only), and Claude (`sample`) reads the transcript, the sent email and replies for a Next follow-up date and a Dates & details list. Every item carries its exact quote and is dropped unless that quote is found word for word in a source; a next follow-up set by hand is never replaced. It re-reads only when a transcript, send or reply changes it. A Connections panel (the sources agent) makes one real read-only call to Apollo,
   Outlook and Trellus on open and every 5 minutes, with the fix for anything broken. It renders in a
   shadow root kept alive across re-renders, so a draft in progress survives a check running in the
   background, and its styles and Sequence Control's never touch. Its rows are saved privately with

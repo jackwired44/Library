@@ -11,7 +11,7 @@ import { useCapability, describeConnectorError, type ClaudeMcpNamespace, type Cl
 
 const getMcp = () => useCapability<ClaudeMcpNamespace>("mcp");
 const describeApolloError = (err: unknown) => describeConnectorError(err, "Apollo");
-import type { ApolloCall, CallOutcomeFacet, EmailHistory } from "./followups";
+import type { ApolloCall, CallOutcomeFacet, EmailHistory, PastEmail } from "./followups";
 import { callTimeMs } from "./followups";
 
 export const MAX_PAGES = 60;
@@ -162,6 +162,26 @@ export async function loadEmailHistory(
           const summary = typeof m.summary === "string" ? m.summary.replace(/\s+/g, " ").trim().slice(0, 400) : undefined;
           out.emails.push({ at, subject: typeof m.subject === "string" ? m.subject : undefined, by: String(m.senderName || m.sender), source: "outlook", webLink: link, summary: summary || undefined });
         }
+      }
+    } catch (err) {
+      out.errors.push(describeConnectorError(err, "Microsoft 365"));
+    }
+    // Their replies: emails FROM them, so a next date they set in a reply
+    // reaches the follow-up card. Read only.
+    try {
+      const h = await findTool(mcp, /microsoft|outlook|m365|office/i, "email_search");
+      if (h) {
+        const res = await mcp.callTool(h.server, h.tool, { sender: email, limit: 25 });
+        const replies: PastEmail[] = [];
+        for (const m of outlookResultItems(res)) {
+          const at = (m.receivedDateTime || m.sentDateTime) as string | undefined;
+          if (!at || String(m.sender || "").toLowerCase() !== email.toLowerCase()) continue;
+          const link = typeof m.webLink === "string" && m.webLink.startsWith("https://") ? m.webLink : undefined;
+          const summary = typeof m.summary === "string" ? m.summary.replace(/\s+/g, " ").trim().slice(0, 1500) : undefined;
+          replies.push({ at, subject: typeof m.subject === "string" ? m.subject : undefined, by: String(m.senderName || m.sender), source: "outlook", webLink: link, summary: summary || undefined });
+        }
+        replies.sort((a, b) => b.at.localeCompare(a.at));
+        out.replies = replies;
       }
     } catch (err) {
       out.errors.push(describeConnectorError(err, "Microsoft 365"));
