@@ -87,6 +87,8 @@
       this.mcp = mcp; this.store = store; this.cfg = cfg; this.log = log || (() => {});
       this.down = {}; // source -> reason, for the whole run
       this.stopFlag = false;
+      // Stop aborts reads in flight and wakes anything waiting, so it takes effect in seconds, not minutes.
+      this.ac = typeof AbortController !== "undefined" ? new AbortController() : null;
       this.budget = { stamps: {} };
       this.inflight = {}; this.waiters = {};
     }
@@ -94,7 +96,11 @@
     async slot(key) {
       const cap = key === "m365" ? 2 : 4;
       this.inflight[key] = this.inflight[key] || 0;
-      while (this.inflight[key] >= cap) await new Promise((r) => (this.waiters[key] = this.waiters[key] || []).push(r));
+      while (this.inflight[key] >= cap) {
+        if (this.stopFlag) throw new Stopped();
+        await new Promise((r) => (this.waiters[key] = this.waiters[key] || []).push(r));
+      }
+      if (this.stopFlag) throw new Stopped();
       this.inflight[key] += 1;
     }
     free(key) {
@@ -102,7 +108,22 @@
       const w = (this.waiters[key] || []).shift();
       if (w) w();
     }
-    stop() { this.stopFlag = true; }
+    stop() {
+      this.stopFlag = true;
+      if (this.ac) this.ac.abort();
+      for (const k of Object.keys(this.waiters)) { const ws = this.waiters[k] || []; this.waiters[k] = []; ws.forEach((w) => w()); }
+    }
+    // A wait that ends early when Stop is pressed.
+    nap(ms) {
+      if (this.stopFlag) return Promise.reject(new Stopped());
+      return new Promise((res, rej) => {
+        const t = setTimeout(done, ms);
+        const sig = this.ac && this.ac.signal;
+        function done() { if (sig) sig.removeEventListener("abort", onAbort); res(); }
+        function onAbort() { clearTimeout(t); rej(new Stopped()); }
+        if (sig) sig.addEventListener("abort", onAbort, { once: true });
+      });
+    }
     noteLimit(e) { this.limitUntil = this.limitUntil || {}; this.limitUntil[e.tool] = Math.max(this.limitUntil[e.tool] || 0, e.resumeAt); }
 
     async loadBudget() { this.budget = (await this.store.get("budget")) || { stamps: {} }; }
@@ -145,6 +166,14 @@
       catch (e) { if (e instanceof BudgetHit) this.noteLimit(e); throw e; }
       finally { this.free(key); }
     }
+    // Reads get a time limit and stop with the Stop button. Writes never do: a cancelled write has an unknown outcome.
+    readOpts() {
+      const sigs = [];
+      if (typeof AbortSignal !== "undefined" && AbortSignal.timeout) sigs.push(AbortSignal.timeout(this.readTimeoutMs || 90000));
+      if (this.ac) sigs.push(this.ac.signal);
+      if (!sigs.length) return undefined;
+      return { signal: sigs.length > 1 && AbortSignal.any ? AbortSignal.any(sigs) : sigs[sigs.length - 1] };
+    }
     async callInner(key, server, tool, input, write) {
       let throttled = 0;
       for (let attempt = 0; attempt < 2; attempt++) {
@@ -152,7 +181,7 @@
         try {
           // Reads get a time limit so one slow source can't stall a whole check. Writes never do:
           // a cancelled write has an unknown outcome.
-          const opts = write ? { cache: false } : (typeof AbortSignal !== "undefined" && AbortSignal.timeout ? { signal: AbortSignal.timeout(this.readTimeoutMs || 90000) } : undefined);
+          const opts = write ? { cache: false } : this.readOpts();
           const res = await this.mcp.callTool(server, tool, input, opts);
           const bl = blocks(res);
           // Tripwire: Apollo reports credit spend in an mcp_credits block. None of our tools should ever
@@ -167,6 +196,7 @@
           }
           return { payload: res.payload, blocks: bl };
         } catch (e) {
+          if (this.stopFlag) throw new Stopped();
           const code = (e && e.code) || "upstream_error";
           if (HARD_DENIALS.has(code)) {
             this.down[key] = `${server}: ${FIXES[code] || e.message || code}`;
@@ -179,7 +209,7 @@
             const waitS = Math.min(m ? Number(m[1]) : 30, 120);
             throttled += 1; attempt -= 1;
             if (this.onWait) this.onWait(`${server} asked to slow down; waiting ${waitS}s`);
-            await sleep(waitS * 1000 + Math.random() * 1500);
+            await this.nap(waitS * 1000 + Math.random() * 1500);
             continue;
           }
           if (key === "apollo" && /RATE_LIMIT|maximum number of api calls/i.test(text)) {
@@ -189,12 +219,12 @@
             if (secs != null && secs <= 90 && throttled < 6) {
               throttled += 1; attempt -= 1;
               if (this.onWait) this.onWait(`Apollo asked to slow down; waiting ${secs}s`);
-              await sleep((secs + 1) * 1000 + Math.random() * 1000);
+              await this.nap((secs + 1) * 1000 + Math.random() * 1000);
               continue;
             }
             throw new BudgetHit(tool, Date.now() + ((m ? Number(m[1]) : 3600) + 30) * 1000);
           }
-          if (!write && e && (e.retryable || code === "cancelled") && attempt === 0) { await sleep(Math.min(e.retryAfterMs || 1500, 60000) + Math.random() * 800); continue; }
+          if (!write && e && (e.retryable || code === "cancelled") && attempt === 0) { await this.nap(Math.min(e.retryAfterMs || 1500, 60000) + Math.random() * 800); continue; }
           throw Object.assign(new Error(`${server} ${tool}: ${e && e.message ? e.message : code}`), { code });
         }
       }

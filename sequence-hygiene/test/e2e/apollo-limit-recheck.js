@@ -56,7 +56,7 @@ const mock = () => {
   ok(await pg.isVisible("text=still need their Apollo calls checked"), "review lists the people waiting on Apollo");
   const meta1 = await pg.evaluate(() => { const m = JSON.parse(sessionStorage.getItem("mockdb")); return Object.entries(m).find(([k]) => k.includes("run__"))[1]; });
   ok(meta1.status === "done" && !!meta1.recheckAt, `check is done with an automatic recheck time saved (${meta1.recheckAt})`);
-  const waitingBefore = await pg.evaluate(() => { const m = JSON.parse(sessionStorage.getItem("mockdb")); return Object.entries(m).filter(([k]) => k.includes("p__")).flatMap(([, v]) => v.items).filter((p) => p.sourceChecks && p.sourceChecks.Apollo && p.sourceChecks.Apollo.pending).length; });
+  const waitingBefore = await pg.evaluate(async () => { const m = JSON.parse(sessionStorage.getItem("mockdb")); const un = async (v) => { if (v.items) return v.items; const bin = atob(v.z), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return JSON.parse(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream("gzip"))).text()); }; return (await Promise.all(Object.entries(m).filter(([k]) => k.includes("p__")).map(([, v]) => un(v)))).flat().filter((p) => p.sourceChecks && p.sourceChecks.Apollo && p.sourceChecks.Apollo.pending).length; });
   ok(waitingBefore > 0 && waitingBefore < 60, `only the people after the limit are waiting (${waitingBefore})`);
   // Apollo's hour resets.
   await pg.evaluate(() => sessionStorage.setItem("limited", "0"));

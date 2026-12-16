@@ -16,7 +16,9 @@
   const peopleN = (n) => (n === 1 ? "1 person" : `${n} people`);
   const initials = (n) => (n || "?").split(/\s+/).filter(Boolean).slice(0, 2).map((x) => x[0].toUpperCase()).join("");
   const CHUNK = 15;
-  const PARALLEL = 4; // people or companies checked at the same time
+  const PARALLEL = 6; // people or companies in flight at once; each source's own cap (Apollo 4, Outlook 2) still applies
+  const SAVE_EVERY_MS = 6000; // progress is saved every few seconds, not after every person
+  const SHARED_TTL = 20 * 60000; // lists every check reads the same way are reused for 20 minutes in this tab
   const TAB_ID = `tab-${Math.random().toString(36).slice(2)}`;
   const ACTIONS = { remove: "Finish", keep: "Keep", move: "Move to another sequence", followup: "Follow up manually", skip: "Skip for now" };
   const BUCKETS = ["REMOVE", "REVIEW", "KEEP", "CONFLICTS"];
@@ -56,6 +58,7 @@
     prompts: null, prm: { sel: "", q: "", line: "", archived: false, syncing: null, open: new Set(), variant: {}, tab: "steps", editId: "", savedNote: "", meta: null, dismissed: new Set(), steps: {}, readAt: {}, last: null, pendingDel: "", seqFolder: {}, folders: [], newFolder: "" },
     angles: null, anglesRemoved: [], gen: { baseId: "", angleIds: [], parts: null, partSrc: "", editPart: -1, swapPart: -1, sender: "", touch: "", length: "", cta: "question", extra: "", subject: "", editAngles: false, angleEdit: null, pendingDel: "", rulesOpen: false, auditQ: "", auditOpen: "", override: {}, editing: false, sysSec: false, lenMin: 60, lenMax: 80, subjOpen: false, ab: false, abKey: "cta", abVal: "", abView: "A", abOverride: {} }, gaudit: null, push: null,
     sb: { draft: null, list: null, open: new Set(), confirm: false, tick: false, dirty: false },
+    storage: { busy: null, stop: false, log: [], quota: null, deleting: null },
     skip: { seqId: "", loading: false, loaded: null, err: "", progress: "", overdueOnly: false, open: new Set(), sel: new Set(), note: "", mode: "finish", running: null, log: [], takenOut: new Set() },
   };
 
@@ -64,30 +67,123 @@
     const m = new Map();
     return { async get(id) { return m.has(id) ? clone(m.get(id)) : null; }, async set(id, v) { m.set(id, clone(v)); }, async del(id) { m.delete(id); }, async lease() { return true; },
       async listRuns() { return [...m.values()].filter((v) => v.kind === "run").map(clone); },
-      async listKind(kind) { return [...m.values()].filter((v) => v.kind === kind).map(clone); } };
+      async listKind(kind) { return [...m.values()].filter((v) => v.kind === kind).map(clone); },
+      async getRaw(id) { return m.has(id) ? clone(m.get(id)) : null; }, async setRaw(id, v) { m.set(id, clone(v)); } };
   }
+  // Saved lists (the people in a check, call-sequence rosters, caches) are gzip-compressed before they are
+  // written: about a sixth of the size. Reads unpack them, and older uncompressed documents still read as they are.
+  const PACK_MIN = 2048;
+  // Only the large lists: a check's people, call-sequence rosters, companies, statuses and calendar, plus
+  // history and the shared caches. Prompts stay as they are: small, and saved on every keystroke.
+  const PACK_KINDS = new Set(["p", "c", "co", "o", "lv", "cal", "hist", "bulkc", "bulkf", "cc"]);
+  const CAN_PACK = typeof CompressionStream !== "undefined" && typeof DecompressionStream !== "undefined";
+  async function gzip64(str) {
+    const buf = new Uint8Array(await new Response(new Blob([str]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer());
+    let bin = "";
+    for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+    return btoa(bin);
+  }
+  async function gunzip64(b64) {
+    const bin = atob(b64), u = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+    return new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream("gzip"))).text();
+  }
+  async function packDoc(v) {
+    if (!CAN_PACK || !v || !Array.isArray(v.items) || !PACK_KINDS.has(v.kind)) return v;
+    const json = JSON.stringify(v.items);
+    if (json.length < PACK_MIN) return v;
+    const { items, ...rest } = v;
+    return { ...rest, z: await gzip64(json), zn: items.length };
+  }
+  async function unpackDoc(d) {
+    if (!d || typeof d.z !== "string" || d.items) return d;
+    const { z, zn, ...rest } = d;
+    return { ...rest, items: JSON.parse(await gunzip64(z)) };
+  }
+  const isQuota = (e) => !!e && (e.code === "quota_exceeded" || /storage limit|quota/i.test(e.message || ""));
   function dbStore(db, uid) {
     const col = db.collection(`data/users/${uid}`);
     const queue = new Map();
+    // Writes to one document go out in the order they were made. Compression happens inside the queue, so a
+    // later save can never land before an earlier one that took longer to compress.
+    const write = (id, make) => { const prev = queue.get(id) || Promise.resolve(); const p = prev.then(async () => col.doc(id).set(await make())); queue.set(id, p.catch(() => {})); return p; };
     return {
       // Snapshots from the store are frozen, so every read is copied before anything can change it.
-      async get(id) { const s = await col.doc(id).get(); return s.exists ? clone(s.data()) : null; },
-      async set(id, v) { const body = clone(v); const prev = queue.get(id) || Promise.resolve(); const p = prev.then(() => col.doc(id).set(body)); queue.set(id, p.catch(() => {})); return p; },
+      async get(id) { const s = await col.doc(id).get(); return s.exists ? unpackDoc(clone(s.data())) : null; },
+      async set(id, v) { const body = clone(v); return write(id, () => packDoc(body)); },
+      // The storage agent reads and writes documents as stored, to measure and compress them.
+      async getRaw(id) { const s = await col.doc(id).get(); return s.exists ? clone(s.data()) : null; },
+      async setRaw(id, v) { return write(id, async () => v); },
       async del(id) { await col.doc(id).delete(); },
       async lease(id, holder, ttlMs) { try { const r = await col.doc(id).acquire({ holder, ttlMs }); return !!r.acquired; } catch { return true; } },
       async listRuns() { const snap = await col.where("kind", "==", "run").get(); return snap.docs.map((d) => clone(d.data())); },
-      async listKind(kind) { const snap = await col.where("kind", "==", kind).get(); return snap.docs.map((d) => clone(d.data())); },
+      async listKind(kind) { const snap = await col.where("kind", "==", kind).get(); return Promise.all(snap.docs.map((d) => unpackDoc(clone(d.data())))); },
     };
   }
   async function saveChunks(prefix, runId, items) {
     const n = Math.ceil(items.length / CHUNK);
     for (let i = 0; i < n; i++) await S.store.set(`${prefix}__${runId}__${i}`, { kind: prefix, items: items.slice(i * CHUNK, (i + 1) * CHUNK) });
+    await trimTail(`${prefix}__${runId}`, n);
     return n;
+  }
+  // A list saved again shorter than before leaves its old last chunks behind, read by nothing. Delete them.
+  async function trimTail(base, from) {
+    let removed = 0;
+    for (let i = from; i < from + 5000; i++) {
+      const d = await S.store.getRaw(`${base}__${i}`).catch(() => null);
+      if (!d) break;
+      await S.store.del(`${base}__${i}`); removed++;
+    }
+    return removed;
+  }
+  // Works through `order` with `size` in flight. A slow lookup no longer holds up the rest of its batch.
+  // onDone runs after each item; checkpoint(cursor) every few seconds and at the end, where cursor is how
+  // many items from the start are all finished (a resume starts there). The first error stops new work,
+  // lets what's in flight finish, saves, then is thrown.
+  async function runPool(order, start, size, work, { onDone, checkpoint }) {
+    const fin = new Uint8Array(order.length); for (let k = 0; k < start; k++) fin[k] = 1;
+    let ptr = start, cursor = start, err = null, last = Date.now(), saving = null, count = start;
+    const save = async (force) => {
+      if (saving) { await saving; if (!force) return; }
+      if (!force && Date.now() - last < SAVE_EVERY_MS) return;
+      last = Date.now();
+      saving = checkpoint(cursor).finally(() => { saving = null; });
+      await saving;
+    };
+    const worker = async () => {
+      while (!err && ptr < order.length) {
+        const j = ptr++;
+        try { await work(order[j], j); } catch (e) { err = err || e; return; }
+        fin[j] = 1; count++;
+        while (cursor < order.length && fin[cursor]) cursor++;
+        if (onDone) onDone(order[j], j, count);
+        try { await save(false); } catch (e) { err = err || e; return; }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.max(1, Math.min(size, order.length - start)) }, worker));
+    try { await save(true); } catch (e) { err = err || e; }
+    if (err) throw err;
+  }
+  const SHARED_READS = new Map();
+  // A list every check reads the same way (a call sequence's roster, every Echo meeting, HubSpot clients,
+  // the calendar), reused for SHARED_TTL so checks run back to back don't read it again. Logged when reused.
+  async function shared(key, read, label) {
+    const hit = SHARED_READS.get(key);
+    if (hit && Date.now() - hit.at < SHARED_TTL) { logLine(`Reused ${label} read ${Math.max(1, Math.round((Date.now() - hit.at) / 60000))} min ago`); return hit.value; }
+    const value = await read();
+    SHARED_READS.set(key, { at: Date.now(), value });
+    return value;
+  }
+  // Reads run a few at a time: hundreds at once trips the store's rate limit and the whole open fails.
+  async function mapLimit(items, size, fn) {
+    const out = new Array(items.length); let i = 0;
+    const worker = async () => { while (i < items.length) { const k = i++; out[k] = await fn(items[k], k); } };
+    await Promise.all(Array.from({ length: Math.min(size, items.length) }, worker));
+    return out;
   }
   async function saveChunk(prefix, runId, items, i) { await S.store.set(`${prefix}__${runId}__${i}`, { kind: prefix, items: items.slice(i * CHUNK, (i + 1) * CHUNK) }); }
   async function loadChunks(prefix, runId, n) {
-    // All chunks are requested at once: one round trip of wait instead of one per chunk.
-    const docs = await Promise.all(Array.from({ length: n }, (_, i) => S.store.get(`${prefix}__${runId}__${i}`)));
+    const docs = await mapLimit(Array.from({ length: n }, (_, i) => i), 8, (i) => S.store.get(`${prefix}__${runId}__${i}`));
     const out = [];
     for (const d of docs) if (d && d.items) out.push(...d.items);
     return out;
@@ -98,6 +194,7 @@
   async function saveLive(runId, entries) {
     const n = Math.ceil(entries.length / LIVE_PER);
     for (let i = 0; i < n; i++) await S.store.set(`lv__${runId}__${i}`, { kind: "lv", items: entries.slice(i * LIVE_PER, (i + 1) * LIVE_PER) });
+    await trimTail(`lv__${runId}`, n);
     return n;
   }
   async function loadLive(runId, n) { return loadChunks("lv", runId, n); }
@@ -121,6 +218,7 @@
     await refreshConnectors();
     await refreshRuns();
     render();
+    setTimeout(() => storageAgent("on load"), 4000);
     // Ask for every source once, up front, so a run never stops to ask halfway through.
     if (S.perms && C.MANIFEST.some((m) => S.permStates[m.server] === "prompt")) await allowAll();
     loadSequences();
@@ -192,6 +290,78 @@
   async function refreshRuns() {
     try { S.runs = (await S.store.listRuns()).sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || "")); } catch { S.runs = []; }
     S.runsLoaded = true;
+  }
+
+  // ---------- storage agent ----------
+  // Keeps the tool's database small without losing anything: it compresses every saved check that isn't
+  // compressed yet, and deletes leftover chunks nothing reads. It runs on load, after each check, and when a
+  // save fails because storage is full. Deleting a whole check stays your call (Delete on Past checks).
+  const RUN_PREFIXES = ["p", "c", "co", "o", "lv", "cal"];
+  const runDocIds = (r) => [...RUN_PREFIXES.flatMap((pf) => Array.from({ length: (r.chunks || {})[pf] || 0 }, (_, i) => `${pf}__${r.id}__${i}`)), `seq__${r.id}`, `dec__${r.id}`];
+  const docBytes = (d) => (d ? JSON.stringify(d).length : 0);
+  function storageLog(t) { S.storage.log = S.storage.log.concat(`${new Date().toLocaleTimeString()}  ${t}`).slice(-40); }
+  const busyRun = (r) => isLive(r) || liveElsewhere(r) || (S.collector && S.runningData && S.runningData.meta.id === r.id);
+  async function withRetry(fn) {
+    for (let a = 0; ; a++) {
+      try { return await fn(); }
+      catch (e) { if (a < 3 && e && (e.code === "resource_exhausted" || e.code === "unavailable")) { await sleep(1500 * (a + 1) + Math.random() * 800); continue; } throw e; }
+    }
+  }
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  async function compactRun(r) {
+    let before = 0, after = 0, packed = 0;
+    await mapLimit(runDocIds(r), 3, async (id) => {
+      if (S.storage.stop) return;
+      const raw = await withRetry(() => S.store.getRaw(id));
+      if (!raw) return;
+      const b = docBytes(raw); before += b;
+      if (Array.isArray(raw.items)) {
+        const z = await packDoc(raw);
+        if (z !== raw) { await withRetry(() => S.store.setRaw(id, z)); packed++; after += docBytes(z); return; }
+      }
+      after += b;
+    });
+    if (S.storage.stop) return null;
+    let orphans = 0;
+    for (const pf of RUN_PREFIXES) orphans += await trimTail(`${pf}__${r.id}`, (r.chunks || {})[pf] || 0);
+    return { before, after, packed, orphans };
+  }
+  async function storageAgent(reason) {
+    if (S.demo || !S.persistent || !S.store || !S.store.getRaw || S.storage.busy) return;
+    const todo = S.runs.filter((r) => !busyRun(r) && r.status !== "running" && !(r.packed && r.packed.v === 1));
+    if (!todo.length) { if (reason === "quota") { S.storage.quota = "Every saved check is already compressed. Delete older checks you no longer need on Past checks to free more space."; render(); } return; }
+    S.storage.busy = { done: 0, total: todo.length, reason }; S.storage.stop = false;
+    storageLog(`Compressing ${plural(todo.length, "saved check")} (${reason})`);
+    render();
+    let freed = 0, orph = 0;
+    for (const r of todo) {
+      if (S.storage.stop) break;
+      try {
+        const res = await compactRun(r);
+        if (!res) break;
+        const meta = await S.store.get(`run__${r.id}`);
+        if (meta) { meta.packed = { v: 1, at: new Date().toISOString(), before: res.before, after: res.after }; await withRetry(() => S.store.set(`run__${r.id}`, meta)); }
+        freed += Math.max(0, res.before - res.after); orph += res.orphans;
+        storageLog(`${r.targetName}: ${mb(res.before)} → ${mb(res.after)}${res.orphans ? `, ${res.orphans} leftover chunks removed` : ""}`);
+      } catch (e) { storageLog(`${r.targetName}: couldn't compress (${(e && e.message) || e})`); }
+      S.storage.busy.done += 1; render();
+    }
+    const stopped = S.storage.stop;
+    S.storage.busy = null; S.storage.stop = false;
+    storageLog(stopped ? "Stopped. Already compressed checks stay compressed." : `Done. Freed about ${mb(freed)}${orph ? ` and ${orph} leftover chunks` : ""}.`);
+    if (reason === "quota") S.storage.quota = stopped ? "Compression stopped before it finished." : `Freed about ${mb(freed)}. Press Resume on the check to carry on.`;
+    await refreshRuns(); render();
+  }
+  const mb = (b) => b >= 1048576 ? `${(b / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`;
+  // Deletes every document a check saved, a few at a time, with progress. The run record goes last, so an
+  // interrupted delete can simply be pressed again.
+  async function purgeRun(r) {
+    const ids = runDocIds(r);
+    S.storage.deleting = { id: r.id, done: 0, total: ids.length + 1 }; render();
+    await mapLimit(ids, 6, async (id) => { await withRetry(() => S.store.del(id)).catch(() => {}); S.storage.deleting.done++; if (S.storage.deleting.done % 10 === 0) render(); });
+    for (const pf of RUN_PREFIXES) await trimTail(`${pf}__${r.id}`, (r.chunks || {})[pf] || 0).catch(() => 0);
+    await withRetry(() => S.store.del(`run__${r.id}`));
+    S.storage.deleting = null;
   }
   async function loadSequences() {
     if (S.seqLoading || S.demo || !S.mcp) return;
@@ -361,6 +531,7 @@
   async function saveList(prefix, items, per) {
     const n = Math.ceil(items.length / per);
     for (let i = 0; i < n; i++) await S.store.set(`${prefix}__${i}`, { kind: prefix, items: items.slice(i * per, (i + 1) * per) });
+    await trimTail(prefix, n);
     return n;
   }
   async function loadList(prefix, n) {
@@ -467,12 +638,17 @@
   // Opened checks stay in memory, so switching between sequences (group tabs, Past checks) is instant
   // after the first open. Entries hold the live objects, so edits made while viewing are kept.
   const RUN_CACHE = new Map();
+  // Opened checks stay in memory so switching is instant, but only the last few: each can be thousands of people.
+  function trimRunCache() {
+    const keep = new Set([S.data && S.data.meta && S.data.meta.id, S.runningData && S.runningData.meta.id].filter(Boolean));
+    for (const k of [...RUN_CACHE.keys()]) { if (RUN_CACHE.size <= 5) break; if (!keep.has(k)) RUN_CACHE.delete(k); }
+  }
   function cacheCurrent() {
     if (S.data && S.data.meta && !S.demo) RUN_CACHE.set(S.data.meta.id, { data: S.data, decisions: S.decisions, actionLog: S.actionLog });
   }
   async function loadRun(id) {
     const hit = RUN_CACHE.get(id);
-    if (hit) return hit;
+    if (hit) { RUN_CACHE.delete(id); RUN_CACHE.set(id, hit); return hit; }
     const meta = await S.store.get(`run__${id}`);
     if (!meta) return null;
     const ch = meta.chunks || {};
@@ -481,13 +657,13 @@
       loadChunks("o", id, ch.o || 0), loadLive(id, ch.lv || 0), S.store.get(`dec__${id}`),
     ]);
     const companyFound = {};
-    for (const it of coItems) companyFound[it.id] = it.found;
+    for (const it of coItems) if (it) companyFound[it.id] = it.found;
     const entry = {
       data: { meta, sequences: (seqDoc && seqDoc.sequences) || S.sequences || {}, people, colleagues, companyFound, alreadyOut, live: liveItems.length ? Object.fromEntries(liveItems) : null },
       decisions: (dec && dec.decisions) || {}, actionLog: (dec && dec.log) || [],
     };
     // Only finished checks are kept: a running one changes underneath.
-    if (meta.status === "done") RUN_CACHE.set(id, entry);
+    if (meta.status === "done") { RUN_CACHE.set(id, entry); trimRunCache(); }
     return entry;
   }
   // Load the other finished checks in a group quietly, so their tabs open at once.
@@ -503,8 +679,10 @@
     const live = S.runningData && S.runningData.meta.id === id ? RUN_CACHE.get(id) || { data: S.runningData, decisions: {}, actionLog: [] } : null;
     if (!live && !RUN_CACHE.has(id)) { const r = S.runs.find((x) => x.id === id); S.opening = { id, name: r ? r.targetName : "" }; render(); }
     let entry;
-    try { entry = live || (await loadRun(id)); } finally { S.opening = null; }
-    if (!entry) { render(); return; }
+    try { entry = live || (await loadRun(id)); }
+    catch (e) { S.toast = `Couldn't open this check: ${(e && e.message) || e}. Try Open again.`; entry = null; }
+    finally { S.opening = null; }
+    if (!entry) { if (!S.toast) S.toast = "That check is no longer saved."; render(); return; }
     const meta = entry.data.meta;
     if (S.readyNext === id) S.readyNext = null;
     S.data = entry.data; S.decisions = entry.decisions; S.actionLog = entry.actionLog;
@@ -627,7 +805,7 @@
         for (const sid of (meta.callSequences || []).filter((x) => x !== meta.targetId)) {
           const label = `Reading the call sequence “${seqName(sid)}”`;
           setProgress(label, 0, 1);
-          const ppl = await C.sequenceContacts(col, sid, (n, t) => setProgress(label, n, t));
+          const ppl = await shared(`roster:${sid}`, () => C.sequenceContacts(col, sid, (n, t) => setProgress(label, n, t)), `the call sequence “${seqName(sid)}”`);
           all.push(...ppl.map((p) => ({ ...p, customText: "" })));
         }
         d.colleagues = all;
@@ -672,17 +850,18 @@
         const order = meta.retryList || ppl.map((_, k) => k);
         const label = meta.retryList ? "Rechecking people Apollo couldn't reach" : "Checking each person";
         startEta(meta.cursor);
-        for (let i = meta.cursor; i < order.length; i += PARALLEL) {
-          setProgress(label, i, order.length);
-          const idxs = order.slice(i, i + PARALLEL);
-          const results = await Promise.allSettled(idxs.map((k) => checkPerson(ppl[k])));
-          const failed = results.find((r) => r.status === "rejected");
-          if (failed) throw failed.reason;
-          for (const c of new Set(idxs.map((k) => Math.floor(k / CHUNK)))) await saveChunk("p", meta.id, ppl, c);
-          if (callCacheOut.size >= 40) await saveCallCache(callCacheOut);
-          meta.cursor = Math.min(i + PARALLEL, order.length);
-          await S.store.set(`run__${meta.id}`, meta); await col.saveBudget();
-        }
+        setProgress(label, meta.cursor, order.length);
+        const dirtyP = new Set();
+        await runPool(order, meta.cursor, PARALLEL, (k) => checkPerson(ppl[k]), {
+          onDone: (k, j, n) => { dirtyP.add(Math.floor(k / CHUNK)); setProgress(label, n, order.length); },
+          checkpoint: async (cursor) => {
+            const cs = [...dirtyP]; dirtyP.clear();
+            for (const c of cs) await saveChunk("p", meta.id, ppl, c);
+            if (callCacheOut.size >= 40) await saveCallCache(callCacheOut);
+            meta.cursor = cursor;
+            await S.store.set(`run__${meta.id}`, meta); await col.saveBudget();
+          },
+        });
         await saveCallCache(callCacheOut);
         if (meta.retryList) {
           meta.retryList = null;
@@ -701,14 +880,14 @@
           cal = await loadCalendar(meta);
           if (!cal) {
             setProgress("Reading your Outlook calendar (once per check)", 0, 1);
-            cal = await C.calendarIndex(col, S.cfg, (n, t) => setProgress("Reading your Outlook calendar (once per check)", n, t));
+            cal = await shared("calendar", () => C.calendarIndex(col, S.cfg, (n, t) => setProgress("Reading your Outlook calendar (once per check)", n, t)), "your Outlook calendar");
             await saveCalendar(meta, cal);
           } else logLine("Using the Outlook calendar already read for this check");
         } catch (e) { if (e instanceof C.BudgetHit || e instanceof C.Stopped) throw e; if (!markDown(e)) meta.notChecked.push({ source: "Outlook calendar", reason: e.message }); }
         const bulk = {};
-        try { setProgress("Reading every Echo meeting", 0, 1); bulk.echo = await C.bulkEcho(col, (n) => setProgress("Reading every Echo meeting", n, n)); }
+        try { setProgress("Reading every Echo meeting", 0, 1); bulk.echo = await shared("echo", () => C.bulkEcho(col, (n) => setProgress("Reading every Echo meeting", n, n)), "every Echo meeting"); }
         catch (e) { if (e instanceof C.BudgetHit || e instanceof C.Stopped) throw e; if (!markDown(e)) logLine(`Echo bulk read failed, checking company by company: ${e.message}`); }
-        try { setProgress("Reading HubSpot clients and deal companies", 0, 1); bulk.hubspot = await C.bulkHubspot(col); }
+        try { setProgress("Reading HubSpot clients and deal companies", 0, 1); bulk.hubspot = await shared("hubspot", () => C.bulkHubspot(col), "HubSpot clients and deal companies"); }
         catch (e) { if (e instanceof C.BudgetHit || e instanceof C.Stopped) throw e; if (!markDown(e)) logLine(`HubSpot bulk read failed, checking company by company: ${e.message}`); }
         if (!d.bulkRead) await readBulk(col, d, markDown);
         bulk.calls = d.bulkCalls || null;
@@ -723,7 +902,7 @@
           else if (!markDown(e)) meta.notChecked.push({ source: "Apollo stages (company)", reason: e.message });
         }
         const coItems = await loadChunks("co", meta.id, (meta.chunks && meta.chunks.co) || 0);
-        coItems.length = Math.min(coItems.length, meta.cursor);
+        if (!meta.coRetryList) coItems.length = Math.min(coItems.length, meta.cursor);
         // Companies where every person is already a remove don't need the slow lookups.
         const pre = R.evaluateRun({ cfg: S.cfg, now: Date.now(), target: { id: meta.targetId, name: meta.targetName }, sequences: d.sequences, product: meta.product, targetEmailOnly: meta.targetEmailOnly, people: d.people.map((p) => ({ ...p, uid: p.apolloId })), colleagues: d.colleagues || [], companySources: [] }).people;
         const preRemove = new Set(pre.filter((p) => p.bucket === "REMOVE").map((p) => p.uid));
@@ -749,20 +928,44 @@
           return { id: c.id, found };
         };
         startEta(meta.cursor);
-        for (let i = meta.cursor; i < comps.length; i += PARALLEL) {
-          setProgress("Checking each company", i, comps.length);
-          const results = await Promise.allSettled(comps.slice(i, i + PARALLEL).map(checkCompany));
-          const failed = results.find((r) => r.status === "rejected");
-          if (failed) throw failed.reason;
-          const next = Math.min(i + PARALLEL, comps.length);
-          results.forEach((r, k) => { coItems[i + k] = r.value; });
-          for (let c = Math.floor(i / CHUNK); c <= Math.floor((next - 1) / CHUNK); c++) await saveChunk("co", meta.id, coItems, c);
-          meta.chunks.co = Math.ceil(next / CHUNK);
-          meta.cursor = next;
-          await S.store.set(`run__${meta.id}`, meta); await col.saveBudget();
+        // A recheck pass revisits only the companies the final audit found unchecked.
+        const coOrder = meta.coRetryList || comps.map((_, k) => k);
+        const coLabel = meta.coRetryList ? "Rechecking companies the audit found unchecked" : "Checking each company";
+        if (meta.coRetryList) for (const k of coOrder) coItems[k] = undefined;
+        setProgress(coLabel, meta.cursor, coOrder.length);
+        const dirtyC = new Set();
+        await runPool(coOrder, meta.cursor, PARALLEL, async (k) => { coItems[k] = await checkCompany(comps[k]); }, {
+          onDone: (k, j, n) => { dirtyC.add(Math.floor(k / CHUNK)); setProgress(coLabel, n, coOrder.length); },
+          checkpoint: async (cursor) => {
+            const cs = [...dirtyC]; dirtyC.clear();
+            for (const c of cs) await saveChunk("co", meta.id, coItems, c);
+            meta.chunks.co = Math.max(meta.chunks.co || 0, Math.ceil(coItems.length / CHUNK));
+            meta.cursor = cursor;
+            await S.store.set(`run__${meta.id}`, meta); await col.saveBudget();
+          },
+        });
+        meta.coRetryList = null;
+        // Overseer: before anything goes to Review, every company must have a result. Any that don't
+        // (an error that wasn't a source being down) are checked once more.
+        if (!meta.coAudited) {
+          meta.coAudited = true;
+          const gaps = comps.map((c, k) => { const f = d.companyFound[c.id]; return !f || (f.checks && f.checks.Companies && f.checks.Companies.state === "error") ? k : -1; }).filter((k) => k >= 0);
+          if (gaps.length) {
+            meta.coRetryList = gaps; meta.cursor = 0;
+            await S.store.set(`run__${meta.id}`, meta);
+            logLine(`Audit: ${gaps.length} ${gaps.length === 1 ? "company" : "companies"} had no result. Checking them again before Review.`);
+            clearInterval(beat);
+            S.collector = null; S.runningData = null;
+            return runPipeline(d);
+          }
         }
         meta.phase = "done";
-        const failedIdx = d.people.map((p, k) => (personFailed(p) ? k : -1)).filter((k) => k >= 0);
+        // Overseer: a person with no Apollo or HubSpot result at all (not because the source is down) counts as failed too.
+        const unchecked = (p) => { const sc = p.sourceChecks || {}; return (!sc.Apollo && !col.down.apollo) || (!sc["HubSpot contact"] && !col.down.hubspot); };
+        const failedIdx = d.people.map((p, k) => (personFailed(p) || unchecked(p) ? k : -1)).filter((k) => k >= 0);
+        const coGaps = companiesOf(d.people).filter((c) => !d.companyFound[c.id]).length;
+        meta.audit = { at: new Date().toISOString(), people: d.people.length, companies: companiesOf(d.people).length, peopleGaps: failedIdx.length, companyGaps: coGaps };
+        logLine(failedIdx.length || coGaps ? `Audit: ${plural(failedIdx.length, "person")} and ${coGaps} ${coGaps === 1 ? "company" : "companies"} still without a full result` : `Audit passed: all ${plural(d.people.length, "person")} and ${meta.audit.companies} companies have a result from every source that was reachable`);
         const waiting = meta.recheckAt && R.toMs(meta.recheckAt) > Date.now();
         if (failedIdx.length && waiting) logLine(`${plural(failedIdx.length, "person")} wait for Apollo's hourly limit. Everyone else is checked; they're rechecked automatically at ${new Date(meta.recheckAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} while this page is open.`);
         else if (failedIdx.length && !meta.autoRetried) {
@@ -795,6 +998,7 @@
     } catch (e) {
       if (e instanceof C.BudgetHit) { meta.status = "paused"; meta.resumeAt = new Date(e.resumeAt).toISOString(); logLine(`Paused at Apollo's limit. Resume after ${new Date(e.resumeAt).toLocaleTimeString()}.`); }
       else if (e instanceof C.Stopped) { meta.status = "paused"; logLine("Stopped. Progress is saved; resume any time."); }
+      else if (isQuota(e)) { meta.status = "error"; meta.error = "Storage is full, so this check couldn't save its progress. The storage agent is compressing your saved checks now. Press Resume when it says it's done."; meta.quota = true; logLine("Storage full: handed to the storage agent"); }
       else { meta.status = "error"; meta.error = e.message || String(e); logLine(`Stopped on an error: ${meta.error}`); }
       try { await S.store.set(`run__${meta.id}`, meta); await col.saveBudget(); if (d.callCacheOut) await saveCallCache(d.callCacheOut); } catch { /* keep going */ }
     }
@@ -802,6 +1006,7 @@
     S.collector = null; S.runningData = null;
     await refreshConnectors();
     await refreshRuns();
+    setTimeout(() => storageAgent(meta.quota ? "quota" : "after a check"), meta.quota ? 0 : 3000);
     scheduleAutoResume(d);
     scheduleRecheck(d);
     render();
@@ -881,6 +1086,7 @@
     const per = 150;
     for (let i = 0; i * per < items.length; i++) await S.store.set(`cal__${meta.id}__${i}`, { kind: "cal", items: items.slice(i * per, (i + 1) * per) });
     meta.chunks.cal = Math.ceil(items.length / per) || 0;
+    await trimTail(`cal__${meta.id}`, meta.chunks.cal);
     meta.calendarRead = true;
     await S.store.set(`run__${meta.id}`, meta);
   }
@@ -1588,8 +1794,20 @@
   }
   function pastRunRow(r, running) {
     const archived = !!r.archived, live = isLive(r) || liveElsewhere(r);
-    return `<li><div class="run-main"><span class="run-dot rs-${esc(r.status === "running" && !isLive(r) ? "paused" : r.status)}"></span><div><div class="run-title">${esc(r.targetName)}</div><div class="muted small">${fmtDate(r.createdAt)} · ${esc(runStatusText(r))}</div>${r.status === "error" ? `<div class="err small">${esc(r.error)}</div>` : ""}</div></div>
+    return `<li><div class="run-main"><span class="run-dot rs-${esc(r.status === "running" && !isLive(r) ? "paused" : r.status)}"></span><div><div class="run-title">${esc(r.targetName)}</div><div class="muted small">${fmtDate(r.createdAt)} · ${esc(runStatusText(r))}${r.packed && r.packed.after ? ` · ${mb(r.packed.after)} saved` : ""}${S.storage.deleting && S.storage.deleting.id === r.id ? ` · deleting ${S.storage.deleting.done} of ${S.storage.deleting.total}…` : ""}</div>${r.status === "error" ? `<div class="err small">${esc(r.error)}</div>` : ""}</div></div>
         <div class="run-actions">${r.status === "done" ? `<button class="btn sm" data-act="open-run" data-id="${esc(r.id)}">Open</button>` : r.demo || archived ? "" : `<button class="btn sm" data-act="resume-run" data-id="${esc(r.id)}" ${running ? "disabled" : ""}>Resume</button>`}${r.demo ? "" : `${live ? "" : `<button class="btn sm ghost" data-act="${archived ? "unarchive-run" : "archive-run"}" data-id="${esc(r.id)}">${archived ? "Restore" : "Archive"}</button>`}<button class="btn sm ${S.pendingDelete === r.id ? "danger" : "ghost"}" data-act="del-run" data-id="${esc(r.id)}">${S.pendingDelete === r.id ? "Confirm delete" : "Delete"}</button>`}</div></li>`;
+  }
+  function storageStrip() {
+    if (S.demo || !S.persistent) return "";
+    const st = S.storage, saved = S.runs.reduce((a, r) => a + ((r.packed && r.packed.after) || 0), 0);
+    const was = S.runs.reduce((a, r) => a + ((r.packed && r.packed.before) || 0), 0);
+    const left = S.runs.filter((r) => !busyRun(r) && r.status !== "running" && !(r.packed && r.packed.v === 1)).length;
+    const line = st.busy ? `Storage agent: compressing saved checks, ${st.busy.done} of ${st.busy.total}…`
+      : left ? `Storage agent: ${plural(left, "saved check")} not compressed yet.`
+      : saved ? `Storage agent: all saved checks compressed. ${mb(saved)} in use${was > saved ? `, down from ${mb(was)}` : ""}.` : "Storage agent: nothing to compress.";
+    return `<div class="storage-strip${st.quota ? " warn" : ""}" id="storage-strip">${icon("check")}<div><strong>${esc(line)}</strong>${st.quota ? `<span>${esc(st.quota)}</span>` : ""}
+      ${st.log.length ? `<details><summary>Agent log</summary><pre class="log">${esc(st.log.join("\n"))}</pre></details>` : ""}</div>
+      <div class="run-actions">${st.busy ? `<button class="btn sm" data-act="storage-stop">${st.stop ? "Stopping…" : "Stop"}</button>` : left ? `<button class="btn sm" data-act="storage-run">Compress now</button>` : ""}${st.quota && !st.busy ? `<button class="icon-btn" data-act="storage-x" aria-label="Dismiss">${icon("x")}</button>` : ""}</div></div>`;
   }
   function pastRuns() {
     const running = S.collector != null;
@@ -1602,7 +1820,7 @@
       ${archived.length ? `<div class="archived-runs"><button class="link archived-toggle" data-act="toggle-archived-runs" aria-expanded="${S.archivedOpen}">${S.archivedOpen ? "▾" : "▸"} Archived (${archived.length})</button>
         ${S.archivedOpen ? `<ul class="runs archived">${archived.map((r) => pastRunRow(r, running)).join("")}</ul><p class="muted small">Archived checks keep everything they found. Restore one to put it back in the list.</p>` : ""}</div>` : ""}`;
     return `<section class="card past-runs"><div class="card-head"><button class="collapse-head" data-act="toggle-past-runs" aria-expanded="${open}"><span class="chev">${open ? "▾" : "▸"}</span><h2>Past checks</h2>${count}</button></div>
-      ${open ? body : ""}
+      ${open ? storageStrip() + body : ""}
       ${!S.persistent && !S.demo ? `<p class="warn small">Checks aren't being saved in this view. They'll be lost when the page closes.</p>` : ""}</section>`;
   }
 
@@ -3572,13 +3790,19 @@ ${["START-HERE.md", ...zipFiles(id).map((f) => f.name)].map((n) => `- ${n}`).joi
       }
       case "del-run": {
         const r = S.runs.find((x) => x.id === t.dataset.id);
+        if (!r || S.storage.deleting) break;
+        if (busyRun(r)) { S.toast = "This check is running. Stop it before deleting it."; break; }
         if (S.pendingDelete !== t.dataset.id) { S.pendingDelete = t.dataset.id; break; }
         S.pendingDelete = null;
-        if (r) { for (const [pfx, n] of Object.entries(r.chunks || {})) for (let i = 0; i < n; i++) await S.store.del(`${pfx}__${r.id}__${i}`).catch(() => {}); await S.store.del(`seq__${r.id}`); await S.store.del(`dec__${r.id}`); await S.store.del(`run__${r.id}`); }
-        if (r) RUN_CACHE.delete(r.id);
-        if (S.data && r && S.data.meta.id === r.id) { S.data = null; S.result = null; S.progress = null; }
+        try { await purgeRun(r); S.toast = `Deleted the check of “${r.targetName}”.`; }
+        catch (e) { S.storage.deleting = null; S.toast = `Couldn't finish deleting (${(e && e.message) || e}). Press Delete again to carry on.`; }
+        RUN_CACHE.delete(r.id);
+        if (S.data && S.data.meta.id === r.id) { S.data = null; S.result = null; S.progress = null; }
         await refreshRuns(); break;
       }
+      case "storage-run": storageAgent("you asked"); break;
+      case "storage-stop": S.storage.stop = true; break;
+      case "storage-x": S.storage.quota = null; break;
       case "stop-run": if (S.collector) S.collector.stop(); break;
       case "zip-dl": {
         const id = t.dataset.v, files = zipFiles(id);
@@ -3604,10 +3828,13 @@ ${["START-HERE.md", ...zipFiles(id).map((f) => f.name)].map((n) => `- ${n}`).joi
       case "toggle-archived-runs": S.archivedOpen = !S.archivedOpen; break;
       case "archive-run": case "unarchive-run": {
         // Archive only hides a check from the list. Nothing it found is deleted.
-        const meta = await S.store.get(`run__${t.dataset.id}`);
-        if (!meta || (S.runningData && S.runningData.meta.id === meta.id)) break;
+        let meta;
+        try { meta = await S.store.get(`run__${t.dataset.id}`); } catch (e) { S.toast = `Couldn't read that check: ${(e && e.message) || e}`; break; }
+        if (!meta) { S.toast = "That check is no longer saved."; await refreshRuns(); break; }
+        if (S.runningData && S.runningData.meta.id === meta.id) { S.toast = "This check is running. Archive it when it finishes."; break; }
         meta.archived = act === "archive-run"; meta.archivedAt = meta.archived ? new Date().toISOString() : null;
-        await S.store.set(`run__${meta.id}`, meta);
+        try { await S.store.set(`run__${meta.id}`, meta); }
+        catch (e) { S.toast = isQuota(e) ? "Storage is full, so this couldn't be saved. The storage agent is freeing space; try again when it's done." : `Couldn't ${act === "archive-run" ? "archive" : "restore"} it: ${(e && e.message) || e}`; if (isQuota(e)) storageAgent("quota"); break; }
         if (S.data && S.data.meta.id === meta.id) Object.assign(S.data.meta, { archived: meta.archived, archivedAt: meta.archivedAt });
         if (meta.archived) S.archivedOpen = S.archivedOpen || false;
         await refreshRuns(); break;

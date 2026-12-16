@@ -150,7 +150,7 @@ const mock = () => {
   await pg.click("button[data-act='prm-tab'][data-v='drafts']").catch(() => {});
   await nav("Generator"); await pg.waitForSelector(".gaud-row");
   ok(await pg.locator(".gaud-row .status-pill:has-text('A/B · A')").count() === 1 && await pg.locator(".gaud-row .status-pill:has-text('A/B · B')").count() === 1, "the audit keeps both versions of the pair");
-  const drafts = await pg.evaluate(() => Object.values(JSON.parse(sessionStorage.getItem("mockdb"))).flatMap((d) => d && Array.isArray(d.items) ? d.items : [d]).filter((d) => d && d.abVariant));
+  const drafts = await pg.evaluate(async () => { const un = async (d) => { if (!d || typeof d.z !== "string") return d && Array.isArray(d.items) ? d.items : [d]; const bin = atob(d.z), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return JSON.parse(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream("gzip"))).text()); }; return (await Promise.all(Object.values(JSON.parse(sessionStorage.getItem("mockdb"))).map(un))).flat().filter((d) => d && d.abVariant); });
   ok(drafts.length === 2 && drafts[0].abPair === drafts[1].abPair && drafts.some((d) => d.abVariant === "A") && drafts.some((d) => d.abVariant === "B"), "saving makes two linked drafts, A and B");
   // Collapsible menu.
   await pg.click("button[data-act='side-mini']");

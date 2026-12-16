@@ -903,3 +903,7 @@ h2 .info, h3 .info { font-size: 10px; }
 .why-chip.on .n { color: inherit; }
 .qf-panel p { margin: 0; }
 @media (max-width: 760px) { .qf-sep { display: none; } }
+.storage-strip { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; margin: 0 0 12px; border: 1px solid var(--line, #dbe4e6); border-radius: 10px; font-size: 13px; }
+.storage-strip > div:first-of-type { flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.storage-strip.warn { border-color: #d9a441; }
+.storage-strip details { margin-top: 4px; }
