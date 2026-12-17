@@ -96,6 +96,25 @@ const PREF_KEY = "followups.prefs";
 // the single-select shape saved before multi-select existed.
 interface Prefs { preset: RangePreset; from: string; to: string; userId: string; outcomeIds: string[] | null; outcomeId?: string }
 const ALL = "__all__";
+// Claude calls take turns: two at once (a draft and the dates reader) can be refused as rate limited.
+// A draft goes first: the dates reader waits while any draft is being written, and a call refused as
+// rate limited is tried once more after a short wait.
+let draftsInFlight = 0;
+let claudeChain: Promise<unknown> = Promise.resolve();
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+function claudeTurn<T>(fn: () => Promise<T>): Promise<T> {
+  const run = claudeChain.then(async () => {
+    try { return await fn(); }
+    catch (e) {
+      if ((e as { code?: string })?.code !== "rate_limited") throw e;
+      await pause(4000);
+      return await fn();
+    }
+  });
+  claudeChain = run.catch(() => undefined);
+  return run;
+}
+async function afterDrafts() { while (draftsInFlight > 0) await pause(500); }
 const ME = "__me__";
 
 function readPrefs(): Partial<Prefs> {
@@ -257,6 +276,11 @@ export default function FollowUps({ onMarkedSent }: Props) {
   const resolvedUserId = userSel === ALL ? null : userSel === ME ? me?.id || null : userSel;
   // Only Jack and Carly (plus whoever is signed in, in case it's neither).
   const repIds = useMemo(() => new Set([...KNOWN_REPS.map((u) => u.id), ...(me ? [me.id] : [])]), [me]);
+  // Who made the call: Apollo's caller name, else the call's user id looked up in the rep list. The
+  // follow-up is written as that rep, never as whoever happens to be signed in.
+  const repNameOf = (r: FollowUp) => (r.callerName || "").trim() || (r.userId ? ([...users, ...KNOWN_REPS].find((u) => u.id === r.userId)?.name || "") : "").trim();
+  const firstOf = (n: string) => (n || "").trim().split(/\s+/)[0] || "";
+  const viewerFirst = firstOf(me?.name || "") || senderFirst;
   const repOptions = useMemo(() => KNOWN_REPS.filter((u) => u.id !== me?.id), [me]);
 
   function updateFacets(list: CallOutcomeFacet[]) {
@@ -401,7 +425,8 @@ export default function FollowUps({ onMarkedSent }: Props) {
           if (!sample) { setDetailsNote("Claude can't read the call and emails in this view, so dates and details weren't filled in. Set the next follow-up by hand."); }
           else {
             const sources = detailSources(r);
-            const read = parseDetails(await sample.json(buildDetailsPrompt(r, sources), { modelTier: "default", cache: false }), sources);
+            await afterDrafts();
+            const read = parseDetails(await claudeTurn(() => sample.json(buildDetailsPrompt(r, sources), { modelTier: "default", cache: false })), sources);
             const latest = rowsRef.current.find((x) => x.callId === id) || r;
             persist(applyDetails(latest, read, sig));
           }
@@ -656,6 +681,7 @@ export default function FollowUps({ onMarkedSent }: Props) {
                 layout="board"
                 key={r.callId}
                 row={r}
+                repOf={repNameOf}
                 now={now}
                 checking={!!histProgress}
                 onOpen={() => setOpenId(r.callId)}
@@ -700,6 +726,7 @@ export default function FollowUps({ onMarkedSent }: Props) {
                 layout="list"
                 key={r.callId}
                 row={r}
+                repOf={repNameOf}
                 now={now}
                 checking={!!histProgress}
                 onOpen={() => setOpenId(r.callId)}
@@ -812,7 +839,10 @@ export default function FollowUps({ onMarkedSent }: Props) {
         <DraftPanel
           key={open.callId}
           row={open}
-          senderFirst={(open.callerName || "").trim().split(/\s+/)[0] || senderFirst || (me?.name || "").split(/\s+/)[0] || ""}
+          senderFirst={firstOf(repNameOf(open)) || open.fromRep || viewerFirst || ""}
+          senderFromCall={!!firstOf(repNameOf(open))}
+          repChoices={[...new Set(KNOWN_REPS.map((u) => firstOf(u.name)).concat(viewerFirst ? [viewerFirst] : []).filter(Boolean))]}
+          viewerFirst={viewerFirst}
           instructions={customPrompt || DEFAULT_WRITING_INSTRUCTIONS}
           coldInstructions={customColdPrompt || COLD_INFO_INSTRUCTIONS}
           onSave={persist}
@@ -932,6 +962,9 @@ function DispositionPicker({
 function DraftPanel({
   row,
   senderFirst,
+  senderFromCall,
+  repChoices,
+  viewerFirst,
   instructions,
   coldInstructions,
   onSave,
@@ -940,6 +973,9 @@ function DraftPanel({
 }: {
   row: FollowUp;
   senderFirst: string;
+  senderFromCall: boolean;
+  repChoices: string[];
+  viewerFirst: string;
   instructions: string;
   coldInstructions: string;
   onSave: (f: FollowUp) => void;
@@ -1041,6 +1077,10 @@ function DraftPanel({
     setBusy("draft");
     setErr(null);
     setMsg(null);
+    draftsInFlight++;
+    try { await writeDraft(w, coldNow, mode); } finally { draftsInFlight--; }
+  }
+  async function writeDraft(w: FollowUp, coldNow: boolean, mode: "ai" | "template") {
     let out: { subject: string; body: string; evidence?: string[] } | null = null;
     let used: "ai" | "template" = "template";
     if (mode === "ai") {
@@ -1048,12 +1088,12 @@ function DraftPanel({
       if (sample) {
         try {
           const prompt = coldNow ? buildColdInfoPrompt(w, senderFirst, new Date(), coldInstructions) : buildDraftPrompt(w, senderFirst, new Date(), instructions);
-          out = parseDraftJson(await sample.json(prompt, { modelTier: "default", cache: false }));
+          out = parseDraftJson(await claudeTurn(() => sample.json(prompt, { modelTier: "default", cache: false })));
           if (out) {
             const banned = findBannedPhrases(`${out.subject}\n${out.body}`, `${draftSource(w)}`);
             if (banned.length) {
               const retry = parseDraftJson(
-                await sample.json(`${prompt}\n\nYour last draft used these, which are not allowed: ${banned.join(", ")}. Rewrite it without them.`, { modelTier: "default", cache: false })
+                await claudeTurn(() => sample.json(`${prompt}\n\nYour last draft used these, which are not allowed: ${banned.join(", ")}. Rewrite it without them.`, { modelTier: "default", cache: false }))
               );
               if (retry) out = retry;
             }
@@ -1175,6 +1215,21 @@ function DraftPanel({
             <div style={{ fontWeight: 700 }}>{who.name || (row.quick ? "Call from a Trellus link" : "Unknown contact")}</div>
             <div className="fu-muted">
               {[row.title, row.company].filter(Boolean).join(" · ")} · {fmtCall(row.callAt)}
+            </div>
+            <div className="fu-from">
+              {senderFromCall ? (
+                <span>Written as <strong>{senderFirst}</strong>, who made this call.</span>
+              ) : (
+                <label>Written as{" "}
+                  <select className="field fu-from-pick" value={senderFirst} onChange={(e) => onSave({ ...row, fromRep: e.target.value })} aria-label="Written as">
+                    {[...new Set([senderFirst, ...repChoices].filter(Boolean))].map((n) => <option key={n} value={n}>{n}</option>)}
+                  </select>
+                  <span className="fu-muted"> No rep on this call, so pick who it's from.</span>
+                </label>
+              )}
+              {senderFirst && viewerFirst && senderFirst !== viewerFirst && (
+                <div className="fu-muted">This was {senderFirst}'s call. Create Outlook draft saves it in your Outlook, not {senderFirst}'s. Use Copy body to send it from {senderFirst}'s mailbox.</div>
+              )}
             </div>
           </div>
           <button className="btn btn-ghost btn-sm" onClick={onClose} aria-label="Close">✕</button>
@@ -1499,8 +1554,9 @@ function PromptPanel({ prompts, onClose }: { prompts: PromptDef[]; onClose: () =
 
 // One call on the follow-up list: who, the call, earlier emails, the date
 // promised on the call, the Trellus link, and the email actions.
-function FollowUpRow({ row: r, layout, now, checking, onOpen, onSent, onUndo, onFind, onSave, reading, onReadDetails }: {
+function FollowUpRow({ row: r, repOf, layout, now, checking, onOpen, onSent, onUndo, onFind, onSave, reading, onReadDetails }: {
   row: FollowUp;
+  repOf: (r: FollowUp) => string;
   layout: "list" | "board";
   now: Date;
   checking: boolean;
@@ -1542,7 +1598,7 @@ function FollowUpRow({ row: r, layout, now, checking, onOpen, onSent, onUndo, on
     <>
         <div>{fmtCall(r.callAt)}</div>
         <div className="fu-muted">{dispositionOf(r)}</div>
-        <div className="fu-muted">{r.callerName ? `by ${r.callerName}` : r.quick ? "" : "Rep unknown"}</div>
+        <div className="fu-muted">{repOf(r) ? `by ${repOf(r)}` : r.quick ? "" : "Rep unknown"}</div>
     </>
   );
   const c_prior = (

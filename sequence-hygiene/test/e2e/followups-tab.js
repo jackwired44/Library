@@ -10,9 +10,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const mock = () => {
   const now = Date.now();
   const iso = (h) => new Date(now - h * 3600e3).toISOString();
-  const JACK = "68bf4ba5f68a0600194acd11", ID_OK = "ab".repeat(24);
+  const JACK = "68bf4ba5f68a0600194acd11", CARLY = "6a738903389433001cdab5da", ID_OK = "ab".repeat(24);
   const contact = (id, first, company, email) => ({ id, first_name: first, last_name: "Test", name: `${first} Test`, title: "Controller", organization_name: company, email, time_zone: "America/Chicago", typed_custom_fields: {} });
-  const calls = [{ id: "k1", user_id: JACK, contact_id: "q1", phone_call_outcome_id: "o-info", start_time: iso(2), note_text: `Jack reached Nina about Dynamics. SUMMARYMARKER.\nRecording: https://app.trellus.ai/transcripts?id=${ID_OK}`, caller_name: "Jack Test", contact: contact("q1", "Nina", "Nordic Mfg", "nina@nordic.test") }];
+  const calls = [{ id: "k1", user_id: JACK, contact_id: "q1", phone_call_outcome_id: "o-info", start_time: iso(2), note_text: `Jack reached Nina about Dynamics. SUMMARYMARKER.\nRecording: https://app.trellus.ai/transcripts?id=${ID_OK}`, caller_name: "Jack Test", contact: contact("q1", "Nina", "Nordic Mfg", "nina@nordic.test") },
+    // Carly's call with no caller name: the follow-up must still be written as Carly, from the call's user id.
+    { id: "k2", user_id: CARLY, contact_id: "q2", phone_call_outcome_id: "o-info", start_time: iso(3), note_text: `Carly reached Rita.\nRecording: https://app.trellus.ai/transcripts?id=${ID_OK}`, caller_name: null, contact: contact("q2", "Rita", "Rio Foods", "rita@rio.test") }];
   const facets = [{ value: "o-info", display_name: "Info Requested ", count: 1 }];
   window.__calls = [];
   const sc = { apollo_emailer_campaigns_search: () => ({ pagination: { total_pages: 1 }, emailer_campaigns: [] }), apollo_users_search: () => ({ pagination: { total_pages: 1 }, users: [{ id: JACK, name: "Jack Test" }] }) };
@@ -40,7 +42,11 @@ const mock = () => {
     },
   };
   const sample = async () => ({ text: "", truncated: false });
-  sample.json = async (prompt) => { if (/next_follow_up/.test(prompt)) return { next_follow_up: null, details: [] }; window.__prompts = (window.__prompts || []).concat(prompt); return { subject: "business central follow up", body: "Hi Nina,\n\nThanks for taking the time to talk today. Month end close in Sage takes three weeks today.\n\nFor next steps, I will send the outline and call after the 15th.\n\nJack" }; };
+  // Like the real one: a second Claude call while one is running is refused as rate limited.
+  let inFlight = 0; window.__rateLimited = 0;
+  const one = async (fn) => { if (inFlight > 0) { window.__rateLimited++; throw { code: "rate_limited", message: "Too many requests" }; } inFlight++; try { await new Promise((r) => setTimeout(r, 300)); return fn(); } finally { inFlight--; } };
+  sample.json = async (prompt) => one(() => sampleJson(prompt));
+  const sampleJson = (prompt) => { if (/next_follow_up/.test(prompt)) return { next_follow_up: null, details: [] }; window.__prompts = (window.__prompts || []).concat(prompt); return { subject: "business central follow up", body: "Hi Nina,\n\nThanks for taking the time to talk today. Month end close in Sage takes three weeks today.\n\nFor next steps, I will send the outline and call after the 15th.\n\nJack" }; };
   const docs = { _m: JSON.parse(sessionStorage.getItem("mockdb") || "{}"), has(k) { return k in this._m; }, get(k) { return this._m[k]; }, set(k, v) { this._m[k] = v; sessionStorage.setItem("mockdb", JSON.stringify(this._m)); }, delete(k) { delete this._m[k]; sessionStorage.setItem("mockdb", JSON.stringify(this._m)); }, entries() { return Object.entries(this._m); } };
   if (!docs.has("data/users/u1/actor")) docs.set("data/users/u1/actor", { kind: "actor", id: JACK, name: "Jack Test" });
   const snap = (key) => ({ id: key.split("/").pop(), exists: docs.has(key), data: () => JSON.parse(JSON.stringify(docs.get(key))) });
@@ -97,6 +103,17 @@ let b;
   ok(await pg.evaluate(() => !document.querySelector(".cfu-host") && !window.__host.isConnected), "leaving the tab takes the tool off the page");
   await pg.click('.nav-item[data-v="followups"]'); await sleep(500);
   ok(/Nina Test/.test(await pg.locator("main").innerText()), "coming back shows the same pulled calls");
+  // A follow-up is written as the rep who made the call.
+  await pg.selectOption('select[aria-label="Rep"]', "6a738903389433001cdab5da"); await sleep(400);
+  await pg.click('button:has-text("Pull calls")'); await sleep(1500);
+  ok(/Rita Test/.test(await pg.locator("main").innerText()) && /by Carly/.test(await pg.locator('tr[aria-label="Rita Test"]').innerText()), "Carly's call shows by Carly, read from the call's user id");
+  await pg.evaluate(() => { window.__prompts = []; });
+  await pg.locator('tr[aria-label="Rita Test"] button:has-text("Draft")').click(); await sleep(1500);
+  const from = await pg.locator(".fu-from").innerText();
+  const p2 = await pg.evaluate(() => (window.__prompts || []).join("\n"));
+  ok(/Written as Carly, who made this call/.test(from) && /This was Carly's call/.test(from), "the draft panel says it's written as Carly and that Outlook saves to your mailbox");
+  ok(/You are Carly/.test(p2) && /REP is Carly/.test(p2) && !/You are Jack/.test(p2), "the draft prompt is written as Carly, not as the signed-in rep");
+  await pg.click('button[aria-label="Close"]').catch(() => {}); await sleep(400);
   // Storage: rows tagged so Sequence Control's own reads never see them, and the reverse.
   const stored = await pg.evaluate(() => Object.entries(JSON.parse(sessionStorage.getItem("mockdb") || "{}")).filter(([k]) => /\/fu_/.test(k)).map(([, v]) => v));
   ok(stored.length >= 1 && stored.every((v) => v.kind === "fu"), "follow-up rows are saved with kind fu");

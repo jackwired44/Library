@@ -330,6 +330,7 @@ export interface FollowUp {
   // confirm on a follow up date build it in accordingly").
   draftClose?: DraftClose;
   draftExtra?: string; // extra points from the rep to work in
+  fromRep?: string; // first name the email is written as, picked by hand when the call has no rep (a pasted Trellus link)
 
   // Pulled from the Trellus connector (trellus_get_session).
   trellusTranscript?: string;
