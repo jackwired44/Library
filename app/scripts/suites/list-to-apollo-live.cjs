@@ -14,6 +14,7 @@
 const BASE = process.env.BASE || 'http://localhost:4173';
 const EXE = (require('fs').existsSync('/opt/pw-browsers/chromium-1194/chrome-linux/chrome') ? '/opt/pw-browsers/chromium-1194/chrome-linux/chrome' : undefined);
 const { chromium } = require('playwright');
+const { openView } = require('./nav-helper.cjs');
 const os = require('os'); const fs = require('fs'); const path = require('path');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const q = v => `"${String(v).replace(/"/g, '""')}"`;
@@ -84,7 +85,7 @@ const ok = (n, c, d = '') => { c ? (pass++, console.log('  ok   ' + n)) : (fail+
   page.on('pageerror', e => errs.push('PAGEERROR ' + e.message));
   page.on('dialog', d => d.accept());
   page.setDefaultTimeout(60000);
-  const nav = async name => { await page.locator('.side-nav-btn', { hasText: name }).first().click(); await sleep(700); };
+  const nav = async name => { await openView(page, name); await sleep(700); };
   const calls = () => page.evaluate(() => window.__calls);
 
   await page.goto(BASE); await sleep(700);
@@ -219,16 +220,40 @@ const ok = (n, c, d = '') => { c ? (pass++, console.log('  ok   ' + n)) : (fail+
   ok('it says how many went over', /Added 1 to "November Dynamics"/.test(await body()), await body());
 
   // The other half of Jack's 164: the ones Apollo has never seen, as their
-  // own small CSV — not the whole list a second time.
+  // own small CSV — not the whole list a second time. Per Jack 2026-12-15 it
+  // is an APOLLO IMPORT file, already naming the list it files into.
   await panel.locator('button[aria-label="Download the ones Apollo does not have"]').click(); await sleep(900);
   const saved = await page.evaluate(() => window.__saved);
   ok('the leftovers download on their own', saved.length === 1, String(saved.length));
   if (saved.length) {
     const f = saved[0];
-    ok('  ...named apart from the full list', /not in Apollo\.csv$/.test(f.filename), f.filename);
+    ok('  ...named for the Apollo list it adds to', /November Dynamics — add to Apollo\.csv$/.test(f.filename), f.filename);
     ok('  ...holding only the one Apollo lacks', /NEW CO/.test(f.data) && !/KNOWN CO/.test(f.data) && !/SEEN CO/.test(f.data));
-    ok('  ...with the normal export columns', /First Name/.test(f.data) && /Email/.test(f.data) && /Notes/.test(f.data), f.data.split('\n')[0]);
+    const head = f.data.split('\n')[0];
+    ok('  ...in Apollo\'s import shape', /First Name/.test(head) && /Email/.test(head) && /Notes/.test(head), head);
+    ok('  ...with a Lists column', /Lists/.test(head), head);
+    ok('  ...carrying the picked Apollo list, so the import files it there',
+      /November Dynamics/.test(f.data.split('\n')[1] || ''), f.data.split('\n')[1]);
+    ok('  ...and no internal Apollo standing in the note',
+      !/Apollo: /.test(f.data), f.data.slice(0, 300));
   }
+
+  // "and be able to update notes also" — Apollo's import matches on email
+  // and updates, so this needs no write grant at all.
+  await page.evaluate(() => { window.__saved = []; });
+  await panel.locator('button[aria-label="Download the notes update CSV"]').click(); await sleep(900);
+  const notes = await page.evaluate(() => window.__saved);
+  ok('a notes-update CSV comes out too', notes.length === 1, String(notes.length));
+  if (notes.length) {
+    const f = notes[0];
+    ok('  ...named apart from the add file', /November Dynamics — update notes\.csv$/.test(f.filename), f.filename);
+    ok('  ...covering the people Apollo already has', /KNOWN CO/.test(f.data) && /SEEN CO/.test(f.data), f.data);
+    ok('  ...each row carrying an email for Apollo to match on',
+      f.data.split('\n').slice(1).filter(Boolean).every(r => /@/.test(r)), f.data);
+    ok('  ...and the list, so membership is confirmed on import', /November Dynamics/.test(f.data));
+  }
+  ok('it says how to import it so nobody is created',
+    /Update existing/.test(await body()), await body());
 
   ok('no page errors', errs.length === 0, errs.join(' | '));
   console.log(`\n${pass} passed, ${fail} failed`);

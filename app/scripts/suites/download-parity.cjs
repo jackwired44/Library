@@ -4,6 +4,7 @@
 const BASE = process.env.BASE || 'http://localhost:4173';
 const EXE = (require('fs').existsSync('/opt/pw-browsers/chromium-1194/chrome-linux/chrome') ? '/opt/pw-browsers/chromium-1194/chrome-linux/chrome' : undefined);
 const { chromium } = require('playwright');
+const { openView } = require('./nav-helper.cjs');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -58,7 +59,7 @@ const smcCsv = [HEAD.join(',')].concat(samples.map((d, i) => [
      JSON.stringify(mainCols));
 
   console.log('\n== Custom Scanner download ==');
-  await page.locator('button[aria-label="Retired scanners"][aria-expanded="false"]').click({ timeout: 2000 }).catch(() => {}); await page.locator('.side-nav-btn', { hasText: 'Custom Scanner' }).first().click(); await sleep(700);
+  await openView(page, 'Custom Scanner September'); await sleep(700);
   await page.setInputFiles('input[type=file]', { name: 'smc.csv', mimeType: 'text/csv', buffer: Buffer.from(smcCsv) });
   await sleep(3000);
   const [d2] = await Promise.all([

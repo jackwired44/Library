@@ -20,23 +20,30 @@ const ok = (n, c, d = '') => { c ? (pass++, console.log('  PASS', n)) : (fail++,
   await page.click('button:has-text("Unlock")'); await sleep(1200);
 
   console.log('\n== entry point ==');
-  const btn = page.locator('button[aria-label="Documentation"]');
-  ok('a Documentation button sits at the bottom left', await btn.count() === 1);
-  const box = await btn.boundingBox();
-  const nav = await page.locator('.sidebar').boundingBox();
-  ok('  it is inside the sidebar, below the nav', !!box && !!nav && box.x < 260 && box.y > nav.height * 0.5, JSON.stringify(box));
-  await btn.click(); await sleep(600);
-  ok('  it opens the Documentation page', /Documentation/.test(await page.locator('main h2').innerText()));
-  // The active fill must keep the label readable whatever the sidebar's ground.
+  // Re-pointed 2026-12-16: per Jack ("i need all leads main scanner and lists
+  // thats it really") Documentation moved out of the sidebar footer and into
+  // Settings. Same page, one hop away — the assertions below are unchanged in
+  // what they check (it is reachable, it opens, its label is readable), only
+  // where they look.
+  await page.locator('.side-nav-btn', { hasText: 'Settings' }).first().click(); await sleep(400);
+  const btn = page.locator('button[aria-label="Open Documentation"]');
+  ok('a Documentation entry sits in Settings', await btn.count() === 1);
+  ok('  it is named there, not just described',
+     /^Documentation$/.test((await btn.locator('.settings-row-label').innerText()).trim()));
   const vis = await btn.evaluate((el) => {
-    const cs = getComputedStyle(el);
+    const cs = getComputedStyle(el.querySelector('.settings-row-label') || el);
+    const bgEl = getComputedStyle(el);
     const parse = (c) => (c.match(/[\d.]+/g) || []).slice(0, 3).map(Number);
     const lum = (rgb) => { const [r, g, b] = rgb.map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
-    const bg = parse(cs.backgroundColor), fg = parse(cs.color);
+    let bgc = bgEl.backgroundColor;
+    if (/rgba\(0, 0, 0, 0\)|transparent/.test(bgc)) bgc = getComputedStyle(document.body).backgroundColor;
+    const bg = parse(bgc), fg = parse(cs.color);
     const L1 = lum(fg), L2 = lum(bg);
-    return { ratio: (Math.max(L1, L2) + 0.05) / (Math.min(L1, L2) + 0.05), bg: cs.backgroundColor, color: cs.color, rail: cs.borderLeftColor };
+    return { ratio: (Math.max(L1, L2) + 0.05) / (Math.min(L1, L2) + 0.05), bg: bgc, color: cs.color };
   });
-  ok('  the active button is readable on the sidebar (>= 4.5:1)', vis.ratio >= 4.5, `${vis.ratio.toFixed(2)}:1  fg ${vis.color} on bg ${vis.bg}`);
+  ok('  its label is readable (>= 4.5:1)', vis.ratio >= 4.5, `${vis.ratio.toFixed(2)}:1  fg ${vis.color} on bg ${vis.bg}`);
+  await btn.click(); await sleep(600);
+  ok('  it opens the Documentation page', /Documentation/.test(await page.locator('main h2').innerText()));
 
   console.log('\n== sections ==');
   const wanted = ['How the platform is put together', 'CSP Scanner', 'Custom Scanner September', 'Main Scanner', 'The CSV, column by column', 'Capacity and storage', 'Known limits'];

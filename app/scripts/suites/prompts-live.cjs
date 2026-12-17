@@ -10,6 +10,7 @@
 // plus the dates and the never-write-to-Apollo rule.
 const BASE = process.env.BASE || 'http://localhost:4173';
 const { chromium } = require('playwright');
+const { openView } = require('./nav-helper.cjs');
 let pass = 0, fail = 0;
 const ok = (n, c, d = '') => { c ? (pass++, console.log('  PASS', n)) : (fail++, console.log('  FAIL', n, d)); };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -30,7 +31,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   // the retired-scanner suites do.
   await page.locator('button[aria-label="Retired tabs in Archive"][aria-expanded="false"]').click().catch(() => {});
   await sleep(300);
-  await page.locator('aside button:has-text("Prompts")').first().click(); await sleep(500);
+  await openView(page, 'Prompts'); await sleep(500);
 
   ok('prompts tab opens', await page.locator('h2:has-text("Prompts")').count() === 1);
 

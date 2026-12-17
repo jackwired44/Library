@@ -24,6 +24,7 @@ import LockScreen from "./components/LockScreen";
 import Scanner2 from "./components/Scanner2";
 import Documentation from "./components/Documentation";
 import Diagnostics from "./components/Diagnostics";
+import SettingsView from "./components/Settings";
 import Agents from "./components/Agents";
 import BackupRestore from "./components/BackupRestore";
 import CheatSheet from "./components/CheatSheet";
@@ -117,7 +118,7 @@ export interface UploadedFile {
 
 export type View =
   | "home" | "scanner" | "scanner2" | "scanner3" | "library" | "allleads"
-  | "queue" | "files" | "recycle" | "refresher" | "reps" | "campaigns" | "history" | "lists" | "docs" | "diagnostics" | "agents" | "cleaner" | "prompts" | "rules";
+  | "queue" | "files" | "recycle" | "refresher" | "reps" | "campaigns" | "history" | "lists" | "docs" | "diagnostics" | "agents" | "cleaner" | "prompts" | "rules" | "settings";
 
 /** The three scanners, kept in their own collapsible sidebar section.
  *  Per Jack: "build the scanners into a drop down section on the left hand
@@ -125,52 +126,19 @@ export type View =
 const SCANNER_NAV: { key: View; label: string }[] = [
   { key: "scanner", label: "Main Scanner" },
 ];
-/** Per Jack: "custom and csp scanner are not important anymore those were
- *  one time builds … do not delete them, but instead just hide them". Both
- *  still work exactly as before; they sit behind a small closed toggle at
- *  the bottom of the Scanners group, and their leads stay in All leads. */
-const RETIRED_SCANNER_NAV: { key: View; label: string }[] = [
-  { key: "scanner2", label: "Custom Scanner September" },
-  { key: "scanner3", label: "CSP Scanner" },
-];
-
-/** Per Jack, 2026-12-04: "remove sequence scanner and reps tabs". Same
- *  treatment as the retired scanners above — out of the tab list, code and
- *  suites kept, behind a closed toggle at the foot of the Leads group. A
- *  rep signing in still lands on Reps (see the sign-in handler), and the
- *  toggle opens itself whenever one of them is on screen, so neither view
- *  can be reached and then stranded. */
-const NAV_GROUPS: {
-  title: string;
-  items: { key: View; label: string }[];
-  retired?: { label: string; title: string; items: { key: View; label: string }[] };
-}[] = [
+/** The retired scanners and tabs (Custom September, CSP, Reps, Sequence
+ *  Scanner, Prompts) are listed in components/Settings.tsx now, not here.
+ *  Every one still works and keeps its suite — Jack's rule from
+ *  2026-10-29: "do not delete them, but instead just hide them". */
+// 2026-12-16, per Jack: "i need all leads main scanner and lists thats it
+// really". The sidebar is those three plus Home; every other view lives in
+// Settings (components/Settings.tsx). Nothing was deleted — his own rule
+// from 2026-10-29 — so moving a line back here restores any of them.
+const NAV_GROUPS: { title: string; items: { key: View; label: string }[] }[] = [
   { title: "Leads", items: [
     { key: "allleads", label: "All leads" },
-  ], retired: {
-    label: "Retired tabs",
-    title: "Reps and Sequence Scanner: kept but hidden.",
-    items: [
-      { key: "reps", label: "Reps" },
-      { key: "cleaner", label: "Sequence Scanner" },
-    ],
-  } },
-  // 12/11, per Jack: "get rid of prompts tab here", with the reason —
-  // "this is just the scanner and vault basiclly going forward". Hidden,
-  // not deleted, his own rule from 2026-10-29 ("do not delete them, but
-  // instead just hide them"): the view, its store and its suite are all
-  // untouched, so bringing it back is moving one line.
-  { title: "Archive", items: [
     { key: "lists", label: "Lists" },
-    { key: "history", label: "History" },
-    { key: "rules", label: "Apollo rules" },
-  ], retired: {
-    label: "Retired tabs",
-    title: "Prompts: kept but hidden.",
-    items: [
-      { key: "prompts", label: "Prompts" },
-    ],
-  } },
+  ] },
 ];
 
 
@@ -206,11 +174,6 @@ export default function App() {
   // The Main Scanner batch on screen, waiting for Save, and what Save did.
   const [pendingMain, setPendingMain] = useState<LeadInput[] | null>(null);
   const [mainSaved, setMainSaved] = useState<SaveReport | null>(null);
-  // Sidebar scanner section. A per-viewer display preference, so browser
-  // storage is the right home for it — wrapped, since storage can throw.
-  const [scannersOpen, setScannersOpen] = useState(() => {
-    try { return localStorage.getItem("navScannersOpen") !== "0"; } catch { return true; }
-  });
   // Sidebar collapsed to an icon rail. Display preference only.
   const [navCollapsed, setNavCollapsed] = useState(() => {
     try { return localStorage.getItem("navCollapsed") === "1"; } catch { return false; }
@@ -218,32 +181,6 @@ export default function App() {
   function toggleNavCollapsed() {
     setNavCollapsed((v) => {
       try { localStorage.setItem("navCollapsed", v ? "0" : "1"); } catch { /* preference only */ }
-      return !v;
-    });
-  }
-  // Retired scanners: closed unless opened, or one of them is on screen.
-  const [retiredOpen, setRetiredOpen] = useState(() => {
-    try { return localStorage.getItem("navRetiredScannersOpen") === "1"; } catch { return false; }
-  });
-  function toggleRetired() {
-    setRetiredOpen((v) => {
-      try { localStorage.setItem("navRetiredScannersOpen", v ? "0" : "1"); } catch { /* preference only */ }
-      return !v;
-    });
-  }
-  // Retired tabs inside a nav group (Reps, Sequence Scanner). Same rule.
-  const [retiredTabsOpen, setRetiredTabsOpen] = useState(() => {
-    try { return localStorage.getItem("navRetiredTabsOpen") === "1"; } catch { return false; }
-  });
-  function toggleRetiredTabs() {
-    setRetiredTabsOpen((v) => {
-      try { localStorage.setItem("navRetiredTabsOpen", v ? "0" : "1"); } catch { /* preference only */ }
-      return !v;
-    });
-  }
-  function toggleScanners() {
-    setScannersOpen((v) => {
-      try { localStorage.setItem("navScannersOpen", v ? "0" : "1"); } catch { /* preference only */ }
       return !v;
     });
   }
@@ -1461,21 +1398,12 @@ export default function App() {
             <span className="side-nav-label">Home</span>
           </button>
 
-          {/* Scanners: collapsible. Kept open while one of them is on
-              screen, so collapsing can never hide where you are. With the
-              sidebar collapsed to icons they always show. */}
-          <button
-            className="sidebar-group"
-            onClick={toggleScanners}
-            aria-expanded={scannersOpen || [...SCANNER_NAV, ...RETIRED_SCANNER_NAV].some((i) => i.key === view)}
-          >
-            <span className="sidebar-group-caret">{scannersOpen || [...SCANNER_NAV, ...RETIRED_SCANNER_NAV].some((i) => i.key === view) ? "▾" : "▸"}</span>
-            <span>Scanners</span>
-          </button>
-          {(navCollapsed || scannersOpen || [...SCANNER_NAV, ...RETIRED_SCANNER_NAV].some((i) => i.key === view)) && SCANNER_NAV.map((item) => (
+          {/* 2026-12-16: Main Scanner is one flat item. The retired
+              scanners moved to Settings rather than a nested toggle. */}
+          {SCANNER_NAV.map((item) => (
             <button
               key={item.key}
-              className={`side-nav-btn side-nav-sub${view === item.key ? " active" : ""}`}
+              className={`side-nav-btn${view === item.key ? " active" : ""}`}
               onClick={() => setView(item.key)}
               title={item.label}
             >
@@ -1483,28 +1411,6 @@ export default function App() {
               <span className="side-nav-label">{item.label}</span>
             </button>
           ))}
-          {(scannersOpen || [...SCANNER_NAV, ...RETIRED_SCANNER_NAV].some((i) => i.key === view)) && !navCollapsed && (() => {
-            const shown = retiredOpen || RETIRED_SCANNER_NAV.some((i) => i.key === view);
-            return (
-              <>
-                <button className="side-nav-retired" onClick={toggleRetired} aria-label="Retired scanners" aria-expanded={shown}
-                        title="Custom Scanner September and CSP Scanner: one-time builds, kept but hidden.">
-                  {shown ? "▾" : "▸"} Retired scanners
-                </button>
-                {shown && RETIRED_SCANNER_NAV.map((item) => (
-                  <button
-                    key={item.key}
-                    className={`side-nav-btn side-nav-sub${view === item.key ? " active" : ""}`}
-                    onClick={() => setView(item.key)}
-                    title={item.label}
-                  >
-                    <NavIcon name={item.key} />
-                    <span className="side-nav-label">{item.label}</span>
-                  </button>
-                ))}
-              </>
-            );
-          })()}
 
           {NAV_GROUPS.map((g) => (
             <div key={g.title}>
@@ -1523,56 +1429,19 @@ export default function App() {
                   )}
                 </button>
               ))}
-              {g.retired && !navCollapsed && (() => {
-                // Open whenever one of them is on screen, so a view reached
-                // from elsewhere (a rep's sign-in lands on Reps) is never
-                // left with no way back to it.
-                const shown = retiredTabsOpen || g.retired.items.some((i) => i.key === view);
-                return (
-                  <>
-                    <button className="side-nav-retired" onClick={toggleRetiredTabs}
-                            aria-label={`${g.retired.label} in ${g.title}`} aria-expanded={shown}
-                            title={g.retired.title}>
-                      {shown ? "▾" : "▸"} {g.retired.label}
-                    </button>
-                    {shown && g.retired.items.map((item) => (
-                      <button
-                        key={item.key}
-                        className={`side-nav-btn side-nav-sub${view === item.key ? " active" : ""}`}
-                        onClick={() => setView(item.key)}
-                        title={item.label}
-                      >
-                        <NavIcon name={item.key} />
-                        <span className="side-nav-label">{item.label}</span>
-                      </button>
-                    ))}
-                  </>
-                );
-              })()}
             </div>
           ))}
         </nav>
         <div className="sidebar-foot">
+          {/* Everything else: History, Apollo rules, Documentation,
+              Diagnostics, Agents, the Cheat Sheet, Platform notes and every
+              retired tab. One hop, nothing deleted. */}
           <button
-            onClick={() => setView("docs")}
-            className={`side-nav-btn${view === "docs" ? " active" : ""}`}
-            aria-label="Documentation"
-            title="Documentation"
-          ><NavIcon name="docs" /><span className="side-nav-label">Documentation</span></button>
-          <button
-            onClick={() => setView("diagnostics")}
-            className={`side-nav-btn${view === "diagnostics" ? " active" : ""}`}
-            aria-label="Diagnostics"
-            title="Diagnostics"
-          ><NavIcon name="diagnostics" /><span className="side-nav-label">Diagnostics</span></button>
-          <button
-            onClick={() => setView("agents")}
-            className={`side-nav-btn${view === "agents" ? " active" : ""}`}
-            aria-label="Agents"
-            title="Agents: the ten review agents, their reports, your approvals and pauses"
-          ><NavIcon name="agents" /><span className="side-nav-label">Agents</span></button>
-          <button onClick={() => setNotesPanelTab("cheatsheet")} className="side-nav-btn" aria-label="Cheat Sheet" title="Cheat Sheet"><NavIcon name="cheatsheet" /><span className="side-nav-label">Cheat Sheet</span></button>
-          <button onClick={() => setNotesPanelTab("notes")} className="side-nav-btn" aria-label="Platform notes" title="Platform notes"><NavIcon name="notes" /><span className="side-nav-label">Platform notes</span></button>
+            onClick={() => setView("settings")}
+            className={`side-nav-btn${view === "settings" ? " active" : ""}`}
+            aria-label="Settings"
+            title="Settings: every other tab, the Cheat Sheet and Platform notes"
+          ><NavIcon name="cheatsheet" /><span className="side-nav-label">Settings</span></button>
         </div>
       </aside>
 
@@ -1652,6 +1521,13 @@ export default function App() {
         {view === "cleaner" && <SequenceCleaner onPullHubspot={pullHubspot} />}
         {view === "prompts" && <EmailPrompts />}
         {view === "rules" && <ApolloRules />}
+        {view === "settings" && (
+          <SettingsView
+            onNavigate={setView}
+            onCheatSheet={() => setNotesPanelTab("cheatsheet")}
+            onNotes={() => setNotesPanelTab("notes")}
+          />
+        )}
         {view === "diagnostics" && (
           <Diagnostics leads={leads} apolloIndex={apolloIndex} lists={leadLists}
                        onNavigate={(v) => { if (v === "allleads") { setLeadsStatusEntry(""); setLeadsSequenceEntry(""); setLeadsPresetEntry(""); } setView(v); }} />

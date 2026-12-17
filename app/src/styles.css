@@ -2721,3 +2721,15 @@ details.panel.fold[open] > summary.fold-head::before { content: "▾"; }
 .menu-item:hover { background: var(--bg-hover, var(--surface-sunken)); }
 .menu-item.danger { color: #B5443B; }
 .menu-item.danger:hover { background: #FBEAE8; }
+
+/* Settings (2026-12-16): every tab that is not Main Scanner, All leads or
+   Lists. Rows, not tiles — this is a directory, not a dashboard. */
+.settings-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 8px; }
+.settings-row {
+  display: flex; flex-direction: column; gap: 2px; text-align: left;
+  padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px;
+  background: var(--surface); cursor: pointer; font: inherit; color: inherit;
+}
+.settings-row:hover { border-color: var(--border-strong, #c4d2d6); background: var(--surface-sunken); }
+.settings-row-label { font-weight: 600; font-size: 13.5px; }
+.settings-row-blurb { font-size: 12px; color: var(--muted); }

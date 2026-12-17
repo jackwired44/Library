@@ -5,6 +5,7 @@
 const BASE = process.env.BASE || 'http://localhost:4173';
 const EXE = process.env.PW_CHROMIUM || undefined;
 const { chromium } = require('playwright');
+const { openView } = require('./nav-helper.cjs');
 let pass = 0, fail = 0;
 const ok = (n, c, d = '') => { c ? (pass++, console.log('  PASS', n)) : (fail++, console.log('  FAIL', n, d)); };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -98,7 +99,7 @@ const MOCK = () => {
   await page.goto(BASE);
   await page.fill('input[aria-label="Email"]', 'jack@wiredcio.com'); await page.fill('input[type=password]', 'changeme');
   await page.click('button:has-text("Unlock")'); await sleep(900);
-  await page.locator('button[aria-label="Retired tabs in Leads"][aria-expanded="false"]').click({ timeout: 2000 }).catch(() => {}); await page.locator('aside button:has-text("Sequence Scanner")').first().click(); await sleep(400);
+  await openView(page, 'Sequence Scanner'); await sleep(400);
   ok('cleaner screen opens', await page.locator('h2:has-text("Sequence Scanner")').count() === 1);
   await page.click('button:has-text("Load sequences")'); await sleep(500);
   ok('sequences listed', await page.locator('label:has-text("Jack M365 Sequence")').count() === 1 && await page.locator('label:has-text("Jacks Dynamics Sequence")').count() === 1);

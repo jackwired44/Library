@@ -9,6 +9,7 @@
 const BASE = process.env.BASE || 'http://localhost:4173';
 const EXE = (require('fs').existsSync('/opt/pw-browsers/chromium-1194/chrome-linux/chrome') ? '/opt/pw-browsers/chromium-1194/chrome-linux/chrome' : undefined);
 const { chromium } = require('playwright');
+const { openView } = require('./nav-helper.cjs');
 const path = require('path');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const SNAPSHOT = path.join(process.cwd(), '..', 'apollo-sequences-2026-10-08.csv');
@@ -21,7 +22,7 @@ const ok = (n, c, d = '') => { c ? pass++ : (fail++, console.log(`  FAIL ${n}${d
   const page = await (await b.newContext({ viewport: { width: 1500, height: 1000 } })).newPage();
   const errs = [];
   page.on('pageerror', e => errs.push(e.message));
-  const nav = async name => { if (name === 'Sequences') { await page.locator('.side-nav-btn', { hasText: 'All leads' }).first().click(); await sleep(400); await page.locator('.seg-btn', { hasText: 'Sequences' }).first().click(); } else { await page.locator('.side-nav-btn', { hasText: name }).first().click(); } await sleep(700); };
+  const nav = async name => { if (name === 'Sequences') { await page.locator('.side-nav-btn', { hasText: 'All leads' }).first().click(); await sleep(400); await page.locator('.seg-btn', { hasText: 'Sequences' }).first().click(); } else { await openView(page, name); } await sleep(700); };
   const main = async () => (await page.locator('main').innerText()).replace(/\s+/g, ' ');
 
   await page.goto(BASE); await sleep(700);

@@ -9,6 +9,7 @@
 const BASE = process.env.BASE || 'http://localhost:4173';
 const EXE = process.env.PW_CHROMIUM || undefined;
 const { chromium } = require('playwright');
+const { openView } = require('./nav-helper.cjs');
 let pass = 0, fail = 0;
 const ok = (n, c, d = '') => { c ? (pass++, console.log('  ok   ' + n)) : (fail++, console.log(`  FAIL ${n}${d ? ' — ' + d : ''}`)); };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -80,7 +81,7 @@ const MOCK = () => {
   await page.click('button:has-text("Unlock")'); await sleep(1200);
 
   // --- run the check with no HubSpot data at all -------------------------
-  await page.locator('button[aria-label="Retired tabs in Leads"][aria-expanded="false"]').click({ timeout: 2000 }).catch(() => {}); await page.locator('aside button:has-text("Sequence Scanner")').first().click(); await sleep(500);
+  await openView(page, 'Sequence Scanner'); await sleep(500);
   await page.click('button:has-text("Load sequences")'); await sleep(600);
   await page.locator('label:has-text("Jacks Dynamics Sequence") input').check();
   await page.click('button:has-text("Run check (1)")'); await sleep(1500);

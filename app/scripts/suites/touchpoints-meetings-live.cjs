@@ -13,6 +13,7 @@
 const BASE = process.env.BASE || 'http://localhost:4173';
 const EXE = (require('fs').existsSync('/opt/pw-browsers/chromium-1194/chrome-linux/chrome') ? '/opt/pw-browsers/chromium-1194/chrome-linux/chrome' : undefined);
 const { chromium } = require('playwright');
+const { openView } = require('./nav-helper.cjs');
 const os = require('os'); const fs = require('fs'); const path = require('path');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const q = v => `"${String(v).replace(/"/g, '""')}"`;
@@ -89,7 +90,7 @@ const ok = (n, c, d = '') => { c ? (pass++, console.log('  ok   ' + n)) : (fail+
   page.on('dialog', d => d.accept());
   page.setDefaultTimeout(120000);
   const nav = async (name, sub) => {
-    await page.locator('.side-nav-btn', { hasText: name }).first().click(); await sleep(500);
+    await openView(page, name); await sleep(500);
     if (sub) { await page.locator('.seg-btn', { hasText: sub }).first().click(); await sleep(500); }
     await page.evaluate(() => document.querySelectorAll('details.fold').forEach((d) => { d.open = true; })); await sleep(150);
   };
@@ -141,7 +142,14 @@ const ok = (n, c, d = '') => { c ? (pass++, console.log('  ok   ' + n)) : (fail+
   ok('a free email domain never blocks a lead', /^—$/.test((await cell('FREE CO', 'meetings')).trim()), await cell('FREE CO', 'meetings'));
   ok('a lead with no deal or meeting reads —', /^—$/.test((await cell('ACTIVE CO', 'meetings')).trim()));
   const exportAfter = (t.match(/Export (\d+) for Apollo/) || [])[1];
-  ok('Account manager only leads leave the download (4 fewer)', Number(exportBefore) - Number(exportAfter) === 4, `${exportBefore} -> ${exportAfter}`);
+  // Re-pointed 2026-12-16. This pinned the deal lock REMOVING leads from the
+  // download — the behaviour Jack replaced on 2026-12-11 when he chose to make
+  // every source informational ("still keep it as strong but make it known
+  // where it stands"). The deal still shows: the Meetings column and the
+  // Account manager only standing are asserted directly above and below. What
+  // changed is that it no longer silently shrinks what he can export.
+  ok('a deal is informational — it no longer shrinks the download',
+     Number(exportBefore) === Number(exportAfter), `${exportBefore} -> ${exportAfter}`);
 
   console.log('\n== where they stand ==');
   const standing = (await page.locator('[aria-label="Apollo standing"]').innerText()).replace(/\s+/g, ' ');

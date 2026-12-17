@@ -27,7 +27,7 @@
 import { apolloHandleFrom, pickContact, isRateLimitError, rateLimitFrom, type LiveHandle } from "./apolloLive";
 import { getMcp, getSequenceScannerMcp, describeApolloError } from "./apolloEnrich";
 import { FIELD_NOTE } from "./apolloSequences";
-import { splitFullName, isNameCredential } from "./detection";
+import { splitFullName, isNameCredential, stripSnippetPrefix, EXPORT_LABELS } from "./detection";
 import { noteWithPrevious, normEmail } from "./leadStore";
 import { seenNameKey } from "./seenBefore";
 import type { StoredLead } from "./leadStore";
@@ -479,4 +479,74 @@ export async function addToApolloList(opts: {
     opts.onProgress?.(Math.min(i + ADD_CHUNK, ids.length), ids.length);
   }
   return { added, url, errors };
+}
+
+/* ---------------------------------------------------------------------
+ * The Apollo CSV import file.
+ *
+ * Per Jack, 2026-12-15: "the push and upload to apollo needs to give me a
+ * csv file that is in apollos csv imports to add to", "this list needs to
+ * map to a selected csv to add to it", "and be able to update notes also".
+ *
+ * Two files come out of this, both for Apollo's own CSV importer and
+ * neither needing a write grant:
+ *   1. ADD    — the people Apollo has never seen. They cannot be added by
+ *               API (that would be creating them), so they come as a file.
+ *   2. NOTES  — the people Apollo already has, with today's scanned note.
+ *               Apollo's import matches an existing contact on email and
+ *               updates it, so this is how a note is rewritten without
+ *               apollo_contacts_update (which the live page's grant does
+ *               not carry — see CLAUDE.md 2026-12-15).
+ *
+ * Both carry a Lists column naming the Apollo list, so the import files
+ * them into the list Jack picked rather than leaving it to the mapping
+ * screen. Apollo's importer also offers a list picker of its own; the
+ * column just means it is already filled in.
+ * ------------------------------------------------------------------ */
+
+/** The ten Main Scanner columns Apollo already imports, plus the list. */
+export const APOLLO_IMPORT_LABELS = [...EXPORT_LABELS, "Lists"] as const;
+export type ApolloImportRow = Record<(typeof APOLLO_IMPORT_LABELS)[number], string>;
+
+/**
+ * One lead in Apollo's import shape.
+ *
+ * The Notes column is the SCANNED note alone — deliberately not the
+ * "Apollo: <standing> · …" form `listRowFor` builds for a status export.
+ * That prefix is this platform's own read of where the lead stands; a note
+ * being written INTO Apollo should carry what the lead said, not what we
+ * think of it.
+ */
+export function apolloImportRow(lead: StoredLead, listName: string): ApolloImportRow {
+  const [first, last] = splitFullName(lead.contact || "");
+  return {
+    "First Name": first,
+    "Last Name": last,
+    Title: lead.title || "",
+    "Company Name": lead.company || "",
+    Email: lead.email || "",
+    "Work Direct Phone": lead.phone || "",
+    "Mobile Phone": lead.mobilePhone || "",
+    "Number of Employees": "",
+    "Product Area": lead.productArea || "",
+    Notes: stripSnippetPrefix(noteWithPrevious(lead.notes || "")),
+    Lists: listName,
+  };
+}
+
+/** Rows for the notes-update file: only leads Apollo can match, which
+ *  means only leads carrying an email. One without is reported, never
+ *  written — an import row Apollo cannot match would silently CREATE a
+ *  duplicate instead of updating anyone. */
+export function notesUpdateRows(leads: StoredLead[], listName: string): {
+  rows: ApolloImportRow[];
+  noEmail: number;
+} {
+  const rows: ApolloImportRow[] = [];
+  let noEmail = 0;
+  for (const l of leads) {
+    if (!normEmail(l.email).includes("@")) { noEmail++; continue; }
+    rows.push(apolloImportRow(l, listName));
+  }
+  return { rows, noEmail };
 }

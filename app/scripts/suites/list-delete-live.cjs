@@ -6,6 +6,7 @@
 const BASE = process.env.BASE || 'http://localhost:4173';
 const EXE = (require('fs').existsSync('/opt/pw-browsers/chromium-1194/chrome-linux/chrome') ? '/opt/pw-browsers/chromium-1194/chrome-linux/chrome' : undefined);
 const { chromium } = require('playwright');
+const { openView } = require('./nav-helper.cjs');
 const os = require('os'); const fs = require('fs'); const path = require('path');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const q = v => `"${String(v).replace(/"/g, '""')}"`;
@@ -30,7 +31,7 @@ const ok = (n, c, d = '') => { c ? (pass++, console.log('  ok   ' + n)) : (fail+
   await page.goto(BASE + '/__host'); await sleep(1500);
   const f = page.frameLocator('#app');
   const frame = () => page.frames().find(x => x !== page.mainFrame());
-  const nav = async name => { await f.locator('.side-nav-btn', { hasText: name }).first().click(); await sleep(700); };
+  const nav = async name => { await openView(f, name); await sleep(700); };
 
   await f.locator('input[aria-label="Email"]').fill('jack@wiredcio.com');
   await f.locator('input[type=password]').fill('changeme');

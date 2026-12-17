@@ -14,13 +14,11 @@
  */
 import { useRef, useState } from "react";
 import { previewPush, applyPush, hasChange, splitForListPush, apolloListExists, addToApolloList,
-  loadApolloLists, readApolloListMembers,
+  loadApolloLists, readApolloListMembers, apolloImportRow, notesUpdateRows, APOLLO_IMPORT_LABELS,
   type PushPlan, type PushProgress, type PushResult, type ApolloListInfo,
   type ApolloListMembers } from "../lib/apolloPush";
 import { confirmAction } from "../lib/confirmBox";
 import { downloadBlob, toCSV } from "../lib/csv";
-import { EXPORT_LABELS } from "../lib/detection";
-import { listRowForLead } from "./ApolloStatus";
 import type { StoredLead } from "../lib/leadStore";
 
 const cut = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
@@ -146,12 +144,42 @@ export default function ListPushPanel({ listName, leads, onClose, notesOnly }: {
   /** A CSV of only the leads Apollo has never seen — the other half of the
    *  split. Imported into the SAME Apollo list, it adds exactly those, so
    *  the whole list never goes through import a second time. */
+  /** The Apollo list this file should file into: the one picked, else this
+   *  platform list's own name (9/10 they match — Jack, 12/15). */
+  const importList = () => (typeof found === "object" && found ? found.name : target.trim() || listName);
+  const fileName = (suffix: string) =>
+    `${importList().replace(/[^\w .-]+/g, " ").trim()} — ${suffix}.csv`;
+
+  /** The people Apollo has never seen. They cannot be added by API without
+   *  CREATING them, so this is the file that adds them — in Apollo's import
+   *  shape, already carrying the list name. */
   async function downloadMissing() {
     const want = new Set((split?.missing ?? []).map((p) => p.key));
-    const rows = leads.filter((l) => want.has(l.key)).map((l) => listRowForLead(l, null));
+    const rows = leads.filter((l) => want.has(l.key)).map((l) => apolloImportRow(l, importList()));
     if (!rows.length) return;
-    const name = `${(target.trim() || listName).replace(/[^\w .-]+/g, " ").trim()} — not in Apollo.csv`;
-    await downloadBlob(toCSV(rows, EXPORT_LABELS), name);
+    await downloadBlob(toCSV(rows, APOLLO_IMPORT_LABELS), fileName("add to Apollo"));
+  }
+
+  /**
+   * Per Jack: "and be able to update notes also." Apollo's import matches an
+   * existing contact on email and updates it, so this rewrites their Notes
+   * without apollo_contacts_update — which the live page's grant does not
+   * carry. Everyone on this list with an email, their current scanned note.
+   */
+  async function downloadNotes() {
+    const { rows, noEmail } = notesUpdateRows(leads, importList());
+    if (!rows.length) {
+      setAddNote("None of this list's leads carry an email, so Apollo has nothing to match them on.");
+      return;
+    }
+    const ok = await downloadBlob(toCSV(rows, APOLLO_IMPORT_LABELS), fileName("update notes"));
+    if (ok) {
+      setAddNote(
+        `${rows.length.toLocaleString()} lead${rows.length === 1 ? "" : "s"} written with today's notes` +
+        `${noEmail ? `, ${noEmail} skipped with no email to match on` : ""}. ` +
+        `Import it in Apollo with "Update existing" so it rewrites their Notes.`,
+      );
+    }
   }
 
   async function runAddToList() {
@@ -321,11 +349,26 @@ export default function ListPushPanel({ listName, leads, onClose, notesOnly }: {
                   has get pushed, and the rest should come out as a SMALL
                   import file rather than re-importing the whole list. */}
               <button className="btn btn-sm btn-secondary" onClick={downloadMissing} disabled={!!busy}
-                aria-label="Download the ones Apollo does not have">
-                ⬇ Download these {split.missing.length}
+                aria-label="Download the ones Apollo does not have"
+                title={`An Apollo import CSV of just these ${split.missing.length}, already carrying "${importList()}" in its Lists column.`}>
+                ⬇ Apollo import CSV ({split.missing.length})
               </button>
             </div>
           )}
+          <div className="muted" style={{ fontSize: 12.5, marginTop: 6, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+            {/* Per Jack 2026-12-15: "and be able to update notes also."
+                Apollo's import updates an existing contact matched on email,
+                so this rewrites Notes with no write grant at all. */}
+            <span>
+              To rewrite their Notes in Apollo, import this with "Update existing" — it matches on email,
+              so nobody is created.
+            </span>
+            <button className="btn btn-sm btn-secondary" onClick={downloadNotes} disabled={!!busy}
+              aria-label="Download the notes update CSV"
+              title={`Every lead on this list with an email, their current scanned note, filed into "${importList()}".`}>
+              ⬇ Notes update CSV
+            </button>
+          </div>
           {addNote && <div style={{ fontSize: 12.5, marginTop: 6 }}>{addNote}</div>}
         </div>
       )}

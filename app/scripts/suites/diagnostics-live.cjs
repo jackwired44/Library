@@ -9,6 +9,7 @@
 const BASE = process.env.BASE || 'http://localhost:4173';
 const EXE = (require('fs').existsSync('/opt/pw-browsers/chromium-1194/chrome-linux/chrome') ? '/opt/pw-browsers/chromium-1194/chrome-linux/chrome' : undefined);
 const { chromium } = require('playwright');
+const { openView } = require('./nav-helper.cjs');
 const os = require('os'); const fs = require('fs'); const path = require('path');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const q = v => `"${String(v).replace(/"/g, '""')}"`;
@@ -66,7 +67,7 @@ const ok = (n, c, d = '') => { c ? (pass++, console.log('  ok   ' + n)) : (fail+
   page.on('pageerror', e => errs.push('PAGEERROR ' + e.message));
   page.on('dialog', d => d.accept());
   page.setDefaultTimeout(120000);
-  const nav = async name => { const inApollo = name === 'In Apollo'; await page.locator('.side-nav-btn', { hasText: inApollo ? 'All leads' : name }).first().click(); await sleep(400); if (inApollo) await page.locator('.seg-btn', { hasText: 'Apollo standing' }).first().click(); await sleep(600); await page.evaluate(() => document.querySelectorAll('details.fold').forEach((d) => { d.open = true; })); await sleep(100); };
+  const nav = async name => { const inApollo = name === 'In Apollo'; await openView(page, inApollo ? 'All leads' : name); await sleep(400); if (inApollo) await page.locator('.seg-btn', { hasText: 'Apollo standing' }).first().click(); await sleep(600); await page.evaluate(() => document.querySelectorAll('details.fold').forEach((d) => { d.open = true; })); await sleep(100); };
   const main = async () => (await page.locator('main').innerText()).replace(/\s+/g, ' ');
   const rowOf = async co => (await page.locator('.data-table tbody tr', { hasText: co }).first().innerText()).replace(/\s+/g, ' ');
 
@@ -83,7 +84,7 @@ const ok = (n, c, d = '') => { c ? (pass++, console.log('  ok   ' + n)) : (fail+
   await page.locator('button[aria-label="Save to platform"]', { hasText: 'Save only' }).click(); await sleep(900);
 
   console.log('\n== before any Apollo check ==');
-  await page.locator('button[aria-label="Diagnostics"]').click(); await sleep(900);
+  await nav('Diagnostics'); await sleep(900);
   let t = await main();
   ok('Diagnostics opens from the sidebar', /Diagnostics/.test(t) && /over 4 leads/.test(t), t.slice(0, 300));
   ok('  every check passes on clean data', /All \d+ checks pass — the numbers match/.test(t), t.slice(0, 900));
@@ -99,7 +100,7 @@ const ok = (n, c, d = '') => { c ? (pass++, console.log('  ok   ' + n)) : (fail+
   await page.locator('.side-nav-btn', { hasText: 'All leads' }).first().click(); await sleep(900);
   await page.locator('button', { hasText: /^⟳ Check 4 in Apollo/ }).first().click();
   await page.waitForFunction(() => /Apollo check done:/.test(document.querySelector('[aria-label="Apollo check"]')?.textContent || ''), null, { timeout: 60000 });
-  await page.locator('button[aria-label="Diagnostics"]').click(); await sleep(900);
+  await nav('Diagnostics'); await sleep(900);
   t = await main();
   ok('  every check still passes', /All \d+ checks pass/.test(t), t.slice(0, 900));
   ok('  Strong Signal unchecked drops to 0', /^\S+ Strong Signal leads never checked against Apollo .* 0 /.test(await gap('strong-unchecked')), await gap('strong-unchecked'));

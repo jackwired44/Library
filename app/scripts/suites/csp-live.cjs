@@ -3,6 +3,7 @@
 const BASE = process.env.BASE || 'http://localhost:4173';
 const EXE = (require('fs').existsSync('/opt/pw-browsers/chromium-1194/chrome-linux/chrome') ? '/opt/pw-browsers/chromium-1194/chrome-linux/chrome' : undefined);
 const { chromium } = require('playwright');
+const { openView } = require('./nav-helper.cjs');
 const fs = require('fs'), os = require('os'), path = require('path');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let pass = 0, fail = 0;
@@ -41,10 +42,21 @@ fs.writeFileSync(CSP, csv);
   await page.click('button:has-text("Unlock")'); await sleep(1200);
 
   console.log('\n== nav ==');
-  await page.locator('button[aria-label="Retired scanners"][aria-expanded="false"]').click({ timeout: 2000 }).catch(() => {}); const navs = await page.locator('.side-nav-btn').allInnerTexts();
-  ok('CSP Scanner is its own item in the left nav', navs.some(t => /CSP Scanner/.test(t)), navs.join(' | '));
-  ok('the SMC scanner keeps its own name', navs.some(t => /Custom Scanner September/.test(t)), navs.join(' | '));
-  await page.locator('button[aria-label="Retired scanners"][aria-expanded="false"]').click({ timeout: 2000 }).catch(() => {}); await page.locator('.side-nav-btn', { hasText: 'CSP Scanner' }).first().click(); await sleep(800);
+  // 2026-12-16: re-pointed, not loosened. Per Jack, "i need all leads main
+  // scanner and lists thats it really" — both scanners moved OUT of the
+  // sidebar into Settings, kept whole (his 2026-10-29 rule). What these
+  // assert is unchanged: each is still reachable and still carries its own
+  // name. Only where you click changed. A third check was added that the
+  // sidebar really is down to the working set, so the move is pinned from
+  // both sides rather than just being tolerated.
+  const navs = await page.locator('.side-nav-btn').allInnerTexts();
+  ok('the sidebar is the working set only',
+    !navs.some(t => /CSP Scanner|Custom Scanner September/.test(t)), navs.join(' | '));
+  await page.locator('.side-nav-btn', { hasText: 'Settings' }).first().click(); await sleep(500);
+  const settings = await page.locator('.settings-row-label').allInnerTexts();
+  ok('CSP Scanner is its own item, in Settings', settings.some(t => /^CSP Scanner$/.test(t)), settings.join(' | '));
+  ok('the SMC scanner keeps its own name', settings.some(t => /Custom Scanner September/.test(t)), settings.join(' | '));
+  await openView(page, 'CSP Scanner'); await sleep(800);
   ok('it opens on its own page', /CSP Scanner/.test(await page.locator('main').innerText()));
   ok('the upload drop zone is there', await page.locator('input[type=file]').count() > 0);
 
@@ -278,7 +290,7 @@ fs.writeFileSync(CSP, csv);
   const listsTxt = await page.locator('main').innerText();
   ok('the list appears in Lists with every lead', /Aug open lane/.test(listsTxt), listsTxt.slice(0, 200));
   ok('  holding all six', /\b6\b/.test(listsTxt), listsTxt.slice(0, 300));
-  await page.locator('button[aria-label="Retired scanners"][aria-expanded="false"]').click({ timeout: 2000 }).catch(() => {}); await page.locator('.side-nav-btn', { hasText: 'CSP Scanner' }).first().click(); await sleep(800);
+  await openView(page, 'CSP Scanner'); await sleep(800);
   await page.setInputFiles('input[type=file]', CSP); await sleep(2500);
 
   console.log('\n== downloads ==');
@@ -316,11 +328,11 @@ fs.writeFileSync(CSP, csv);
   ok('  and the hard stop is an opt-in', await page.locator('label:has-text("hard stop") input[type=checkbox]').isChecked() === false);
 
   console.log('\n== isolation ==');
-  await page.locator('button[aria-label="Retired scanners"][aria-expanded="false"]').click({ timeout: 2000 }).catch(() => {}); await page.locator('.side-nav-btn', { hasText: 'Custom Scanner September' }).first().click(); await sleep(900);
+  await openView(page, 'Custom Scanner September'); await sleep(900);
   const smcBody = await page.locator('main').innerText();
   ok('the SMC scanner does not show the CSP scan', !/ACME MANUFACTURING/.test(smcBody));
   ok('  and shows its own rules, not the scoring ones', !/Score 0.100/.test(smcBody));
-  await page.locator('button[aria-label="Retired scanners"][aria-expanded="false"]').click({ timeout: 2000 }).catch(() => {}); await page.locator('.side-nav-btn', { hasText: 'CSP Scanner' }).first().click(); await sleep(900);
+  await openView(page, 'CSP Scanner'); await sleep(900);
   ok('CSP starts clean rather than replaying a stale scan', !/ACME MANUFACTURING/.test(await page.locator('main').innerText()));
 
   ok('no page errors', errs.length === 0, errs.join(' | '));

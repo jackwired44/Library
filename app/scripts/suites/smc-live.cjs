@@ -2,6 +2,7 @@
 const BASE = process.env.BASE || 'http://localhost:4173';
 const EXE = (require('fs').existsSync('/opt/pw-browsers/chromium-1194/chrome-linux/chrome') ? '/opt/pw-browsers/chromium-1194/chrome-linux/chrome' : undefined);
 const { chromium } = require('playwright');
+const { openView } = require('./nav-helper.cjs');
 const samples = require('../fixtures/smc-samples.json');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let pass = 0, fail = 0;
@@ -47,22 +48,26 @@ const csv = ['companyname,description,campaignidname,emailaddress1,fullname']
   await page.click('button:has-text("Unlock")'); await sleep(1200);
 
   console.log('\n== nav placement ==');
-  await page.locator('button[aria-label="Retired scanners"][aria-expanded="false"]').click({ timeout: 2000 }).catch(() => {}); 
+  
   const nav = (await page.locator('.side-nav-btn').allInnerTexts()).map(t => t.split('\n')[0].trim());
-  // The three scanners sit together at the top, in the order they were
-  // built, with the rest of the platform below them.
-  // Per Jack the scanners now live in their own collapsible section, with
-  // the lead views (All leads, Apollo queue, Campaigns) between them and
-  // the archive — so "together, in build order, above All leads" is the
-  // invariant, not "directly above". (The Lead library is now a tab inside
-  // All leads, not a sidebar item.)
-  ok('the three scanners sit together above All leads',
-     nav.indexOf('Main Scanner') >= 0 &&
-     nav.indexOf('Custom Scanner September') === nav.indexOf('Main Scanner') + 1 &&
-     nav.indexOf('CSP Scanner') === nav.indexOf('Custom Scanner September') + 1 &&
-     nav.indexOf('All leads') > nav.indexOf('CSP Scanner') && !nav.includes('Lead library'), JSON.stringify(nav));
+  // Re-pointed 2026-12-16. This block used to pin the three scanners together
+  // in the sidebar in build order — exactly the arrangement Jack replaced:
+  // "i need all leads main scanner and lists thats it really". The sidebar is
+  // now the working set and the two one-time scanners live in Settings, kept
+  // whole (his 2026-10-29 rule: hide, never delete). So the invariant is now
+  // the working set itself, plus both scanners still being reachable by name.
+  ok('the sidebar is the working set only',
+     nav.indexOf('Main Scanner') >= 0 && nav.indexOf('All leads') > nav.indexOf('Main Scanner') &&
+     nav.includes('Lists') && !nav.includes('Custom Scanner September') &&
+     !nav.includes('CSP Scanner') && !nav.includes('Lead library'), JSON.stringify(nav));
 
-  await page.locator('button[aria-label="Retired scanners"][aria-expanded="false"]').click({ timeout: 2000 }).catch(() => {}); await page.locator('.side-nav-btn', { hasText: 'Custom Scanner' }).first().click(); await sleep(600);
+  await page.locator('.side-nav-btn', { hasText: 'Settings' }).first().click(); await sleep(400);
+  const settingsLabels = (await page.locator('.settings-row-label').allInnerTexts()).map(t => t.trim());
+  ok('  both one-time scanners are kept, under their own names, in Settings',
+     settingsLabels.includes('Custom Scanner September') && settingsLabels.includes('CSP Scanner'),
+     JSON.stringify(settingsLabels));
+
+  await openView(page, 'Custom Scanner September'); await sleep(600);
 
   console.log('\n== upload the real SMC batch ==');
   await page.setInputFiles('input[type=file]', { name: 'smc.csv', mimeType: 'text/csv', buffer: Buffer.from(csv) });

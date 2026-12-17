@@ -5,6 +5,7 @@
 const BASE = process.env.BASE || 'http://localhost:4173';
 const EXE = (require('fs').existsSync('/opt/pw-browsers/chromium-1194/chrome-linux/chrome') ? '/opt/pw-browsers/chromium-1194/chrome-linux/chrome' : undefined);
 const { chromium } = require('playwright');
+const { openView } = require('./nav-helper.cjs');
 const os = require('os'); const fs = require('fs'); const path = require('path');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const q = v => `"${String(v).replace(/"/g, '""')}"`;
@@ -40,7 +41,7 @@ const signIn = async (page, email, pw) => {
   await page.setInputFiles('input[type=file]', FILE);
   await page.waitForFunction(() => !!document.querySelector('.data-table tbody tr')); await sleep(600);
   await page.locator('button[aria-label="Save to platform"]').first().click(); await sleep(900);
-  await page.locator('button[aria-label="Retired tabs in Leads"][aria-expanded="false"]').click({ timeout: 2000 }).catch(() => {}); await page.locator('.side-nav-btn', { hasText: 'Reps' }).first().click(); await sleep(600);
+  await openView(page, 'Reps'); await sleep(600);
   await page.locator('[aria-label="Rep"] button', { hasText: 'Unassigned' }).click(); await sleep(500);
   const head = await page.locator('table[aria-label="Unassigned\'s leads"] thead').innerText();
   ok('her lead table shows first, last, company, email, phone, signal and scanned note',

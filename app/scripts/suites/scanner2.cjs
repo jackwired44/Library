@@ -2,6 +2,7 @@
 const BASE = process.env.BASE || 'http://localhost:4173';
 const EXE = (require('fs').existsSync('/opt/pw-browsers/chromium-1194/chrome-linux/chrome') ? '/opt/pw-browsers/chromium-1194/chrome-linux/chrome' : undefined);
 const { chromium } = require('playwright');
+const { openView } = require('./nav-helper.cjs');
 const OUT = require('os').tmpdir();
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let pass = 0, fail = 0;
@@ -43,8 +44,15 @@ const csv = [
   await page.click('button:has-text("Unlock")'); await sleep(1200);
 
   console.log('\n== nav + separate gate ==');
-  await page.locator('button[aria-label="Retired scanners"][aria-expanded="false"]').click({ timeout: 2000 }).catch(() => {}); ok('Custom Scanner appears in the nav', await page.locator('.side-nav-btn:has-text("Custom Scanner")').count() > 0);
-  await page.locator('button[aria-label="Retired scanners"][aria-expanded="false"]').click({ timeout: 2000 }).catch(() => {}); await page.locator('.side-nav-btn', { hasText: 'Custom Scanner' }).first().click(); await sleep(700);
+  // Re-pointed 2026-12-16: per Jack the sidebar is the working set only
+  // ("i need all leads main scanner and lists thats it really"), so Custom
+  // Scanner moved into Settings. It is kept whole, not deleted — which is
+  // what this check is really for, so it now asserts it is still reachable
+  // by its own name rather than which list it sits in.
+  await page.locator('.side-nav-btn', { hasText: 'Settings' }).first().click(); await sleep(350);
+  ok('Custom Scanner is kept, by name, in Settings',
+     await page.locator('button[aria-label="Open Custom Scanner September"]').count() === 1);
+  await openView(page, 'Custom Scanner September'); await sleep(700);
   ok('Custom Scanner opens directly — no gate', await page.locator('input[type=file]').count() > 0);
 
   console.log('\n== upload an unfamiliar CSV shape ==');
@@ -173,7 +181,7 @@ const csv = [
   await page.locator('.side-nav-btn', { hasText: 'All leads' }).first().click(); await sleep(500); await page.locator('.seg-btn', { hasText: 'Monthly files' }).first().click(); await sleep(900);
   const lib = await txt();
   ok('nothing from the Custom Scanner reached the Lead library', !/Alpine Freight|Borden Labs/.test(lib));
-  await page.locator('.side-nav-btn', { hasText: 'History' }).first().click(); await sleep(900);
+  await openView(page, 'History'); await sleep(900);
   const hist = await txt();
   ok('nothing from the Custom Scanner reached History', !/Alpine Freight|accounts\.csv/.test(hist));
 
@@ -190,7 +198,7 @@ const csv = [
 
   console.log('\n== persistence ==');
   await page.reload(); await sleep(1800);
-  await page.locator('button[aria-label="Retired scanners"][aria-expanded="false"]').click({ timeout: 2000 }).catch(() => {}); await page.locator('.side-nav-btn', { hasText: 'Custom Scanner' }).first().click(); await sleep(700);
+  await openView(page, 'Custom Scanner September'); await sleep(700);
   ok('Custom Scanner still opens directly after reload', await page.locator('input[type=file]').count() > 0);
   // Rules panel is collapsed by default; open it to read the rule names.
   await page.setInputFiles('input[type=file]', { name: 'accounts.csv', mimeType: 'text/csv', buffer: Buffer.from(csv) });

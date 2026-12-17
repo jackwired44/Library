@@ -16,8 +16,16 @@ const ok = (n, c, d = '') => { c ? (pass++, console.log('  ok   ' + n)) : (fail+
   await page.fill('input[type=password]', 'changeme');
   await page.click('button:has-text("Unlock")'); await sleep(1200);
 
-  ok('an Agents button sits in the sidebar footer', await page.locator('.sidebar-foot button[aria-label="Agents"]').count() === 1);
-  await page.locator('.sidebar-foot button[aria-label="Agents"]').click(); await sleep(500);
+  // Re-pointed 2026-12-16: Agents moved from the sidebar footer into Settings
+  // per Jack's working-set nav ("i need all leads main scanner and lists thats
+  // it really"). Same page, same assertions, one hop away.
+  const openAgents = async () => {
+    await page.locator('.side-nav-btn', { hasText: 'Settings' }).first().click(); await sleep(350);
+    await page.locator('button[aria-label="Open Agents"]').first().click(); await sleep(500);
+  };
+  await page.locator('.side-nav-btn', { hasText: 'Settings' }).first().click(); await sleep(350);
+  ok('an Agents entry sits in Settings', await page.locator('button[aria-label="Open Agents"]').count() === 1);
+  await page.locator('button[aria-label="Open Agents"]').first().click(); await sleep(500);
   const rows = page.locator('table[aria-label="Agents overview"] tbody tr');
   ok('all ten agents are listed', await rows.count() === 10, String(await rows.count()));
   const t = await page.locator('main').innerText();
@@ -36,7 +44,7 @@ const ok = (n, c, d = '') => { c ? (pass++, console.log('  ok   ' + n)) : (fail+
   ok('opening an agent shows its rules, even with no report yet', /No report yet/.test(detail) && /What this agent checks/.test(detail));
 
   await page.reload(); await sleep(1200);
-  await page.locator('.sidebar-foot button[aria-label="Agents"]').click(); await sleep(500);
+  await openAgents();
   ok('a pause survives a reload', /Paused/.test(await page.locator('tr[aria-label="Agent apollo-connection"]').innerText()));
   await page.locator('button[aria-label="Resume apollo-connection"]').click(); await sleep(300);
   ok('resuming clears it from the block', !(await page.locator('textarea[aria-label="Decisions for Claude"]').count()));
