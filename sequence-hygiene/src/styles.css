@@ -907,3 +907,8 @@ h2 .info, h3 .info { font-size: 10px; }
 .storage-strip > div:first-of-type { flex: 1; display: flex; flex-direction: column; gap: 2px; }
 .storage-strip.warn { border-color: #d9a441; }
 .storage-strip details { margin-top: 4px; }
+.delete-all-row { display: flex; justify-content: flex-end; margin: -4px 0 10px; }
+.bulk-runs { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 10px; }
+.bulk-runs .spacer { flex: 1; }
+.run-pick { margin: 3px 8px 0 0; flex: none; }
+.runs li.picked { background: var(--surface-sunken, #f3f8f8); }

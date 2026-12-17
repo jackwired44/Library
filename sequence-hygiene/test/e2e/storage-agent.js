@@ -183,6 +183,38 @@ const mock = () => {
   } else ok(true, "running check not listed with Delete");
   await pg.click("#progress button[data-act='stop-run']").catch(() => {});
 
+  // 7. Delete all: needs the tick, then removes every saved check and every piece it saved.
+  await pg.waitForSelector("#progress button[data-act='stop-run']", { state: "detached", timeout: 15000 }).catch(() => {});
+  await nav("Run a check");
+  const before = await runIds();
+  const archivedOf = async () => { const mm = await db(); return Object.entries(mm).filter(([k]) => k.includes("/run__")).map(([k, v]) => [k.split("run__")[1], !!v.archived]); };
+  // Tick one check and archive just that one.
+  await pg.locator(".past-runs input[data-act='run-pick']").first().check();
+  ok(await pg.isVisible("text=1 check selected"), "ticking a check selects it");
+  await pg.click("button[data-act='bulk-archive']");
+  await pg.waitForSelector("text=Archived 1 check", { timeout: 15000 });
+  let arc = await archivedOf();
+  ok(arc.filter(([, a]) => a).length === 1, "Archive on a ticked check archives only that one");
+  // Nothing ticked: Archive all, then Restore all.
+  await pg.click("button[data-act='bulk-archive']");
+  await pg.waitForSelector("text=Archived 1 check", { timeout: 15000 });
+  arc = await archivedOf();
+  ok(arc.length >= 2 && arc.every(([, a]) => a), "Archive all archives every check");
+  if (!(await pg.isVisible("button[data-act='bulk-restore']"))) await pg.click("button[data-act='toggle-archived-runs']");
+  await pg.click("button[data-act='bulk-restore']");
+  await pg.waitForSelector(`text=Restored ${arc.length} checks`, { timeout: 15000 });
+  arc = await archivedOf();
+  ok(arc.every(([, a]) => !a), "Restore all puts every check back");
+  await pg.click("button[data-act='del-all-ask']");
+  ok(await pg.isDisabled("button[data-act='del-all-go']"), "Delete all stays disabled until the box is ticked");
+  await pg.check("input[data-act='del-all-tick']");
+  await pg.click("button[data-act='del-all-go']");
+  await pg.waitForSelector(`text=Deleted ${before.length} check`, { timeout: 30000 });
+  m = await db();
+  const leftOver = Object.keys(m).filter((k) => before.some((rid) => k.includes(rid)));
+  ok(before.length >= 2 && leftOver.length === 0, `Delete all removed ${before.length} checks and every piece they saved (${leftOver.length} left)`);
+  ok(await pg.isVisible("text=No checks yet"), "Past checks shows empty afterwards");
+
   const calls = await pg.evaluate(() => window.__calls || []);
   ok(calls.every(([t]) => !/remove|add_contact|skip|complete|update|create/.test(t)), "nothing was written to Apollo");
   ok(errors.length === 0, `no page errors (${errors.join(" | ")})`);

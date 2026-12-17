@@ -58,7 +58,7 @@
     prompts: null, prm: { sel: "", q: "", line: "", archived: false, syncing: null, open: new Set(), variant: {}, tab: "steps", editId: "", savedNote: "", meta: null, dismissed: new Set(), steps: {}, readAt: {}, last: null, pendingDel: "", seqFolder: {}, folders: [], newFolder: "" },
     angles: null, anglesRemoved: [], gen: { baseId: "", angleIds: [], parts: null, partSrc: "", editPart: -1, swapPart: -1, sender: "", touch: "", length: "", cta: "question", extra: "", subject: "", editAngles: false, angleEdit: null, pendingDel: "", rulesOpen: false, auditQ: "", auditOpen: "", override: {}, editing: false, sysSec: false, lenMin: 60, lenMax: 80, subjOpen: false, ab: false, abKey: "cta", abVal: "", abView: "A", abOverride: {} }, gaudit: null, push: null,
     sb: { draft: null, list: null, open: new Set(), confirm: false, tick: false, dirty: false },
-    storage: { busy: null, stop: false, log: [], quota: null, deleting: null, skip: new Set(), gone: new Set() },
+    storage: { busy: null, stop: false, log: [], quota: null, deleting: null, skip: new Set(), gone: new Set(), bulk: null, bulkAsk: false, bulkTick: false, sel: new Set() },
     skip: { seqId: "", loading: false, loaded: null, err: "", progress: "", overdueOnly: false, open: new Set(), sel: new Set(), note: "", mode: "finish", running: null, log: [], takenOut: new Set() },
   };
 
@@ -292,6 +292,7 @@
     try { S.runs = (await withRetry(() => S.store.listRuns())).filter((r) => !S.storage.gone.has(r.id)).sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || "")); }
     catch (e) { if (!S.runs) S.runs = []; S.toast = S.toast || `Couldn't refresh Past checks (${(e && e.message) || e}).`; }
     S.runsLoaded = true;
+    for (const id of [...S.storage.sel]) if (!S.runs.some((r) => r.id === id)) S.storage.sel.delete(id);
   }
 
   // ---------- storage agent ----------
@@ -1806,7 +1807,8 @@
   }
   function pastRunRow(r, running) {
     const archived = !!r.archived, live = isLive(r) || liveElsewhere(r);
-    return `<li><div class="run-main"><span class="run-dot rs-${esc(r.status === "running" && !isLive(r) ? "paused" : r.status)}"></span><div><div class="run-title">${esc(r.targetName)}</div><div class="muted small">${fmtDate(r.createdAt)} · ${esc(runStatusText(r))}${r.packed && r.packed.after ? ` · ${mb(r.packed.after)} saved` : ""}${S.storage.deleting && S.storage.deleting.id === r.id ? ` · deleting ${S.storage.deleting.done} of ${S.storage.deleting.total}…` : ""}</div>${r.status === "error" ? `<div class="err small">${esc(r.error)}</div>` : ""}</div></div>
+    const pickable = !r.demo && !busyRun(r) && !S.storage.bulk;
+    return `<li class="${S.storage.sel.has(r.id) ? "picked" : ""}"><div class="run-main">${!S.demo && S.persistent ? `<input type="checkbox" class="run-pick" data-act="run-pick" data-id="${esc(r.id)}" ${S.storage.sel.has(r.id) ? "checked" : ""} ${pickable ? "" : "disabled"} aria-label="Select ${esc(r.targetName)}">` : ""}<span class="run-dot rs-${esc(r.status === "running" && !isLive(r) ? "paused" : r.status)}"></span><div><div class="run-title">${esc(r.targetName)}</div><div class="muted small">${fmtDate(r.createdAt)} · ${esc(runStatusText(r))}${r.packed && r.packed.after ? ` · ${mb(r.packed.after)} saved` : ""}${S.storage.deleting && S.storage.deleting.id === r.id ? ` · deleting ${S.storage.deleting.done} of ${S.storage.deleting.total}…` : ""}</div>${r.status === "error" ? `<div class="err small">${esc(r.error)}</div>` : ""}</div></div>
         <div class="run-actions">${r.status === "done" ? `<button class="btn sm" data-act="open-run" data-id="${esc(r.id)}">Open</button>` : r.demo || archived ? "" : `<button class="btn sm" data-act="resume-run" data-id="${esc(r.id)}" ${running ? "disabled" : ""}>Resume</button>`}${r.demo ? "" : `${live ? "" : `<button class="btn sm ghost" data-act="${archived ? "unarchive-run" : "archive-run"}" data-id="${esc(r.id)}">${archived ? "Restore" : "Archive"}</button>`}<button class="btn sm ${S.pendingDelete === r.id ? "danger" : "ghost"}" data-act="del-run" data-id="${esc(r.id)}">${S.pendingDelete === r.id ? "Confirm delete" : "Delete"}</button>`}</div></li>`;
   }
   function storageStrip() {
@@ -1821,6 +1823,73 @@
       ${st.log.length ? `<details><summary>Agent log</summary><pre class="log">${esc(st.log.join("\n"))}</pre></details>` : ""}</div>
       <div class="run-actions">${st.busy ? `<button class="btn sm" data-act="storage-stop">${st.stop ? "Stopping…" : "Stop"}</button>` : left ? `<button class="btn sm" data-act="storage-run">Compress now</button>` : ""}${st.quota && !st.busy ? `<button class="icon-btn" data-act="storage-x" aria-label="Dismiss">${icon("x")}</button>` : ""}</div></div>`;
   }
+  // Bulk actions on Past checks. Ticked checks if any are ticked, otherwise all of them. A running check is
+  // never included. Delete needs a confirm tick; History of applied changes is stored separately and stays.
+  const bulkTargets = () => {
+    const ok = S.runs.filter((r) => !r.demo && !busyRun(r));
+    const picked = ok.filter((r) => S.storage.sel.has(r.id));
+    return picked.length ? picked : ok;
+  };
+  function deleteAllBar() {
+    if (S.demo || !S.persistent) return "";
+    const st = S.storage;
+    if (st.bulk) return `<div class="storage-strip warn" id="delete-all">${icon(st.bulk.action === "delete" ? "x" : "check")}<div><strong>${st.bulk.action === "delete" ? "Deleting" : st.bulk.action === "archive" ? "Archiving" : "Restoring"} checks: ${st.bulk.done} of ${st.bulk.total} done${st.bulk.name ? ` (now: ${esc(st.bulk.name)})` : ""}…</strong>${st.bulk.action === "delete" ? "<span>Each check is removed completely before the next one starts.</span>" : ""}</div>
+      <div class="run-actions"><button class="btn sm" data-act="bulk-stop">${st.bulk.stop ? "Stopping…" : "Stop"}</button></div></div>`;
+    const ok = S.runs.filter((r) => !r.demo && !busyRun(r));
+    if (!ok.length) return "";
+    const list = bulkTargets(), n = list.length, picked = ok.some((r) => st.sel.has(r.id));
+    const what = picked ? plural(n, "selected check") : `all ${plural(n, "check")}`;
+    if (st.bulkAsk) {
+      const kept = S.runs.length - ok.length;
+      return `<div class="storage-strip warn" id="delete-all">${icon("x")}<div><strong>Delete ${what}${!picked && list.some((r) => r.archived) ? ", archived ones included" : ""}?</strong>
+      <span>Everything they found is deleted and can't be brought back. History of changes you applied stays.${!picked && kept ? ` ${plural(kept, "running check")} ${kept === 1 ? "is" : "are"} left alone.` : ""}</span>
+      <label class="check"><input type="checkbox" data-act="del-all-tick" ${st.bulkTick ? "checked" : ""}> I understand this deletes ${plural(n, "check")} for good</label></div>
+      <div class="run-actions"><button class="btn sm danger" data-act="del-all-go" ${st.bulkTick ? "" : "disabled"}>Delete ${n}</button><button class="btn sm ghost" data-act="del-all-cancel">Cancel</button></div></div>`;
+    }
+    const toArchive = list.filter((r) => !r.archived).length, toRestore = list.filter((r) => r.archived).length;
+    const dis = st.deleting ? "disabled" : "";
+    return `<div class="bulk-runs"><span class="muted small">${picked ? `${plural(n, "check")} selected` : "Nothing selected: buttons act on every check"}</span>
+      <button class="link" data-act="run-pick-all">${picked ? "Clear selection" : `Select all (${ok.length})`}</button>
+      <span class="spacer"></span>
+      ${toArchive ? `<button class="btn sm ghost" data-act="bulk-archive" ${dis}>${picked ? `Archive ${toArchive}` : `Archive all (${toArchive})`}</button>` : ""}
+      ${toRestore && (picked || S.archivedOpen) ? `<button class="btn sm ghost" data-act="bulk-restore" ${dis}>${picked ? `Restore ${toRestore}` : `Restore all (${toRestore})`}</button>` : ""}
+      <button class="btn sm ghost" data-act="del-all-ask" ${dis}>${picked ? `Delete ${n}` : `Delete all (${n})`}</button></div>`;
+  }
+  async function bulkRun(action) {
+    let list = bulkTargets();
+    if (action === "archive") list = list.filter((r) => !r.archived);
+    if (action === "restore") list = list.filter((r) => r.archived);
+    if (!list.length) return;
+    if (action === "delete") { if (S.storage.busy) S.storage.stop = true; for (const r of list) S.storage.skip.add(r.id); }
+    S.storage.bulkAsk = false; S.storage.bulkTick = false;
+    S.storage.bulk = { action, done: 0, total: list.length, name: "", stop: false };
+    render();
+    const failed = [];
+    let done = 0;
+    for (const r of list) {
+      if (S.storage.bulk.stop) break;
+      S.storage.bulk.name = r.targetName || ""; render();
+      try {
+        if (action === "delete") {
+          await purgeRun(r); RUN_CACHE.delete(r.id);
+          if (S.data && S.data.meta.id === r.id) { S.data = null; S.result = null; S.progress = null; }
+        } else {
+          const meta = await withRetry(() => S.store.get(`run__${r.id}`));
+          if (!meta) throw new Error("no longer saved");
+          meta.archived = action === "archive"; meta.archivedAt = meta.archived ? new Date().toISOString() : null;
+          await withRetry(() => S.store.set(`run__${r.id}`, meta));
+          if (S.data && S.data.meta.id === r.id) Object.assign(S.data.meta, { archived: meta.archived, archivedAt: meta.archivedAt });
+        }
+        done++; S.storage.sel.delete(r.id);
+      } catch (e) { S.storage.deleting = null; failed.push(r.targetName || r.id); if (isQuota(e)) storageAgent("quota"); }
+      S.storage.bulk.done++; render();
+    }
+    const stopped = S.storage.bulk.stop;
+    S.storage.bulk = null;
+    const verb = action === "delete" ? "Deleted" : action === "archive" ? "Archived" : "Restored";
+    S.toast = `${verb} ${plural(done, "check")}.${action === "archive" ? " Nothing was deleted." : ""}${failed.length ? ` ${plural(failed.length, "check")} couldn't finish (${failed.join(", ")}); try again to carry on.` : ""}${stopped ? " Stopped before the rest." : ""}`;
+    await refreshRuns(); render();
+  }
   function pastRuns() {
     const running = S.collector != null;
     const shown = S.runs.filter((r) => !r.archived), archived = S.runs.filter((r) => r.archived);
@@ -1832,7 +1901,7 @@
       ${archived.length ? `<div class="archived-runs"><button class="link archived-toggle" data-act="toggle-archived-runs" aria-expanded="${S.archivedOpen}">${S.archivedOpen ? "▾" : "▸"} Archived (${archived.length})</button>
         ${S.archivedOpen ? `<ul class="runs archived">${archived.map((r) => pastRunRow(r, running)).join("")}</ul><p class="muted small">Archived checks keep everything they found. Restore one to put it back in the list.</p>` : ""}</div>` : ""}`;
     return `<section class="card past-runs"><div class="card-head"><button class="collapse-head" data-act="toggle-past-runs" aria-expanded="${open}"><span class="chev">${open ? "▾" : "▸"}</span><h2>Past checks</h2>${count}</button></div>
-      ${open ? storageStrip() + body : ""}
+      ${open ? storageStrip() + deleteAllBar() + body : ""}
       ${!S.persistent && !S.demo ? `<p class="warn small">Checks aren't being saved in this view. They'll be lost when the page closes.</p>` : ""}</section>`;
   }
 
@@ -3389,6 +3458,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
     ["v37", "Dec 8, 2026", ["Generator: How it closes is a choice under Tune: Open statement, Statement + question, Question (the default), Soft offer, or Propose a call. The rules panel shows the exact wording each one adds.", "Generator: Length is defined in words. Short is 50 to 70 words in two short paragraphs, Standard is 70 to 90 words in three, and both replace any word count the starting prompt sets. As is keeps the starting prompt's own limit and shows it, read from the prompt itself."]],
     ["v36", "Dec 8, 2026", ["Generator: Copy system prompt and Copy full user prompt buttons on the generated version, alongside Copy all.", "Generator: the generated version now shows read only. Edit opens edit mode: the subject and system prompt as text, and the user prompt by paragraph (edit, swap, remove, add) or as one block. Hand edits are what Copy and Save as draft use, and what the Generation audit records. Changing the angle or Tune doesn't overwrite them; Rebuild from settings drops them."]],
     ["v35", "Dec 8, 2026", ["Generator: a Generation audit under the Generator. Every time a version is saved as a draft or copied, an entry is kept with the date and time, who made it, what it was aimed at (each angle and its wording at the time), the starting prompt, the Tune settings, the subject, and the exact system and user prompts. Filter by what it was aimed at. Entries can't be edited or deleted."]],
+    ["v64", "Dec 17, 2026", ["Past checks can be handled in bulk. Tick the checks you want (or Select all), then Archive, Restore or Delete just those. With nothing ticked, the buttons act on every check: Archive all, Restore all, Delete all. A running check is never included.", "Delete for several checks asks you to tick a confirm box first, removes each check completely before the next, shows progress, can be stopped, and lists any check that couldn't finish. History of changes you applied is kept."]],
     ["v63", "Dec 17, 2026", ["Saved checks take far less space. Each check is stored compressed, and a storage agent compresses older checks and clears leftover pieces on its own. Its status and log sit at the top of Past checks, with Stop and Compress now.", "Delete, Archive, Restore and Open now finish even when storage is busy: each retries instead of quietly giving up. Delete shows its progress, and if any piece can't be removed yet the check stays listed and tells you to press Delete again, so nothing is left behind unseen. Archive and Restore confirm when they're done.", "Stop stops a check within a second or two, and Resume carries on from where it stopped.", "Checks run faster without skipping a step: up to six people are looked up at once, the sequence's contact list and calendar reads are reused for 20 minutes, and before Review an audit checks again anyone or any company with no result."]],
     ["v62", "Dec 16, 2026", ["Said I'd follow up fills itself in: one hour after the call ended, the same day. You can still change the date and time, and it shows Overdue once that time passes.", "Once a follow-up is sent, Next follow-up is set from the latest date agreed on the call, in your email or in their reply. Their Outlook replies are now read too. A date you set by hand is never replaced.", "A Dates & details column lists the important dates and facts from the call and the emails, each with the exact words it came from. Anything not found word for word in a source is dropped."]],
     ["v61", "Dec 15, 2026", ["Follow-ups is one view now. Step 1 Pick the calls is unchanged. Step 2 has two tabs, Owe an email and Follow-up completed, and a List or Board layout of the same people.", "Each call shows the contact's name, title and company; when the call was, its disposition and the rep; any earlier email from Outlook or Apollo; a date for when you said you'd follow up (shown Due once it passes); and the call's Trellus link, with a box to paste one when the call has none. Draft, Recording and Sent stay as they were.", "Every sent follow-up is kept in Follow-up history, searchable by name, company or subject, with the opening lines of the email and Open in Outlook to see the sent message."]],
@@ -3803,7 +3873,7 @@ ${["START-HERE.md", ...zipFiles(id).map((f) => f.name)].map((n) => `- ${n}`).joi
       }
       case "del-run": {
         const r = S.runs.find((x) => x.id === t.dataset.id);
-        if (!r || S.storage.deleting) break;
+        if (!r || S.storage.deleting || S.storage.bulk) break;
         if (busyRun(r)) { S.toast = "This check is running. Stop it before deleting it."; break; }
         if (S.pendingDelete !== t.dataset.id) { S.pendingDelete = t.dataset.id; break; }
         S.pendingDelete = null;
@@ -3812,6 +3882,19 @@ ${["START-HERE.md", ...zipFiles(id).map((f) => f.name)].map((n) => `- ${n}`).joi
         RUN_CACHE.delete(r.id);
         if (S.data && S.data.meta.id === r.id) { S.data = null; S.result = null; S.progress = null; }
         await refreshRuns(); break;
+      }
+      case "del-all-ask": if (!S.storage.deleting && !S.storage.bulk) { S.storage.bulkAsk = true; S.storage.bulkTick = false; } break;
+      case "del-all-cancel": S.storage.bulkAsk = false; S.storage.bulkTick = false; break;
+      case "del-all-tick": S.storage.bulkTick = t.checked; break;
+      case "del-all-go": if (S.storage.bulkTick && !S.storage.bulk && !S.storage.deleting) { await bulkRun("delete"); return; } break;
+      case "bulk-archive": if (!S.storage.bulk && !S.storage.deleting) { await bulkRun("archive"); return; } break;
+      case "bulk-restore": if (!S.storage.bulk && !S.storage.deleting) { await bulkRun("restore"); return; } break;
+      case "bulk-stop": if (S.storage.bulk) S.storage.bulk.stop = true; break;
+      case "run-pick": if (t.checked) S.storage.sel.add(t.dataset.id); else S.storage.sel.delete(t.dataset.id); S.storage.bulkAsk = false; break;
+      case "run-pick-all": {
+        const ok = S.runs.filter((r) => !r.demo && !busyRun(r));
+        if (ok.some((r) => S.storage.sel.has(r.id))) S.storage.sel.clear(); else { ok.forEach((r) => S.storage.sel.add(r.id)); if (ok.some((r) => r.archived)) S.archivedOpen = true; }
+        S.storage.bulkAsk = false; break;
       }
       case "storage-run": storageAgent("you asked"); break;
       case "storage-stop": S.storage.stop = true; break;
