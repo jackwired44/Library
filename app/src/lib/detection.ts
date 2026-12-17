@@ -1011,6 +1011,66 @@ function insideCampaignCode(text: string, matchIndex: number): boolean {
   return !/VDS~SR/i.test(since) && !/[.!?]\s/.test(since);
 }
 
+/* --- THE SELLER'S OWN PLANNING LANGUAGE ------------------------------- *
+ * Per Jack, 2026-12-17, on a real Microsoft booking row: "that lead should
+ * be m365 not dynamics". The row's Description says the customer is
+ * interested in M365 security (Defender, Intune, Entra ID, E1/E3) and it
+ * filed as Dynamics 365, because further down a rep had written:
+ *
+ *   "Additional opportunities to explore include Power Automate Premium,
+ *    Business Central Essentials, Power BI Pro, Windows Core, ..."
+ *
+ * That is a rep's upsell wish-list, not the customer naming a product —
+ * the same mistake as reading a campaign name or a propensity scorecard
+ * verdict as intent, and it is handled the same way: the match is still
+ * kept so the row stays visible, it simply cannot speak for the customer.
+ *
+ * The same row's "Next steps include ... reviewing 2027 projects and
+ * renewals" was being read as the customer's REASON ("a renewal is coming
+ * up"). Also ours, also not a reason they gave.
+ *
+ * Deliberately narrow: these are whole phrases that only introduce a
+ * seller's own list. "opportunities" or "next" alone would eat real prose.
+ */
+const SELLER_LIST_OPENER_RE =
+  /\b(?:additional|other|further|potential|upsell|cross[\s-]?sell)\s+opportunit\w*(?:\s+to\s+explore)?\b|\bopportunities\s+to\s+explore\b|\bnext\s+steps?\s+(?:include|are|:)|\baction\s+items?\s*:|\bwe\s+(?:could|can)\s+also\s+(?:offer|explore|pitch|position)\b|\balso\s+worth\s+exploring\b/i;
+/** How far back a seller-list opener can sit and still own this match. */
+const SELLER_LIST_REACH = 320;
+
+/**
+ * Is this match inside a seller's own list rather than the customer's
+ * words? True when a list opener sits behind it with no sentence end in
+ * between — the same span test insideCampaignCode uses.
+ */
+function insideSellerList(text: string, matchIndex: number): boolean {
+  const before = text.slice(Math.max(0, matchIndex - SELLER_LIST_REACH), matchIndex);
+  const g = new RegExp(SELLER_LIST_OPENER_RE.source, "gi");
+  let last = -1;
+  for (const m of before.matchAll(g)) last = m.index + m[0].length;
+  if (last < 0) return false;
+  // A sentence ended after the opener, so the list already closed and this
+  // match is ordinary row text again.
+  return !/[.!?]\s/.test(before.slice(last));
+}
+
+/**
+ * The row with the seller's own planning sentences removed. Used where a
+ * clause is derived from the text as a whole and so has no match index to
+ * test — the WHY, above all.
+ */
+export function stripSellerPlan(text: string): string {
+  const t = String(text || "");
+  if (!SELLER_LIST_OPENER_RE.test(t)) return t;
+  const out: string[] = [];
+  // Split on sentence ends, keeping them, then drop any sentence a list
+  // opener starts. A list that runs over several sentences keeps only its
+  // first dropped — which is the one naming the products.
+  for (const s of t.split(/(?<=[.!?])\s+/)) {
+    if (!SELLER_LIST_OPENER_RE.test(s)) out.push(s);
+  }
+  return out.join(" ").trim();
+}
+
 function propensityVerdictAfter(text: string, matchEnd: number): { hot: boolean } | null {
   const m =
     /^[\w\s/&.+-]{0,25}:\s*(act\s+now|evaluate|nurture|educate|unknown)\s*\(\s*(high|medium|low|very\s+low|unknown)\s+fit/i
@@ -1819,16 +1879,19 @@ export function scanRowPlatform(
       // A product named inside a Microsoft campaign identifier is the
       // campaign's own wording, not the customer's — see insideCampaignCode.
       const campaignOnly = insideCampaignCode(combined, m.index);
+      // A product named only inside a rep's own upsell / next-steps list is
+      // the rep talking, not the customer — see insideSellerList.
+      const sellerListOnly = insideSellerList(combined, m.index);
       // The match IS a scorecard entry ("D365 Sales Pro: Educate (…)"), not
       // just near one — the narrower test, so a real sentence that happens
       // to sit beside a scorecard keeps its product line and its tab.
       const hasFlag = /\bhas\s+$/i.test(combined.slice(Math.max(0, m.index - 6), m.index)) &&
         /^\s*:\s*(?:yes|no)\b/i.test(combined.slice(m.index + m[0].length, m.index + m[0].length + 8));
-      const weakDyn = (paVerdict !== null && !paVerdict.hot) || campaignOnly || hasFlag;
+      const weakDyn = (paVerdict !== null && !paVerdict.hot) || campaignOnly || hasFlag || sellerListOnly;
       hits.push({
         category: cat.label,
         snippet: win,
-        hasTrigger: !scorecardOnly && !campaignOnly && (
+        hasTrigger: !scorecardOnly && !campaignOnly && !sellerListOnly && (
           // Power BI/Azure/Fabric/Migration hits already cleared the
           // strict gate above — by definition that's a real opportunity,
           // not just a mention.
@@ -3252,7 +3315,10 @@ const REASONS: [RegExp, string][] = [
   [/\b(?:growing fast|rapid growth|new (?:office|site|location)|adding (?:staff|headcount|people)|hiring)\b/i, "Reason: growth."],
 ];
 export function derivedReason(text: string): string {
-  const t = String(text || "");
+  // 2026-12-17: the seller's own planning sentences are not a reason the
+  // customer gave. "Next steps include ... reviewing 2027 projects and
+  // renewals" was reading as "Reason: a renewal is coming up."
+  const t = stripSellerPlan(String(text || ""));
   for (const [re, say] of REASONS) if (re.test(t)) return say;
   return "";
 }
@@ -3545,6 +3611,26 @@ export function classifyProductArea(value: unknown): { kind: ProductAreaKind; la
  */
 const TIMELINE_LABEL_RE =
   /\bTimeline\s*:\s*([^]{1,60}?)(?=\s+(?:Partner|TPID|TenantId|Budget|Authority|Need|BANT|Notes|Next\s+Steps|Solution|Product|Customer)\s*:|[.;]|$)/i;
+/* A date that belongs to a BOOKED MEETING is not a buying timeline.
+ * Per Jack, 2026-12-17: his row said "advisory session scheduled for
+ * February 11, 2027" and the note read "Timeline: February 11, 2027",
+ * which reads as when they want to buy. It is when the call is.
+ * This governs the Timeline clause only — the separate rule that a meeting
+ * WITH MICROSOFT may be quoted as written (isMicrosoftMeeting) is
+ * untouched, because that is the row's sentence, not a derived claim. */
+const MEETING_DATE_RE =
+  /\b(?:session|meeting|call|appointment|demo|webinar|workshop|briefing|review|sync|consultation)\b[^.;]{0,40}?\b(?:scheduled|booked|set|planned|arranged|confirmed)\s+(?:for|on)\s*$|\b(?:scheduled|booked|set|arranged)\s+(?:for|on)\s*$|\bmeeting\s+(?:on|for)\s*$|\bcalendar\s+invite\s+(?:for|on)\s*$/i;
+/** A booking record's own header: "📅 Date: 2/11/2027 ⏰ Time: 09:00".
+ *  A Date immediately followed by a Time is an appointment slot. */
+const BOOKING_SLOT_BEFORE_RE = /\bdate\s*:\s*$/i;
+const BOOKING_SLOT_AFTER_RE = /^\s*[^\w]{0,4}\s*time\s*:/i;
+/** True when the date at `at` is a meeting date, not a buying window. */
+function isMeetingDate(text: string, at: number, len = 0): boolean {
+  const before = text.slice(Math.max(0, at - 90), at);
+  if (MEETING_DATE_RE.test(before)) return true;
+  return BOOKING_SLOT_BEFORE_RE.test(before) && BOOKING_SLOT_AFTER_RE.test(text.slice(at + len, at + len + 24));
+}
+
 const TIMELINE_PATTERNS: RegExp[] = [
   /\bQ[1-4]\s*(?:FY)?\s?20\d{2}\b/i,
   /\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2},?\s+20\d{2}\b/i,
@@ -3571,8 +3657,8 @@ export function extractTimeline(text: string | undefined | null): string {
     }
   }
   for (const re of TIMELINE_PATTERNS) {
-    const m = re.exec(t);
-    if (m) return m[0].trim();
+    const g = new RegExp(re.source, re.flags.includes("g") ? re.flags : re.flags + "g");
+    for (const m of t.matchAll(g)) if (!isMeetingDate(t, m.index, m[0].length)) return m[0].trim();
   }
   return "";
 }
@@ -4141,10 +4227,12 @@ export function wantedTimeline(fullText: string, at = -1): string {
     const v = labelled[1].trim().replace(/[,;]$/, "");
     if (v && !/^(?:not\b.*|n\/?a|none|tbd|unknown|pending|-+|next|to be \w+)$/i.test(v) && timelineAhead(v)) return tightenTimeline(v);
   }
-  const scope = at >= 0 ? t.slice(Math.max(0, at - 200), at + 300) : t;
+  const from = at >= 0 ? Math.max(0, at - 200) : 0;
+  const scope = at >= 0 ? t.slice(from, at + 300) : t;
   for (const re of TIMELINE_PATTERNS) {
     const g = new RegExp(re.source, re.flags.includes("g") ? re.flags : re.flags + "g");
-    for (const m of scope.matchAll(g)) if (timelineAhead(m[0])) return m[0].trim();
+    // A booked meeting's date is not a buying window — see isMeetingDate.
+    for (const m of scope.matchAll(g)) if (timelineAhead(m[0]) && !isMeetingDate(t, from + m.index, m[0].length)) return m[0].trim();
   }
   return "";
 }
