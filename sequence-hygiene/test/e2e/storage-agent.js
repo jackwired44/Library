@@ -53,8 +53,10 @@ const mock = () => {
   const deepFreeze = (o) => { if (o && typeof o === "object") { Object.values(o).forEach(deepFreeze); Object.freeze(o); } return o; };
   const docs = { _m: JSON.parse(sessionStorage.getItem("mockdb") || "{}"), has(k) { return k in this._m; }, get(k) { return this._m[k]; }, set(k, v) { this._m[k] = v; sessionStorage.setItem("mockdb", JSON.stringify(this._m)); }, delete(k) { delete this._m[k]; sessionStorage.setItem("mockdb", JSON.stringify(this._m)); }, entries() { return Object.entries(this._m); } };
   if (!sessionStorage.getItem("noActor") && !docs.has("data/users/u1/actor")) docs.set("data/users/u1/actor", { kind: "actor", id: "uJack", name: "Test Person" });
+  let n = 0;
+  const thr = () => { if (sessionStorage.getItem("throttle") && ++n % 4 === 0) throw Object.assign(new Error("Too many calls"), { code: "resource_exhausted" }); };
   const db = { collection: (p) => ({
-    doc: (id) => ({ get: async () => ({ exists: docs.has(`${p}/${id}`), data: () => deepFreeze(JSON.parse(JSON.stringify(docs.get(`${p}/${id}`)))) }), set: async (v) => { docs.set(`${p}/${id}`, JSON.parse(JSON.stringify(v))); }, delete: async () => { docs.delete(`${p}/${id}`); } }),
+    doc: (id) => ({ get: async () => (thr(), { exists: docs.has(`${p}/${id}`), data: () => deepFreeze(JSON.parse(JSON.stringify(docs.get(`${p}/${id}`)))) }), set: async (v) => { thr(); docs.set(`${p}/${id}`, JSON.parse(JSON.stringify(v))); }, delete: async () => { thr(); const f = sessionStorage.getItem("delFail"); if (f && `${p}/${id}`.includes(f)) throw Object.assign(new Error("Too many calls"), { code: "invalid_argument" }); docs.delete(`${p}/${id}`); } }),
     where: (k, op, v) => ({ get: async () => ({ docs: [...docs.entries()].filter(([key, d]) => key.startsWith(p + "/") && d[k] === v).map(([, d]) => ({ data: () => deepFreeze(JSON.parse(JSON.stringify(d))) })) }) }),
   }) };
   const user = { id: async () => "u1" };
@@ -132,7 +134,9 @@ const mock = () => {
   ok(runOld.packed && runOld.packed.before > runOld.packed.after, `the agent records the saving (${runOld.packed && runOld.packed.before} → ${runOld.packed && runOld.packed.after} bytes)`);
   ok(await pg.isVisible("#storage-strip details summary"), "the agent log is shown");
 
-  // 4. Open still shows everything after compression.
+  // 4. Open still shows everything after compression. From here on every 4th storage call is refused as
+  // "too many calls", so Open, Archive, Restore and Delete must each retry and still go all the way through.
+  await pg.evaluate(() => sessionStorage.setItem("throttle", "1"));
   await pg.click(".past-runs li:has-text('Old Check') button[data-act='open-run']");
   await pg.waitForSelector(".buckets", { timeout: 10000 });
   ok(await pg.isVisible(".out-list >> text=Finished or out of the sequence"), "a compressed check opens with everything it found");
@@ -141,18 +145,30 @@ const mock = () => {
   await nav("Run a check");
   await pg.click(".past-runs li:has-text('Old Check') button[data-act='archive-run']");
   await pg.waitForSelector(".past-runs >> text=Archived (1)");
-  ok(true, "Archive moves it to Archived");
+  m = await db();
+  ok(Object.entries(m).find(([k]) => k.endsWith("/run__oldrun01"))[1].archived === true && await pg.isVisible("text=nothing was deleted"), "Archive saves it as archived and confirms");
   await pg.click("text=Archived (1)");
   await pg.click(".runs.archived li:has-text('Old Check') button[data-act='unarchive-run']");
-  await pg.waitForTimeout(300);
-  ok(await pg.isVisible(".past-runs .runs:not(.archived) >> text=Old Check"), "Restore puts it back");
+  await pg.waitForSelector("text=Restored the check of", { timeout: 15000 });
+  ok(await pg.isVisible(".past-runs .runs:not(.archived) >> text=Old Check") && !(await db())[Object.keys(await db()).find((k) => k.endsWith("/run__oldrun01"))].archived, "Restore puts it back and saves it");
   await pg.click(".past-runs li:has-text('Old Check') button[data-act='del-run']");
   ok(await pg.isVisible(".past-runs li:has-text('Old Check') button:has-text('Confirm delete')"), "Delete asks to confirm first");
+  // A piece that won't delete keeps the check listed (nothing left behind unindexed) and says to press again.
+  await pg.evaluate(() => sessionStorage.setItem("delFail", "seq__oldrun01"));
+  await pg.click(".past-runs li:has-text('Old Check') button:has-text('Confirm delete')");
+  await pg.waitForSelector("text=Press Delete again to carry on", { timeout: 15000 });
+  m = await db();
+  ok(await pg.isVisible(".past-runs li:has-text('Old Check')") && Object.keys(m).some((k) => k.endsWith("/run__oldrun01")), "a delete that can't finish keeps the check listed and says to press Delete again");
+  await pg.evaluate(() => sessionStorage.removeItem("delFail"));
+  await pg.click(".past-runs li:has-text('Old Check') button[data-act='del-run']");
   await pg.click(".past-runs li:has-text('Old Check') button:has-text('Confirm delete')");
   await pg.waitForSelector(".past-runs li:has-text('Old Check')", { state: "detached", timeout: 10000 });
+  ok(true, "pressing Delete again finishes it");
   m = await db();
   ok(!Object.keys(m).some((k) => k.includes("oldrun01")), "Delete removes every document the check saved, leftovers included");
   ok(Object.keys(m).some((k) => k.includes(id)), "the other check is untouched");
+  ok(true, "Open, Archive, Restore and Delete all went through with storage throttling every 4th call");
+  await pg.evaluate(() => sessionStorage.removeItem("throttle"));
 
   // 6. A running check can't be deleted.
   await pg.evaluate(() => sessionStorage.setItem("slow", "3000"));

@@ -58,7 +58,7 @@
     prompts: null, prm: { sel: "", q: "", line: "", archived: false, syncing: null, open: new Set(), variant: {}, tab: "steps", editId: "", savedNote: "", meta: null, dismissed: new Set(), steps: {}, readAt: {}, last: null, pendingDel: "", seqFolder: {}, folders: [], newFolder: "" },
     angles: null, anglesRemoved: [], gen: { baseId: "", angleIds: [], parts: null, partSrc: "", editPart: -1, swapPart: -1, sender: "", touch: "", length: "", cta: "question", extra: "", subject: "", editAngles: false, angleEdit: null, pendingDel: "", rulesOpen: false, auditQ: "", auditOpen: "", override: {}, editing: false, sysSec: false, lenMin: 60, lenMax: 80, subjOpen: false, ab: false, abKey: "cta", abVal: "", abView: "A", abOverride: {} }, gaudit: null, push: null,
     sb: { draft: null, list: null, open: new Set(), confirm: false, tick: false, dirty: false },
-    storage: { busy: null, stop: false, log: [], quota: null, deleting: null },
+    storage: { busy: null, stop: false, log: [], quota: null, deleting: null, skip: new Set(), gone: new Set() },
     skip: { seqId: "", loading: false, loaded: null, err: "", progress: "", overdueOnly: false, open: new Set(), sel: new Set(), note: "", mode: "finish", running: null, log: [], takenOut: new Set() },
   };
 
@@ -130,9 +130,9 @@
   async function trimTail(base, from) {
     let removed = 0;
     for (let i = from; i < from + 5000; i++) {
-      const d = await S.store.getRaw(`${base}__${i}`).catch(() => null);
+      const d = await withRetry(() => S.store.getRaw(`${base}__${i}`)).catch(() => null);
       if (!d) break;
-      await S.store.del(`${base}__${i}`); removed++;
+      await withRetry(() => S.store.del(`${base}__${i}`)); removed++;
     }
     return removed;
   }
@@ -183,7 +183,7 @@
   }
   async function saveChunk(prefix, runId, items, i) { await S.store.set(`${prefix}__${runId}__${i}`, { kind: prefix, items: items.slice(i * CHUNK, (i + 1) * CHUNK) }); }
   async function loadChunks(prefix, runId, n) {
-    const docs = await mapLimit(Array.from({ length: n }, (_, i) => i), 8, (i) => S.store.get(`${prefix}__${runId}__${i}`));
+    const docs = await mapLimit(Array.from({ length: n }, (_, i) => i), 4, (i) => withRetry(() => S.store.get(`${prefix}__${runId}__${i}`)));
     const out = [];
     for (const d of docs) if (d && d.items) out.push(...d.items);
     return out;
@@ -288,7 +288,9 @@
     await refreshConnectors(); render();
   }
   async function refreshRuns() {
-    try { S.runs = (await S.store.listRuns()).sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || "")); } catch { S.runs = []; }
+    // A failed reload keeps the list you were looking at; a just-deleted check never reappears from a stale read.
+    try { S.runs = (await withRetry(() => S.store.listRuns())).filter((r) => !S.storage.gone.has(r.id)).sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || "")); }
+    catch (e) { if (!S.runs) S.runs = []; S.toast = S.toast || `Couldn't refresh Past checks (${(e && e.message) || e}).`; }
     S.runsLoaded = true;
   }
 
@@ -311,24 +313,25 @@
   async function compactRun(r) {
     let before = 0, after = 0, packed = 0;
     await mapLimit(runDocIds(r), 3, async (id) => {
-      if (S.storage.stop) return;
+      if (S.storage.stop || S.storage.skip.has(r.id)) return;
       const raw = await withRetry(() => S.store.getRaw(id));
       if (!raw) return;
       const b = docBytes(raw); before += b;
       if (Array.isArray(raw.items)) {
         const z = await packDoc(raw);
+        if (S.storage.skip.has(r.id)) return;
         if (z !== raw) { await withRetry(() => S.store.setRaw(id, z)); packed++; after += docBytes(z); return; }
       }
       after += b;
     });
-    if (S.storage.stop) return null;
+    if (S.storage.stop || S.storage.skip.has(r.id)) return null;
     let orphans = 0;
     for (const pf of RUN_PREFIXES) orphans += await trimTail(`${pf}__${r.id}`, (r.chunks || {})[pf] || 0);
     return { before, after, packed, orphans };
   }
   async function storageAgent(reason) {
     if (S.demo || !S.persistent || !S.store || !S.store.getRaw || S.storage.busy) return;
-    const todo = S.runs.filter((r) => !busyRun(r) && r.status !== "running" && !(r.packed && r.packed.v === 1));
+    const todo = S.runs.filter((r) => !busyRun(r) && !S.storage.skip.has(r.id) && r.status !== "running" && !(r.packed && r.packed.v === 1));
     if (!todo.length) { if (reason === "quota") { S.storage.quota = "Every saved check is already compressed. Delete older checks you no longer need on Past checks to free more space."; render(); } return; }
     S.storage.busy = { done: 0, total: todo.length, reason }; S.storage.stop = false;
     storageLog(`Compressing ${plural(todo.length, "saved check")} (${reason})`);
@@ -338,9 +341,9 @@
       if (S.storage.stop) break;
       try {
         const res = await compactRun(r);
-        if (!res) break;
+        if (!res) { if (S.storage.stop) break; S.storage.busy.done += 1; continue; }
         const meta = await S.store.get(`run__${r.id}`);
-        if (meta) { meta.packed = { v: 1, at: new Date().toISOString(), before: res.before, after: res.after }; await withRetry(() => S.store.set(`run__${r.id}`, meta)); }
+        if (meta && !S.storage.skip.has(r.id)) { meta.packed = { v: 1, at: new Date().toISOString(), before: res.before, after: res.after }; await withRetry(() => S.store.set(`run__${r.id}`, meta)); }
         freed += Math.max(0, res.before - res.after); orph += res.orphans;
         storageLog(`${r.targetName}: ${mb(res.before)} → ${mb(res.after)}${res.orphans ? `, ${res.orphans} leftover chunks removed` : ""}`);
       } catch (e) { storageLog(`${r.targetName}: couldn't compress (${(e && e.message) || e})`); }
@@ -355,12 +358,21 @@
   const mb = (b) => b >= 1048576 ? `${(b / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`;
   // Deletes every document a check saved, a few at a time, with progress. The run record goes last, so an
   // interrupted delete can simply be pressed again.
+  // A piece that still won't delete after retries keeps the run record, so nothing is left behind unindexed:
+  // the check stays on the list and pressing Delete again finishes the job.
   async function purgeRun(r) {
+    S.storage.skip.add(r.id);
     const ids = runDocIds(r);
     S.storage.deleting = { id: r.id, done: 0, total: ids.length + 1 }; render();
-    await mapLimit(ids, 6, async (id) => { await withRetry(() => S.store.del(id)).catch(() => {}); S.storage.deleting.done++; if (S.storage.deleting.done % 10 === 0) render(); });
-    for (const pf of RUN_PREFIXES) await trimTail(`${pf}__${r.id}`, (r.chunks || {})[pf] || 0).catch(() => 0);
+    let failed = 0;
+    await mapLimit(ids, 4, async (id) => {
+      try { await withRetry(() => S.store.del(id)); } catch { failed++; }
+      S.storage.deleting.done++; if (S.storage.deleting.done % 10 === 0) render();
+    });
+    for (const pf of RUN_PREFIXES) { try { await trimTail(`${pf}__${r.id}`, (r.chunks || {})[pf] || 0); } catch { failed++; } }
+    if (failed) { S.storage.deleting = null; throw new Error(`${plural(failed, "saved piece")} couldn't be removed yet`); }
     await withRetry(() => S.store.del(`run__${r.id}`));
+    S.storage.gone.add(r.id);
     S.storage.deleting = null;
   }
   async function loadSequences() {
@@ -649,12 +661,12 @@
   async function loadRun(id) {
     const hit = RUN_CACHE.get(id);
     if (hit) { RUN_CACHE.delete(id); RUN_CACHE.set(id, hit); return hit; }
-    const meta = await S.store.get(`run__${id}`);
+    const meta = await withRetry(() => S.store.get(`run__${id}`));
     if (!meta) return null;
     const ch = meta.chunks || {};
     const [seqDoc, people, colleagues, coItems, alreadyOut, liveItems, dec] = await Promise.all([
-      S.store.get(`seq__${id}`), loadChunks("p", id, ch.p || 0), loadChunks("c", id, ch.c || 0), loadChunks("co", id, ch.co || 0),
-      loadChunks("o", id, ch.o || 0), loadLive(id, ch.lv || 0), S.store.get(`dec__${id}`),
+      withRetry(() => S.store.get(`seq__${id}`)), loadChunks("p", id, ch.p || 0), loadChunks("c", id, ch.c || 0), loadChunks("co", id, ch.co || 0),
+      loadChunks("o", id, ch.o || 0), loadLive(id, ch.lv || 0), withRetry(() => S.store.get(`dec__${id}`)),
     ]);
     const companyFound = {};
     for (const it of coItems) if (it) companyFound[it.id] = it.found;
@@ -3377,6 +3389,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
     ["v37", "Dec 8, 2026", ["Generator: How it closes is a choice under Tune: Open statement, Statement + question, Question (the default), Soft offer, or Propose a call. The rules panel shows the exact wording each one adds.", "Generator: Length is defined in words. Short is 50 to 70 words in two short paragraphs, Standard is 70 to 90 words in three, and both replace any word count the starting prompt sets. As is keeps the starting prompt's own limit and shows it, read from the prompt itself."]],
     ["v36", "Dec 8, 2026", ["Generator: Copy system prompt and Copy full user prompt buttons on the generated version, alongside Copy all.", "Generator: the generated version now shows read only. Edit opens edit mode: the subject and system prompt as text, and the user prompt by paragraph (edit, swap, remove, add) or as one block. Hand edits are what Copy and Save as draft use, and what the Generation audit records. Changing the angle or Tune doesn't overwrite them; Rebuild from settings drops them."]],
     ["v35", "Dec 8, 2026", ["Generator: a Generation audit under the Generator. Every time a version is saved as a draft or copied, an entry is kept with the date and time, who made it, what it was aimed at (each angle and its wording at the time), the starting prompt, the Tune settings, the subject, and the exact system and user prompts. Filter by what it was aimed at. Entries can't be edited or deleted."]],
+    ["v63", "Dec 17, 2026", ["Saved checks take far less space. Each check is stored compressed, and a storage agent compresses older checks and clears leftover pieces on its own. Its status and log sit at the top of Past checks, with Stop and Compress now.", "Delete, Archive, Restore and Open now finish even when storage is busy: each retries instead of quietly giving up. Delete shows its progress, and if any piece can't be removed yet the check stays listed and tells you to press Delete again, so nothing is left behind unseen. Archive and Restore confirm when they're done.", "Stop stops a check within a second or two, and Resume carries on from where it stopped.", "Checks run faster without skipping a step: up to six people are looked up at once, the sequence's contact list and calendar reads are reused for 20 minutes, and before Review an audit checks again anyone or any company with no result."]],
     ["v62", "Dec 16, 2026", ["Said I'd follow up fills itself in: one hour after the call ended, the same day. You can still change the date and time, and it shows Overdue once that time passes.", "Once a follow-up is sent, Next follow-up is set from the latest date agreed on the call, in your email or in their reply. Their Outlook replies are now read too. A date you set by hand is never replaced.", "A Dates & details column lists the important dates and facts from the call and the emails, each with the exact words it came from. Anything not found word for word in a source is dropped."]],
     ["v61", "Dec 15, 2026", ["Follow-ups is one view now. Step 1 Pick the calls is unchanged. Step 2 has two tabs, Owe an email and Follow-up completed, and a List or Board layout of the same people.", "Each call shows the contact's name, title and company; when the call was, its disposition and the rep; any earlier email from Outlook or Apollo; a date for when you said you'd follow up (shown Due once it passes); and the call's Trellus link, with a box to paste one when the call has none. Draft, Recording and Sent stay as they were.", "Every sent follow-up is kept in Follow-up history, searchable by name, company or subject, with the opening lines of the email and Open in Outlook to see the sent message."]],
     ["v60", "Dec 15, 2026", ["New Follow-ups tab under Calls: the Call Follow-ups tool, built in. Pick a rep, dispositions and dates, pull the calls from Apollo, and Draft writes the follow-up email from the full Trellus transcript (never the summary in the Apollo call note). Create Outlook draft saves a draft in your Outlook on a click; nothing is ever sent from here. A Board tracks who was emailed, and a Connections panel checks Apollo, Outlook and Trellus with the fix for anything broken.", "Follow-up statuses, drafts and the edited prompt are saved privately to you, apart from your checks. Ones saved in the separate Call Follow-ups page don't carry over."]],
@@ -3829,14 +3842,15 @@ ${["START-HERE.md", ...zipFiles(id).map((f) => f.name)].map((n) => `- ${n}`).joi
       case "archive-run": case "unarchive-run": {
         // Archive only hides a check from the list. Nothing it found is deleted.
         let meta;
-        try { meta = await S.store.get(`run__${t.dataset.id}`); } catch (e) { S.toast = `Couldn't read that check: ${(e && e.message) || e}`; break; }
+        try { meta = await withRetry(() => S.store.get(`run__${t.dataset.id}`)); } catch (e) { S.toast = `Couldn't read that check: ${(e && e.message) || e}`; break; }
         if (!meta) { S.toast = "That check is no longer saved."; await refreshRuns(); break; }
         if (S.runningData && S.runningData.meta.id === meta.id) { S.toast = "This check is running. Archive it when it finishes."; break; }
         meta.archived = act === "archive-run"; meta.archivedAt = meta.archived ? new Date().toISOString() : null;
-        try { await S.store.set(`run__${meta.id}`, meta); }
+        try { await withRetry(() => S.store.set(`run__${meta.id}`, meta)); }
         catch (e) { S.toast = isQuota(e) ? "Storage is full, so this couldn't be saved. The storage agent is freeing space; try again when it's done." : `Couldn't ${act === "archive-run" ? "archive" : "restore"} it: ${(e && e.message) || e}`; if (isQuota(e)) storageAgent("quota"); break; }
         if (S.data && S.data.meta.id === meta.id) Object.assign(S.data.meta, { archived: meta.archived, archivedAt: meta.archivedAt });
         if (meta.archived) S.archivedOpen = S.archivedOpen || false;
+        S.toast = meta.archived ? `Archived the check of “${meta.targetName}”. It's under Archived; nothing was deleted.` : `Restored the check of “${meta.targetName}”.`;
         await refreshRuns(); break;
       }
       case "recheck-failed": await recheckFailed(); return;
