@@ -188,6 +188,19 @@
     final: "Touchpoint: this is the last email in the sequence. Keep it brief and gracious and leave the door open. Do not call it a last or final email, and no breakup lines.",
   };
   const TOUCH_LABELS = { first: "First", second: "Second", third: "Third", final: "Final" };
+  // Timing: when the email lands, so it can be framed around it. Never a deadline, never pressure.
+  const TIMING_TAIL = "Work it in once, in a few natural words, where it fits. Never as a deadline, never as pressure, and never as the main point of the email.";
+  const TIMINGS = {
+    newYear: `Timing: this email goes out as the new year starts. Frame it around going into the new year: plans, priorities and budgets for the year ahead. ${TIMING_TAIL}`,
+    newQuarter: `Timing: this email goes out at the start of a new quarter. Frame it around what they have planned for the quarter ahead. ${TIMING_TAIL}`,
+    budget: `Timing: this email goes out while companies plan next year's budget. Frame it around planning and budgeting for the year ahead. ${TIMING_TAIL}`,
+  };
+  const TIMING_LABELS = { newYear: "New year", newQuarter: "New quarter", budget: "Budget planning", custom: "Custom" };
+  function timingLine(o) {
+    const t = (o || {}).timing;
+    if (t === "custom") { const x = clean((o || {}).timingText).replace(/[.\s]+$/, ""); return x ? `Timing: ${x}. ${TIMING_TAIL}` : ""; }
+    return TIMINGS[t] || "";
+  }
   const SENDERS = {
     jack: `Sender: Jack from Wired CIO. Introduce the sender as Jack from Wired CIO in the first sentence only, never again. ${VOICE_JACK}`,
     carly: `Sender: Carly from Wired CIO. Introduce the sender as Carly from Wired CIO in the first sentence only, never again. ${VOICE_CARLY}`,
@@ -217,6 +230,7 @@
       `${FOCUS_START} (Wired CIO: ${clean(angle.name)})`,
       SENDERS[o.sender] || "",
       TOUCHES[o.touch] || "",
+      timingLine(o),
       angle.audience && `Who this is for: ${clean(angle.audience)}.`,
       angle.pains && `What they deal with: ${clean(angle.pains)}.`,
       angle.outcomes && `What Wired CIO helps them get to: ${clean(angle.outcomes)}.`,
@@ -234,7 +248,7 @@
 
   function multiFocusBlock(as, opts) {
     const o = opts || {};
-    const lines = [`${FOCUS_START} (Wired CIO: ${nameOf(as)})`, SENDERS[o.sender] || "", TOUCHES[o.touch] || "", "This email can speak to these areas:"].filter(Boolean);
+    const lines = [`${FOCUS_START} (Wired CIO: ${nameOf(as)})`, SENDERS[o.sender] || "", TOUCHES[o.touch] || "", timingLine(o), "This email can speak to these areas:"].filter(Boolean);
     for (const a of as) {
       lines.push(`${as.indexOf(a) + 1}. ${clean(a.name)}${a.audience ? `. For: ${clean(a.audience)}` : ""}${a.pains ? `. They deal with: ${clean(a.pains)}` : ""}${a.outcomes ? `. Wired CIO helps them get to: ${clean(a.outcomes)}` : ""}.`);
     }
@@ -324,7 +338,7 @@
     return [...byId.values()];
   }
 
-  const api = { swapSender, scrubDynamics, NO_DYNAMICS, isDynamicsAngle, TOUCHES, TOUCH_LABELS, LINES, DEFAULT_ANGLES, LENGTHS, LENGTH_RANGES, lengthRange, lengthLine, wordLimitOf, CTAS, CTA_LABELS, SENDERS, HUMAN, CLOSE_DEFAULT, BANNED, FEAR, ONE_AREA, MANY_AREAS, FOCUS_START, FOCUS_END, focusBlock, generate, nameOf, copyCheck, splitParts, newAngle, mergeAngles };
+  const api = { TIMINGS, TIMING_LABELS, TIMING_TAIL, timingLine, swapSender, scrubDynamics, NO_DYNAMICS, isDynamicsAngle, TOUCHES, TOUCH_LABELS, LINES, DEFAULT_ANGLES, LENGTHS, LENGTH_RANGES, lengthRange, lengthLine, wordLimitOf, CTAS, CTA_LABELS, SENDERS, HUMAN, CLOSE_DEFAULT, BANNED, FEAR, ONE_AREA, MANY_AREAS, FOCUS_START, FOCUS_END, focusBlock, generate, nameOf, copyCheck, splitParts, newAngle, mergeAngles };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.SH_GEN = api;
 })(typeof window !== "undefined" ? window : globalThis);

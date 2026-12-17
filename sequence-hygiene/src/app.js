@@ -56,7 +56,7 @@
     // Skip steps screen: open tasks of one sequence, grouped by step.
     // Prompts screen: Apollo's email prompts per sequence, every wording they replaced, and drafts. Read only.
     prompts: null, prm: { sel: "", q: "", line: "", archived: false, syncing: null, open: new Set(), variant: {}, tab: "steps", editId: "", savedNote: "", meta: null, dismissed: new Set(), steps: {}, readAt: {}, last: null, pendingDel: "", seqFolder: {}, folders: [], newFolder: "" },
-    angles: null, anglesRemoved: [], gen: { baseId: "", angleIds: [], parts: null, partSrc: "", editPart: -1, swapPart: -1, sender: "", touch: "", length: "", cta: "question", extra: "", subject: "", editAngles: false, angleEdit: null, pendingDel: "", rulesOpen: false, auditQ: "", auditOpen: "", override: {}, editing: false, sysSec: false, lenMin: 60, lenMax: 80, subjOpen: false, ab: false, abKey: "cta", abVal: "", abView: "A", abOverride: {} }, gaudit: null, push: null,
+    angles: null, anglesRemoved: [], gen: { baseId: "", angleIds: [], parts: null, partSrc: "", editPart: -1, swapPart: -1, sender: "", touch: "", length: "", cta: "question", timing: "", timingText: "", extra: "", subject: "", editAngles: false, angleEdit: null, pendingDel: "", rulesOpen: false, auditQ: "", auditOpen: "", override: {}, editing: false, sysSec: false, lenMin: 60, lenMax: 80, subjOpen: false, ab: false, abKey: "cta", abVal: "", abView: "A", abOverride: {} }, gaudit: null, push: null,
     sb: { draft: null, list: null, open: new Set(), confirm: false, tick: false, dirty: false },
     storage: { busy: null, stop: false, log: [], quota: null, deleting: null, skip: new Set(), gone: new Set(), bulk: null, bulkAsk: false, bulkTick: false, sel: new Set() },
     skip: { seqId: "", loading: false, loaded: null, err: "", progress: "", overdueOnly: false, open: new Set(), sel: new Set(), note: "", mode: "finish", running: null, log: [], takenOut: new Set() },
@@ -2511,6 +2511,21 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
   const creditsNote = () => `<span class="credit-pill" title="Prompts and Generator only read sequences from Apollo. Reading a sequence costs no credits, and every tool that spends credits is blocked in code.">${icon("check")}0 Apollo credits used</span>`;
 
   /** Every live Apollo prompt in the prompt sequences, for picking a starting point. */
+  // Start from a sequence that isn't in the Prompt library yet (a new one, live or not): add it, read it
+  // from Apollo (read only), then start from its first email prompt. With no prompt on its steps yet,
+  // start blank; drafts save under that sequence.
+  async function genAddSequence(name) {
+    S.cfg.promptSequencesAdded = [...new Set((S.cfg.promptSequencesAdded || []).concat(name))];
+    S.cfg.promptSequencesHidden = (S.cfg.promptSequencesHidden || []).filter((n) => String(n).toLowerCase() !== name.toLowerCase());
+    cfgChanged({ reeval: false });
+    S.toast = `Reading ${name} from Apollo…`; render();
+    await syncPrompts(name);
+    const first = liveChoices().find((c) => c.seq.toLowerCase() === name.toLowerCase());
+    S.prm.sel = name;
+    S.gen.baseId = first ? first.p.id : "";
+    S.toast = first ? `Added ${name} to the Prompt library. Starting from its ${first.label}.` : `Added ${name} to the Prompt library. Its email steps have no prompt yet, so this starts blank; drafts save under ${name}.`;
+    render();
+  }
   function liveChoices() {
     const out = [];
     for (const f of P.sequenceFiles(S.prompts || [])) {
@@ -2778,7 +2793,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
   // Picked angles, in the order they were picked; ones deleted since drop out.
   const pickedAngles = () => S.gen.angleIds.map(angleById).filter(Boolean);
   // ----- A/B pair: version B is version A with exactly one setting changed -----
-  const AB_KEYS = { angle: "Angle", sender: "From", touch: "Touchpoint", length: "Length", cta: "How it closes", subject: "Subject" };
+  const AB_KEYS = { angle: "Angle", sender: "From", touch: "Touchpoint", timing: "Timing", length: "Length", cta: "How it closes", subject: "Subject" };
   const SENDER_LBL = { jack: "Jack", carly: "Carly", both: "Both (Jack + Carly)" };
   function lenLabel(v) {
     const r = G.lengthRange(v);
@@ -2791,6 +2806,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
     if (k === "touch") return v ? G.TOUCH_LABELS[v] || v : "As is";
     if (k === "length") return lenLabel(v);
     if (k === "cta") return G.CTA_LABELS[v] || v || "Question";
+    if (k === "timing") return v === "custom" ? (S.gen.timingText.trim() ? `"${S.gen.timingText.trim()}"` : "Custom") : G.TIMING_LABELS[v] || "None";
     if (k === "subject") return v ? `"${v}"` : "kept";
     return String(v || "");
   }
@@ -2831,6 +2847,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
     if (k === "touch") return firstOther(Object.keys(G.TOUCHES), g.touch);
     if (k === "length") return firstOther(["short", "standard"], g.length);
     if (k === "cta") return firstOther(Object.keys(G.CTAS), g.cta);
+    if (k === "timing") return firstOther(["", "newYear", "newQuarter", "budget"], g.timing);
     return "";
   }
   /** A new draft's fields from one generated version. */
@@ -3045,7 +3062,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
     aim: [["", "The product area or service the email is about. Each angle tells the AI who it's for, what they deal with and where Wired CIO gets them."],
       ["e.g.", "Business Central / ERP for a CFO on QuickBooks. Pick two, like Business Central + M365 ongoing support, and the AI leads with whichever fits each person best."],
       ["Broad", "Use when you don't know the need yet, like a list of Microsoft shops."]],
-    tune: [["", "How the email reads: who it's from, how long it is and how it ends. Hover any option for its exact rule."]],
+    tune: [["", "How the email reads: who it's from, when it lands, how long it is and how it ends. Hover any option for its exact rule."]],
     subject: [["", "Leave blank to keep the starting prompt's subject. Type one to replace it."], ["e.g.", "microsoft partner solutions"]],
     extra: [["", "One extra instruction added to the end of the focus block, for this version only."],
       ["e.g.", "Mention they just opened a second location."], ["e.g.", "Keep it to one paragraph."]],
@@ -3067,7 +3084,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
     const baseP = g.baseId ? promptById(g.baseId) : null;
     const picked = pickedAngles();
     const angle = picked.length ? { name: G.nameOf(picked) } : null;
-    const opts = { sender: g.sender, touch: g.touch, length: g.length, cta: g.cta, subject: g.subject, userBody: userBodyOf(g) };
+    const opts = { sender: g.sender, touch: g.touch, timing: g.timing, timingText: g.timingText, length: g.length, cta: g.cta, subject: g.subject, userBody: userBodyOf(g) };
     const A = genOut("A");
     const abOn = g.ab && abReady();
     const B = abOn ? genOut("B") : null;
@@ -3076,7 +3093,8 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
     const built = shown.built, out = shown.out;
     const ovr = (view === "B" ? g.abOverride : g.override) || {}, edited = Object.keys(ovr).length > 0;
     const baseSel = `<select class="input" data-act="gen-base" aria-label="Start from"><option value="">Blank prompt</option>
-      ${[...new Set(choices.map((c) => c.seq))].map((s) => `<optgroup label="${esc(s)} · live">${choices.filter((c) => c.seq === s).map((c) => `<option value="${esc(c.p.id)}" ${g.baseId === c.p.id ? "selected" : ""}>${esc(c.label)}${c.p.subject ? ` — ${esc(c.p.subject.slice(0, 40))}` : ""}</option>`).join("")}</optgroup>`).join("")}
+      ${[...new Set(choices.map((c) => c.seq))].map((s) => `<optgroup label="${esc(s)} · ${seqByName(s) && !seqByName(s).active ? "not live yet" : "live"}">${choices.filter((c) => c.seq === s).map((c) => `<option value="${esc(c.p.id)}" ${g.baseId === c.p.id ? "selected" : ""}>${esc(c.label)}${c.p.subject ? ` · ${esc(c.p.subject.slice(0, 40))}` : ""}</option>`).join("")}</optgroup>`).join("")}
+      ${S.demo ? "" : (() => { const fresh = newInApollo(); return fresh.length ? `<optgroup label="In Apollo, not in the library yet (reads it, read only)">${fresh.map((x) => `<option value="addseq:${esc(x.name)}">${esc(x.name)}${x.active ? "" : " (not live yet)"}</option>`).join("")}</optgroup>` : ""; })()}
       ${drafts.length ? `<optgroup label="Your drafts">${drafts.map((d) => `<option value="${esc(d.id)}" ${g.baseId === d.id ? "selected" : ""}>${esc(d.title || d.subject || "Untitled draft")}${d.sequence ? ` (${esc(d.sequence)})` : ""}</option>`).join("")}</optgroup>` : ""}</select>`;
     const angleCards = Object.entries(G.LINES).map(([line, label]) => {
       const as = S.angles.filter((a) => a.line === line);
@@ -3086,10 +3104,12 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
     const asIs = baseP ? (G.wordLimitOf(baseP.userPrompt) || G.wordLimitOf(baseP.systemPrompt)) : null;
     const asIsText = asIs ? (asIs.min ? `${asIs.min}–${asIs.max} words` : `up to ${asIs.max} words`) : "no limit set";
     const isCustom = (v) => String(v || "").startsWith("custom");
-    const segLabel = (key, k) => key === "touch" ? G.TOUCH_LABELS[k] : key === "length" ? (k === "custom" ? "Custom" : `${{ short: "Short", standard: "Standard" }[k]} · ${G.LENGTH_RANGES[k].join("–")}`) : ({ ...G.CTA_LABELS, ...SENDER_LBL }[k]);
+    const segLabel = (key, k) => key === "timing" ? G.TIMING_LABELS[k] : key === "touch" ? G.TOUCH_LABELS[k] : key === "length" ? (k === "custom" ? "Custom" : `${{ short: "Short", standard: "Standard" }[k]} · ${G.LENGTH_RANGES[k].join("–")}`) : ({ ...G.CTA_LABELS, ...SENDER_LBL }[k]);
     const lengthMap = { short: 1, standard: 1, custom: 1 };
+    const timingMap = { ...G.TIMINGS, custom: "" };
+    const timingCustom = g.timing === "custom" ? `<div class="gen-len-custom"><input id="gen-timing-text" class="input" type="text" maxlength="160" data-act="gen-text" data-k="timingText" value="${esc(g.timingText)}" placeholder="e.g. going into the new year, as teams settle 2027 plans"></div>` : "";
     // One segmented control. act/cur let the A/B step reuse it for version B's value.
-    const seg = (key, map, act = "gen-opt", cur = g[key], skip = null) => `<div class="seg sm">${Object.keys(map).filter((k) => k !== skip).map((k) => { const on = k === "custom" ? isCustom(cur) : cur === k; return `<button class="seg-btn ${on ? "on" : ""}" data-act="${act}" data-k="${key}" data-v="${k}" aria-pressed="${on}" title="${esc(key === "sender" || key === "length" ? "" : map[k])}">${esc(segLabel(key, k))}</button>`; }).join("")}${key === "cta" || skip === "" ? "" : `<button class="seg-btn ${!cur ? "on" : ""}" data-act="${act}" data-k="${key}" data-v="" aria-pressed="${!cur}">${key === "length" ? `As is · ${esc(asIsText)}` : "As is"}</button>`}</div>`;
+    const seg = (key, map, act = "gen-opt", cur = g[key], skip = null) => `<div class="seg sm">${Object.keys(map).filter((k) => k !== skip).map((k) => { const on = k === "custom" ? isCustom(cur) : cur === k; return `<button class="seg-btn ${on ? "on" : ""}" data-act="${act}" data-k="${key}" data-v="${k}" aria-pressed="${on}" title="${esc(key === "sender" || key === "length" || k === "custom" ? "" : map[k])}">${esc(segLabel(key, k))}</button>`; }).join("")}${key === "cta" || skip === "" ? "" : `<button class="seg-btn ${!cur ? "on" : ""}" data-act="${act}" data-k="${key}" data-v="" aria-pressed="${!cur}">${key === "length" ? `As is · ${esc(asIsText)}` : key === "timing" ? "None" : "As is"}</button>`}</div>`;
     const lenRange = G.lengthRange(g.length);
     const customLen = isCustom(g.length) ? `<div class="gen-len-custom"><input id="gen-len-min" class="input" type="number" min="10" max="400" step="5" data-act="gen-len" data-k="lenMin" value="${esc(String(g.lenMin))}" aria-label="Fewest words"><span class="muted small">to</span><input id="gen-len-max" class="input" type="number" min="10" max="400" step="5" data-act="gen-len" data-k="lenMax" value="${esc(String(g.lenMax))}" aria-label="Most words"><span class="muted small">words${lenRange ? "" : " · the second number must be at least the first"}</span></div>` : "";
     const subjKept = baseP && baseP.subject ? `keeps "${baseP.subject}"` : "none set";
@@ -3101,7 +3121,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
       if (k === "angle") return `<select class="input" data-act="gen-ab-angle" aria-label="Version B's angle"><option value="">Pick B's angle…</option>${Object.entries(G.LINES).map(([line, label]) => { const as = S.angles.filter((a) => a.line === line); return as.length ? `<optgroup label="${esc(label)}">${as.map((a) => `<option value="${esc(a.id)}" ${g.abVal === a.id ? "selected" : ""}>${esc(a.name)}</option>`).join("")}</optgroup>` : ""; }).join("")}</select>`;
       if (k === "subject") return `<input id="gen-ab-subject" class="input" type="text" data-act="gen-ab-text" value="${esc(g.abVal || "")}" placeholder="B's subject">`;
       if (k === "length") return `${seg("length", lengthMap, "gen-ab-val", g.abVal)}${isCustom(g.abVal) ? `<div class="gen-len-custom"><input id="gen-ab-len-min" class="input" type="number" min="10" max="400" step="5" data-act="gen-ab-len" data-k="0" value="${esc(String((G.lengthRange(g.abVal) || [g.lenMin])[0]))}" aria-label="B fewest words"><span class="muted small">to</span><input id="gen-ab-len-max" class="input" type="number" min="10" max="400" step="5" data-act="gen-ab-len" data-k="1" value="${esc(String((G.lengthRange(g.abVal) || [0, g.lenMax])[1]))}" aria-label="B most words"><span class="muted small">words</span></div>` : ""}`;
-      return seg(k, { sender: G.SENDERS, touch: G.TOUCHES, cta: G.CTAS }[k], "gen-ab-val", g.abVal);
+      return seg(k, { sender: G.SENDERS, touch: G.TOUCHES, timing: G.TIMINGS, cta: G.CTAS }[k], "gen-ab-val", g.abVal);
     };
     const abStep = !g.ab
       ? `<div class="gen-step-h"><h3>A/B pair</h3></div><p class="muted small">Make a second version that changes one thing from this one, to run as variant B.</p><div><button class="btn sm" data-act="gen-ab-on">Make an A/B pair</button></div>`
@@ -3116,6 +3136,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
         <div class="gen-step"><span class="gen-n">3</span><div class="grow"><h3>Tune${info("Tune", GEN_HELP.tune)}</h3>
           <div class="gen-opts"><div class="gen-opt-row"><span class="gen-opt-lbl"><span class="muted small">From</span>${info("From", [["Jack", "Written as Jack from Wired CIO, in his plain, direct voice."], ["Carly", "Written as Carly from Wired CIO, in her warm, softer voice."], ["Both (Jack + Carly)", "For a sequence that sends from both mailboxes. Uses {{sender_first_name}} and writes in whoever is sending."], ["As is", "Adds no sender. The starting prompt's own sender stands."]])}</span>${seg("sender", G.SENDERS)}</div>
           <div class="gen-opt-row"><span class="gen-opt-lbl"><span class="muted small">Touchpoint</span>${info("Touchpoint", [["", "Where this email sits in the sequence. Apollo's AI can't see the earlier emails, so this tells it."], ["First", "Their first email from us. No \"following up\". e.g. opens with who we are and why them."], ["Second", "One earlier email, no reply. A light nod to it, then a new angle. e.g. \"Reached out last week about...\""], ["Third", "Two earlier emails. Shorter, a different angle, earlier outreach mentioned once at most."], ["Final", "The last email. Brief and gracious, door left open, never called a last email. e.g. \"Feel free to reach out whenever the timing makes sense.\""], ["As is", "Adds nothing. The starting prompt's own wording about earlier outreach stands."]])}</span>${seg("touch", G.TOUCHES)}</div>
+          <div class="gen-opt-row"><span class="gen-opt-lbl"><span class="muted small">Timing</span>${info("Timing", [["New year", "Framed around going into the new year: plans, priorities and budgets for the year ahead."], ["New quarter", "Framed around the quarter ahead."], ["Budget planning", "Framed around planning next year's budget."], ["Custom", "Your own words, e.g. \"going into the new year, as teams settle 2027 plans\"."], ["None", "Adds nothing about timing."], ["", "It is worked in once and naturally, never as a deadline or pressure."]])}</span><div>${seg("timing", timingMap)}${timingCustom}</div></div>
           <div class="gen-opt-row"><span class="gen-opt-lbl"><span class="muted small">Length</span>${info("Length", [["Short", "50 to 70 words, in two short paragraphs. About four or five sentences."], ["Standard", "70 to 90 words, in three short paragraphs. About six or seven sentences."], ["Custom", "Your own word range, e.g. 40 to 60."], ["As is", baseP ? `The starting prompt's own limit: ${asIsText}.` : "No limit added. A blank prompt sets none."], ["", "Short, Standard and Custom replace any word count the starting prompt sets."]])}</span><div>${seg("length", lengthMap)}${customLen}</div></div>
           <div class="gen-opt-row"><span class="gen-opt-lbl"><span class="muted small">How it closes</span>${info("How it closes", [["Open statement", "Ends on a statement that leaves the door open. No question, no meeting ask. e.g. \"Feel free to reach out whenever the timing makes sense.\""], ["Statement + question", "A short open statement, then one open question. e.g. \"Happy to share what we see with teams like yours. What does support look like on your side today?\""], ["Question", "One short open question that grows out of the email. The default. e.g. \"Who handles Microsoft for you today?\""], ["Soft offer", "Offers to share more. No meeting ask. e.g. \"Happy to send over a short overview if useful.\""], ["Propose a call", "Suggests a short call when it suits them. No set day or time, no link. e.g. \"If it's worth a look, open to a quick call sometime?\""], ["", "These are examples. The AI writes its own line for each person."]])}</span>${seg("cta", G.CTAS)}</div></div>
           ${subjRow}</div></div>
@@ -3127,6 +3148,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
       ["Aimed at", G.nameOf(shown.picked)],
       ["From", shown.settings.sender ? SENDER_LBL[shown.settings.sender] : "As is"],
       ["Touch", shown.settings.touch ? G.TOUCH_LABELS[shown.settings.touch] : "As is"],
+      ["Timing", shown.settings.timing === "custom" ? (shown.settings.timingText || "").trim() || "None" : G.TIMING_LABELS[shown.settings.timing] || "None"],
       ["Length", G.lengthRange(shown.settings.length) ? `${G.lengthRange(shown.settings.length).join("–")} words` : asIsText],
       ["Close", G.CTA_LABELS[shown.settings.cta] || "Question"],
     ].map(([k, v]) => `<span class="gen-chip"><span>${esc(k)}</span>${esc(v || "")}</span>`).join("");
@@ -3242,7 +3264,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
       kind: "gaudit", id: `g${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, at: new Date().toISOString(), by, byId: S.actor ? S.actor.id : null, account: S.uid || null, action,
       aimedAt: G.nameOf(picked),
       angles: picked.map((a) => ({ id: a.id, name: a.name, line: a.line, group: G.LINES[a.line] || "", audience: a.audience || "", pains: a.pains || "", outcomes: a.outcomes || "", proof: a.proof || "" })),
-      sender: st.sender || "", touch: st.touch || "", length: st.length || "", close: st.cta || "", extra: st.extra || "",
+      sender: st.sender || "", touch: st.touch || "", length: st.length || "", close: st.cta || "", timing: st.timing === "custom" ? `custom: ${(st.timingText || "").trim()}` : st.timing || "", extra: st.extra || "",
       ab: ab || null,
       startedFrom: base ? { id: base.id, sequence: base.sequence || "", step: base.step || "", title: base.title || "", draft: P.isDraft(base) } : null,
       subject: out.subject || "", systemPrompt: out.systemPrompt, userPrompt: out.userPrompt,
@@ -3308,12 +3330,13 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
         ${blk(true, "2. ### Focus for this version", `Opens the block Wired CIO controls${n ? `, named for ${G.nameOf(picked)}` : ""}.`)}
         ${blk(!!o.sender, "3. Sender", o.sender ? "Who it comes from, how they introduce themselves (first sentence only) and their voice." : "Skipped: From is set to As is, so the starting prompt's sender stands.")}
         ${blk(!!o.touch, `4. Touchpoint${o.touch ? ` · ${G.TOUCH_LABELS[o.touch]}` : ""}`, o.touch ? G.TOUCHES[o.touch].replace("Touchpoint: ", "") : "Skipped: Touchpoint is As is, so the starting prompt's wording about earlier outreach stands.")}
-        ${blk(n > 0, `5. ${n > 1 ? "The angles" : "The angle"}`, n > 1 ? `A numbered list of the ${n} picked areas, each with who it's for, what they deal with and where Wired CIO gets them.` : n ? "Who it's for, what they deal with, where Wired CIO gets them, one credibility line." : "Pick an angle to fill this.")}
-        ${blk(n > 0, "6. Focus rule", (n > 1 ? "Lead with the one area that fits this person best, one other at most." : "Stay on this one area, list no other services.") + (n && !picked.some(G.isDynamicsAngle) ? " No Dynamics by name, since no Dynamics angle is picked; it says systems and platforms instead." : ""))}
-        ${blk(!!G.lengthLine(o.length), "7. Length", G.lengthLine(o.length) ? G.lengthLine(o.length) : `Skipped: Length is As is, so the starting prompt's own limit stands (${baseP ? ((l) => l ? (l.min ? `${l.min} to ${l.max} words` : `up to ${l.max} words`) : "it sets none") (G.wordLimitOf(baseP.userPrompt) || G.wordLimitOf(baseP.systemPrompt)) : "blank prompt, none set"}).`)}
-        ${blk(true, `8. Close · ${G.CTA_LABELS[o.cta] || "Question"}`, G.CTAS[o.cta] || G.CLOSE_DEFAULT)}
-        ${blk(true, "9. Writing rules", "The always-on human writing rules listed below.")}
-        ${blk(true, "10. ### End of focus", "Closes the block, so a later version can swap it out cleanly.")}
+        ${blk(!!G.timingLine(o), `5. Timing${o.timing ? ` · ${o.timing === "custom" ? "Custom" : G.TIMING_LABELS[o.timing]}` : ""}`, G.timingLine(o) ? G.timingLine(o).replace("Timing: ", "") : "Skipped: Timing is None.")}
+        ${blk(n > 0, `6. ${n > 1 ? "The angles" : "The angle"}`, n > 1 ? `A numbered list of the ${n} picked areas, each with who it's for, what they deal with and where Wired CIO gets them.` : n ? "Who it's for, what they deal with, where Wired CIO gets them, one credibility line." : "Pick an angle to fill this.")}
+        ${blk(n > 0, "7. Focus rule", (n > 1 ? "Lead with the one area that fits this person best, one other at most." : "Stay on this one area, list no other services.") + (n && !picked.some(G.isDynamicsAngle) ? " No Dynamics by name, since no Dynamics angle is picked; it says systems and platforms instead." : ""))}
+        ${blk(!!G.lengthLine(o.length), "8. Length", G.lengthLine(o.length) ? G.lengthLine(o.length) : `Skipped: Length is As is, so the starting prompt's own limit stands (${baseP ? ((l) => l ? (l.min ? `${l.min} to ${l.max} words` : `up to ${l.max} words`) : "it sets none") (G.wordLimitOf(baseP.userPrompt) || G.wordLimitOf(baseP.systemPrompt)) : "blank prompt, none set"}).`)}
+        ${blk(true, `9. Close · ${G.CTA_LABELS[o.cta] || "Question"}`, G.CTAS[o.cta] || G.CLOSE_DEFAULT)}
+        ${blk(true, "10. Writing rules", "The always-on human writing rules listed below.")}
+        ${blk(true, "11. ### End of focus", "Closes the block, so a later version can swap it out cleanly.")}
       </ol>
       <div class="gen-build-h">User prompt</div><ol class="gen-build">
         ${blk(n > 0, "1. Angle line", n ? `"Angle for this email: ${G.nameOf(picked)}." Rebuilt every time.` : "Appears once an angle is picked.")}
@@ -3327,6 +3350,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
       picked.length ? sec("Focus", [picked.length > 1 ? G.MANY_AREAS : G.ONE_AREA, !picked.some(G.isDynamicsAngle) && G.NO_DYNAMICS].filter(Boolean)) : "",
       sec("From", senderName ? sentences(G.SENDERS[o.sender]) : [], senderName ? `· ${senderName}` : ""),
       sec("Touchpoint", o.touch ? [G.TOUCHES[o.touch].replace("Touchpoint: ", "")] : [], o.touch ? `· ${G.TOUCH_LABELS[o.touch]}` : ""),
+      sec("Timing", G.timingLine(o) ? [G.timingLine(o).replace("Timing: ", "")] : [], G.timingLine(o) ? `· ${o.timing === "custom" ? "Custom" : G.TIMING_LABELS[o.timing]}` : ""),
       sec("Length", [G.lengthLine(o.length) || "As is: keeps the word count the starting prompt sets."], G.lengthRange(o.length) ? `· ${G.lengthRange(o.length).join(" to ")} words` : "· As is"),
       sec("Close", [G.CTAS[o.cta] || G.CLOSE_DEFAULT], `· ${G.CTA_LABELS[o.cta] || "Question"}`),
       sec("Writing rules", sentences(G.HUMAN), "· always on"),
@@ -3458,6 +3482,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
     ["v37", "Dec 8, 2026", ["Generator: How it closes is a choice under Tune: Open statement, Statement + question, Question (the default), Soft offer, or Propose a call. The rules panel shows the exact wording each one adds.", "Generator: Length is defined in words. Short is 50 to 70 words in two short paragraphs, Standard is 70 to 90 words in three, and both replace any word count the starting prompt sets. As is keeps the starting prompt's own limit and shows it, read from the prompt itself."]],
     ["v36", "Dec 8, 2026", ["Generator: Copy system prompt and Copy full user prompt buttons on the generated version, alongside Copy all.", "Generator: the generated version now shows read only. Edit opens edit mode: the subject and system prompt as text, and the user prompt by paragraph (edit, swap, remove, add) or as one block. Hand edits are what Copy and Save as draft use, and what the Generation audit records. Changing the angle or Tune doesn't overwrite them; Rebuild from settings drops them."]],
     ["v35", "Dec 8, 2026", ["Generator: a Generation audit under the Generator. Every time a version is saved as a draft or copied, an entry is kept with the date and time, who made it, what it was aimed at (each angle and its wording at the time), the starting prompt, the Tune settings, the subject, and the exact system and user prompts. Filter by what it was aimed at. Entries can't be edited or deleted."]],
+    ["v65", "Dec 17, 2026", ["Generator: a Timing setting under Tune frames the email around when it lands: New year (going into the new year), New quarter, Budget planning, or your own wording. It is worked in once, naturally, never as a deadline or pressure. Timing can also be the one thing an A/B pair changes.", "Start from now also lists Apollo sequences that aren't in the Prompt library yet, including ones that aren't live. Picking one reads it from Apollo (read only), adds it to the library and starts from its first email prompt, or starts blank if its steps have no prompt yet, with drafts saved under that sequence. Opening the Generator re-reads your sequence list when it's over 5 minutes old."]],
     ["v64", "Dec 17, 2026", ["Past checks can be handled in bulk. Tick the checks you want (or Select all), then Archive, Restore or Delete just those. With nothing ticked, the buttons act on every check: Archive all, Restore all, Delete all. A running check is never included.", "Delete for several checks asks you to tick a confirm box first, removes each check completely before the next, shows progress, can be stopped, and lists any check that couldn't finish. History of changes you applied is kept."]],
     ["v63", "Dec 17, 2026", ["Saved checks take far less space. Each check is stored compressed, and a storage agent compresses older checks and clears leftover pieces on its own. Its status and log sit at the top of Past checks, with Stop and Compress now.", "Delete, Archive, Restore and Open now finish even when storage is busy: each retries instead of quietly giving up. Delete shows its progress, and if any piece can't be removed yet the check stays listed and tells you to press Delete again, so nothing is left behind unseen. Archive and Restore confirm when they're done.", "Stop stops a check within a second or two, and Resume carries on from where it stopped.", "Checks run faster without skipping a step: up to six people are looked up at once, the sequence's contact list and calendar reads are reused for 20 minutes, and before Review an audit checks again anyone or any company with no result."]],
     ["v62", "Dec 16, 2026", ["Said I'd follow up fills itself in: one hour after the call ended, the same day. You can still change the date and time, and it shows Overdue once that time passes.", "Once a follow-up is sent, Next follow-up is set from the latest date agreed on the call, in your email or in their reply. Their Outlook replies are now read too. A date you set by hand is never replaced.", "A Dates & details column lists the important dates and facts from the call and the emails, each with the exact words it came from. Anything not found word for word in a source is dropped."]],
@@ -3618,6 +3643,7 @@ ${["START-HERE.md", ...zipFiles(id).map((f) => f.name)].map((n) => `- ${n}`).joi
         if (S.view === "history" && !S.history) { render(); await loadHistory(); render(); return; }
         if (S.view === "prompts") S.prm.editId = "";
         if (S.view === "builder") { render(); await loadPrompts(); await loadAngles(); await loadSeqDrafts(); await loadAudit(); render(); return; }
+        if (S.view === "generator" && S.prompts && S.angles && S.mcp && !S.demo && (!S.sequences || Date.now() - S.seqLoadedAt > 300000)) { render(); await loadSequences(); return; }
         if ((S.view === "prompts" || S.view === "generator") && (!S.prompts || !S.angles)) { render(); await loadPrompts(); await loadAngles(); render(); if (S.mcp && !S.demo && !S.sequences) await loadSequences(); return; }
         if ((S.view === "settings" || S.view === "check" || S.view === "skip") && S.mcp && !S.demo && (!S.sequences || Date.now() - S.seqLoadedAt > 600000)) { render(); await loadSequences(); return; } break;
       case "set-actor": await setActor(t.dataset.id, t.dataset.name); return;
@@ -4060,7 +4086,10 @@ ${["START-HERE.md", ...zipFiles(id).map((f) => f.name)].map((n) => `- ${n}`).joi
     if (act === "sb-add") { if (SB.STEP_TYPES[t.value]) { const d = sbDraft(); const ns = SB.makeStep({ type: t.value, wait: d.steps.length ? (SB.isEmail(t.value) ? 3 : 1) : 0, thread: SB.isEmail(t.value) ? "reply_to_thread" : "" }); d.steps.push(ns); S.sb.edit = ns.id; SB.retouch(d.steps); S.sb.confirm = false; sbTouched(); } render(); return; }
     if (act === "sb-tick") { S.sb.tick = t.checked; render(); return; }
     if (act === "sb-name" || act === "sb-step-text" || act === "sb-step-ov") { render(); return; }
-    if (act === "gen-base") { S.gen.baseId = t.value; render(); return; }
+    if (act === "gen-base") {
+      if (t.value.startsWith("addseq:")) { await genAddSequence(t.value.slice(7)); return; }
+      S.gen.baseId = t.value; render(); return;
+    }
     if (act === "gen-ab-angle") { S.gen.abVal = t.value; S.gen.abOverride = {}; render(); return; }
     if (act === "gen-len") {
       const n = Math.round(Number(t.value));

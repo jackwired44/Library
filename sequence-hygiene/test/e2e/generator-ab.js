@@ -18,6 +18,9 @@ const mock = () => {
       if (i.id === "eeeeeeeeeeeeeeeeeeeeeeee") return { emailer_campaign: { id: i.id, name: "Fresh Email Seq" }, emailer_steps: [{ id: "f1", position: 1, type: "auto_email", wait_time: 0, wait_mode: "day" }],
         emailer_touches: [{ id: "tf", emailer_step_id: "f1", emailer_template_id: "ef", status: "approved" }],
         emailer_templates: [{ id: "ef", subject: "Fresh hello", prompt_template: { system_instructions: "Fresh system", instructions: "Fresh user" } }] };
+      if (i.id === "ffffffffffffffffffffffff") return { emailer_campaign: { id: i.id, name: "New Year Seq" }, emailer_steps: [{ id: "n1", position: 1, type: "auto_email", wait_time: 0, wait_mode: "day" }],
+        emailer_touches: [{ id: "tn", emailer_step_id: "n1", emailer_template_id: "en", status: "approved" }],
+        emailer_templates: [{ id: "en", subject: "New year hello", prompt_template: { system_instructions: "NY system", instructions: "NY user" } }] };
       if (i.id !== T) throw { code: "tool_error", message: "not found" };
       const sysA = window.__v2 ? "System A line one\nSystem A NEW line" : "System A line one\nSystem A line two";
       return {
@@ -36,6 +39,7 @@ const mock = () => {
     apollo_users_search: () => ({ pagination: { total_pages: 1 }, users: [{ id: "uJack", name: "Jack Tester" }, { id: "uCarly", name: "Carly Tester" }] }),
     apollo_emailer_campaigns_search: () => ({ pagination: { total_pages: 1 }, emailer_campaigns: [
       ...(window.__freshEmail ? [{ id: "eeeeeeeeeeeeeeeeeeeeeeee", name: "Fresh Email Seq", user_id: "uCarly", active: true, num_steps: 1, emailer_steps: [{ position: 1, type: "auto_email" }] }] : []),
+      ...(window.__newYearSeq ? [{ id: "ffffffffffffffffffffffff", name: "New Year Seq", user_id: "uJack", active: false, num_steps: 1, emailer_steps: [{ position: 1, type: "auto_email" }] }] : []),
       ...(window.__newSeq ? [{ id: "dddddddddddddddddddddddd", name: "Brand New Sequence", user_id: "uCarly", active: true, num_steps: 1, emailer_steps: [{ position: 1, type: "call" }] }] : []),
       { id: T, user_id: "uJack", name: "Target Emails (Dynamics)", active: false, num_steps: 2, emailer_steps: [{ position: 1, type: "auto_email" }, { position: 2, type: "auto_email" }], unique_delivered: 0 },
       { id: OTHER, user_id: "uCarly", name: "Other Seq", active: true, num_steps: 3, emailer_steps: [{ position: 1, type: "call" }, { position: 2, type: "auto_email" }, { position: 3, type: "call" }] },
@@ -97,12 +101,20 @@ const mock = () => {
   await pg.waitForSelector(".nav-item");
   ok(await pg.isVisible(".nav-group:has-text('Clean sequences')") && await pg.isVisible(".nav-group:has-text('Prompts')"), "sidebar groups the cleaner and the prompt tools");
   // Generator: refresh beside Start from, collapsed subject, custom length, section editing, A/B pair; and the collapsible menu.
+  await pg.evaluate(() => { window.__newYearSeq = true; });
   await nav("Generator"); await pg.waitForSelector(".gen-shell");
   ok(await pg.isVisible(".gen-step button[data-act='prm-sync']:has-text('Refresh from Apollo')"), "Start from has a refresh button");
   await pg.waitForSelector(".gen-step button[data-act='prm-sync']:not([disabled])");
   await pg.click(".gen-step button[data-act='prm-sync']");
   await pg.waitForSelector(".toast:has-text('Read')", { timeout: 10000 });
   ok(await pg.isVisible(".gen-shell"), "refresh re-reads the sequences and stays on the Generator");
+  // A new sequence that isn't live yet and isn't in the Prompt library shows in Start from and can be started from.
+  const nyOpt = await pg.$eval("select[data-act='gen-base']", (s) => { const o = [...s.options].find((x) => x.value === "addseq:New Year Seq"); return o ? o.textContent : ""; });
+  ok(/not live yet/.test(nyOpt), "Start from lists a new, not yet live sequence that isn't in the library");
+  await pg.selectOption("select[data-act='gen-base']", "addseq:New Year Seq");
+  await pg.waitForSelector(".toast:has-text('Added New Year Seq')", { timeout: 10000 });
+  const nyState = await pg.$eval("select[data-act='gen-base']", (s) => ({ label: s.selectedOptions[0] && s.selectedOptions[0].parentElement.label, text: s.selectedOptions[0] && s.selectedOptions[0].textContent }));
+  ok(/New Year Seq · not live yet/.test(nyState.label || "") && /New year hello/.test(nyState.text || ""), "picking it reads it from Apollo, adds it to the library and starts from its email prompt");
   const baseVal = await pg.$eval("select[data-act='gen-base']", (s) => [...s.options].find((o) => o.textContent.includes("Hello A")).value);
   await pg.selectOption("select[data-act='gen-base']", baseVal);
   await pg.click("button.gen-angle:has-text('Business Central / ERP')");
@@ -117,6 +129,15 @@ const mock = () => {
   await pg.fill("#gen-len-min", "40"); await pg.press("#gen-len-min", "Tab");
   await pg.waitForSelector(".gen-out pre:has-text('between 40 and 80 words')");
   ok(await pg.isVisible(".gen-chip:has-text('40–80 words')"), "a custom word count lands in the prompt and the summary");
+  // Timing.
+  await pg.click("button[data-act='gen-opt'][data-k='timing'][data-v='newYear']");
+  ok(await pg.isVisible(".gen-out pre:has-text('going into the new year')") && await pg.isVisible(".gen-out pre:has-text('Never as a deadline')") && await pg.isVisible(".gen-chip:has-text('New year')"), "Timing: New year frames it around going into the new year, never as pressure");
+  await pg.click("button[data-act='gen-opt'][data-k='timing'][data-v='custom']");
+  await pg.fill("#gen-timing-text", "as teams settle their 2027 plans");
+  await pg.waitForSelector(".gen-out pre:has-text('Timing: as teams settle their 2027 plans.')", { timeout: 5000 });
+  ok(true, "Timing: your own wording goes into the prompt");
+  await pg.click("button[data-act='gen-opt'][data-k='timing'][data-v='']");
+  ok(!(await pg.isVisible(".gen-out pre:has-text('Timing:')")), "Timing: None adds nothing");
   // Edit section by section.
   await pg.click(".gen-out button[data-act='gen-edit']");
   ok(await pg.isVisible("#gen-ov-system"), "Edit opens the whole system prompt");

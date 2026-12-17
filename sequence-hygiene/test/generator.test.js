@@ -198,3 +198,17 @@ test("custom length: a word range of your own", () => {
   assert.equal(G.lengthLine(""), "");
   assert.equal(G.lengthLine("short"), G.LENGTHS.short);
 });
+
+test("timing: framed around when the email lands, never as pressure", () => {
+  const a = G.DEFAULT_ANGLES[0];
+  const ny = G.generate({}, a, { timing: "newYear" }).systemPrompt;
+  assert.match(ny, /going into the new year/);
+  assert.match(ny, /Never as a deadline, never as pressure/);
+  assert.match(G.generate({}, [a, G.DEFAULT_ANGLES[1]], { timing: "budget" }).systemPrompt, /planning and budgeting/);
+  assert.match(G.generate({}, a, { timing: "custom", timingText: "as teams settle 2027 plans." }).systemPrompt, /Timing: as teams settle 2027 plans\. Work it in once/);
+  assert.doesNotMatch(G.generate({}, a, { timing: "custom", timingText: "  " }).systemPrompt, /Timing:/);
+  assert.doesNotMatch(G.generate({}, a, {}).systemPrompt, /Timing:/);
+  const twice = G.generate(G.generate({}, a, { timing: "newYear" }), a, { timing: "newQuarter" }).systemPrompt;
+  assert.doesNotMatch(twice, /new year starts/);
+  assert.match(twice, /quarter ahead/);
+});
