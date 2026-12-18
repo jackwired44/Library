@@ -31,7 +31,7 @@ const mock = () => {
           { id: "t2b", emailer_step_id: "s2", emailer_template_id: "e2b", status: "approved", unique_delivered: "loading" },
           { id: "t3", emailer_step_id: "s3", emailer_template_id: "e3", status: "to_be_reviewed" }],
         emailer_templates: [
-          { id: "e2a", subject: "Hello A", updated_at: "2026-11-01T00:00:00Z", prompt_template: { system_instructions: sysA, instructions: "User A" } },
+          { id: "e2a", subject: "Hello A", updated_at: "2026-11-01T00:00:00Z", prompt_template: { system_instructions: sysA, instructions: "User A. We also manage Microsoft 365 licensing for teams like theirs." } },
           { id: "e2b", subject: "Hello B", prompt_template: { system_instructions: "System B", instructions: "User B" } },
           { id: "e3", subject: "Third", prompt_template: { system_instructions: "System C", instructions: "User C" } }],
       };
@@ -119,6 +119,30 @@ const mock = () => {
   await pg.selectOption("select[data-act='gen-base']", baseVal);
   await pg.click("button.gen-angle:has-text('Business Central / ERP')");
   await pg.waitForSelector(".gen-out pre");
+  // Focus: aimed at Business Central, the starting prompt's M365 pitch comes out and the Focus check says so.
+  ok(await pg.isVisible(".gen-focus:has-text('Took out 1 sentence')") && !(await pg.isVisible(".gen-out pre:has-text('Microsoft 365 licensing')")), "aimed at Business Central, the starting prompt's M365 pitch is taken out and listed");
+  ok(await pg.isVisible(".gen-out pre:has-text('### Topic for this version: Business Central / ERP')") && await pg.isVisible(".gen-out pre:has-text('Make this whole email about Business Central / ERP.')"), "the topic leads the system prompt and the user prompt says what the whole email is about");
+  await pg.click(".gen-focus summary");
+  ok(await pg.isVisible(".gen-focus-list li:has-text('Microsoft 365 licensing')"), "the Focus check lists what was taken out");
+  await pg.check("input[data-act='gen-keep-base']");
+  await pg.waitForSelector(".gen-focus:has-text('keeping every sentence')");
+  ok(await pg.isVisible(".gen-out pre:has-text('Microsoft 365 licensing')"), "Keep every sentence puts it back");
+  await pg.uncheck("input[data-act='gen-keep-base']");
+  await pg.waitForSelector(".gen-focus:has-text('Took out 1 sentence')");
+  // New year intro, one separate draft per angle.
+  await pg.click("button[data-act='gen-opt'][data-k='timing'][data-v='newYear']");
+  await pg.click("button[data-act='gen-opt'][data-k='touch'][data-v='first']");
+  ok(await pg.isVisible(".gen-out pre:has-text('the new year is the reason you are reaching out now')") && await pg.isVisible(".gen-out pre:has-text('Introduce yourself and Wired CIO plainly')") && await pg.isVisible(".gen-out pre:has-text('Tie the new year to Business Central / ERP')"), "new year intro: the year is the reason, you introduce yourself, and the year ties to the area");
+  await pg.click("button.gen-angle:has-text('Dynamics 365 Sales / CRM')");
+  await pg.waitForSelector("button[data-act='gen-save-each']:has-text('One draft per angle (2)')");
+  await pg.click("button[data-act='gen-save-each']");
+  await pg.waitForSelector(".toast:has-text('Saved 2 drafts, one per angle')", { timeout: 5000 });
+  const each = await pg.evaluate(async () => { const un = async (d) => { if (!d || typeof d.z !== "string") return d && Array.isArray(d.items) ? d.items : [d]; const bin = atob(d.z), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return JSON.parse(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream("gzip"))).text()); }; return (await Promise.all(Object.values(JSON.parse(sessionStorage.getItem("mockdb"))).map(un))).flat().filter((d) => d && d.status === "working" && !d.abVariant && /Business Central|Sales \/ CRM/.test(d.title || "")).map((p) => ({ t: p.title, u: p.userPrompt || "" })); });
+  ok(each.length >= 2 && each.some((d) => /Make this whole email about Business Central/.test(d.u) && !/Make this whole email about Dynamics 365 Sales/.test(d.u)) && each.some((d) => /Make this whole email about Dynamics 365 Sales \/ CRM/.test(d.u) && !/Business Central/.test(d.u.split("\n\n")[0])), "one draft per angle: each is aimed fully at its own area " + JSON.stringify(each.map((d) => d.t)));
+  await nav("Generator"); await pg.waitForSelector(".gen-shell");
+  await pg.click("button.gen-angle:has-text('Dynamics 365 Sales / CRM')");
+  await pg.click("button[data-act='gen-opt'][data-k='touch'][data-v='']");
+  await pg.click("button[data-act='gen-opt'][data-k='timing'][data-v='']");
   ok(!(await pg.isVisible(".gen-rules-b")), "How it's built and the rules starts collapsed");
   ok(await pg.locator("#gen-extra").count() === 0 && !(await pg.isVisible("text=Anything else for the AI")), "Anything else for the AI is gone");
   ok(!(await pg.isVisible("#gen-subject")) && await pg.isVisible(".gen-subj-d summary:has-text('keeps \"Hello A\"')"), "subject is collapsed and says what it keeps");

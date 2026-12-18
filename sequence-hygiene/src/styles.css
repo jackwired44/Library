@@ -912,3 +912,8 @@ h2 .info, h3 .info { font-size: 10px; }
 .bulk-runs .spacer { flex: 1; }
 .run-pick { margin: 3px 8px 0 0; flex: none; }
 .runs li.picked { background: var(--surface-sunken, #f3f8f8); }
+.gen-focus b { font-weight: 600; }
+.gen-keep { display: inline-flex; align-items: center; gap: 6px; margin-left: 4px; }
+.gen-focus details { margin-top: 6px; }
+.gen-focus-list { margin: 6px 0 0; padding-left: 18px; }
+.gen-focus-list li { margin: 3px 0; }

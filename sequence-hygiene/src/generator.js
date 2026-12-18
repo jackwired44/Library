@@ -47,7 +47,8 @@
     { id: "csp", line: "m365Tenant", name: "CSP transfer & billing", audience: "Companies buying Microsoft 365 or Azure direct from Microsoft, or through a reseller that only sends the invoice",
       pains: "A credit card on file with Microsoft; a monthly invoice with nobody to call when something changes; adding or removing a user turns into a support ticket with Microsoft",
       outcomes: "Microsoft licensing billed through Wired CIO as their partner, with one contact for license changes, questions and support",
-      proof: "Wired CIO is a Microsoft partner, so licensing, billing and day to day support sit with one team" },
+      proof: "Wired CIO is a Microsoft partner, so licensing, billing and day to day support sit with one team",
+      cta: "Ask who they buy their Microsoft licensing through today" },
     { id: "azure", line: "m365Tenant", name: "Azure migration & billing", audience: "IT leaders with servers on-site or in a data center, or with a large Azure bill",
       pains: "Aging servers; a data center lease or VMware renewal coming up; an Azure bill that keeps growing",
       outcomes: "A planned move to Azure in stages; a bill that matches what is actually used",
@@ -170,6 +171,106 @@
     }).join("");
     return { text: out, n };
   }
+  // ----- focus: the picked area decides what the email is about -----
+  // Words that place a sentence in one Wired CIO area. A sentence of the starting prompt that pitches another
+  // area, and doesn't mention the picked one, is taken out when the prompt is aimed somewhere else.
+  const AREAS = {
+    dynamics: /\b(dynamics|business central|d365|erp|crm|finance (?:and|&) operations|supply chain|navision|great plains|quickbooks|sage)\b/i,
+    m365: /\b(microsoft 365|m365|office 365|o365|licens\w*|seats?|subscriptions?|tenant|exchange online|sharepoint|intune|copilot)\b/i,
+    // Who they buy Microsoft through and how it's billed: the CSP motion, kept apart from a licensing review.
+    billing: /\b(csp|billing|billed|invoices?|resellers?|partner of record|credit card)\b/i,
+    azure: /\b(azure|document intelligence|cloud migration|on[- ]prem\w*|data cent(?:er|re)|servers?)\b/i,
+    google: /\b(google workspace|g suite|gmail)\b/i,
+    managed: /\b(help ?desk|managed (?:it|services?)|co-?managed|it support|day to day support|it team)\b/i,
+    security: /\b(security|compliance|cmmc|soc ?2|hipaa|nist)\b/i,
+    backup: /\b(backups?|disaster recovery)\b/i,
+    automation: /\b(custom (?:apps?|builds?|solutions?)|automation|automate|power (?:apps|automate))\b/i,
+    // The "we cover all of Microsoft" partner pitch. Right for a broad angle, off-topic for a narrow one.
+    broad: /\b(microsoft ecosystems?|entire ecosystem|whole ecosystem|one stop shop|multiple partners|day to day|it team|everything microsoft)\b/i,
+  };
+  const AREA_LABELS = { dynamics: "Dynamics 365", m365: "Microsoft 365 and licensing", azure: "Azure", google: "Google Workspace", managed: "managed IT and support", security: "security and compliance", backup: "backup and recovery", automation: "custom builds and automation", billing: "CSP and billing", broad: "the whole Microsoft partner pitch" };
+  const ANGLE_AREAS = { "dyn-any": ["dynamics"], bc: ["dynamics"], crm: ["dynamics"], fo: ["dynamics"], "m365-support": ["m365", "managed", "broad", "billing"], lic: ["m365"], csp: ["m365", "azure", "billing"], azure: ["azure"], g2m: ["google", "m365"], docai: ["azure", "automation"], managed: ["managed", "broad"], comanaged: ["managed", "broad"], security: ["security"], backup: ["backup"], automation: ["automation"] };
+  const WHOLE_ECOSYSTEM = new Set(["ms-partner"]);
+  /** The areas the picked angles cover, or null when they cover everything (or can't be told apart). */
+  function areasOf(angles) {
+    const as = list(angles);
+    if (!as.length || as.some((a) => WHOLE_ECOSYSTEM.has(a.id))) return null;
+    const own = new Set();
+    for (const a of as) {
+      const known = ANGLE_AREAS[a.id];
+      if (known) { known.forEach((k) => own.add(k)); continue; }
+      const text = [a.name, a.audience, a.pains, a.outcomes].filter(Boolean).join(" ");
+      const hit = Object.keys(AREAS).filter((k) => AREAS[k].test(text));
+      if (!hit.length) return null; // a custom angle we can't place: leave the starting prompt alone
+      hit.forEach((k) => own.add(k));
+    }
+    return [...own];
+  }
+  // Never removed anywhere: who the writer is, and "don't say X" lists (a banned-word list names lots of things).
+  const KEEP_RE = /^\s*(?:\(?\d+[.)]\s*)?(?:you work for|you are|you're|never|do not|don't|avoid|no |not )/i;
+  const RULE_RE = /^\s*(?:[-*\d.)]+\s*)?(?:never|do not|don't|avoid|no |not |keep|always|use only|only |must|write|open with|end with|sign|close|format|output)\b/i;
+  const TEMPLATE_RE = /reproduce the template|word for word|character for character|fill in a fixed (?:email )?template|copying the template|template'?s wording/i;
+  const offArea = (sent, own) => !sent.includes("{{") && Object.keys(AREAS).some((k) => !own.includes(k) && AREAS[k].test(sent)) && !own.some((k) => AREAS[k].test(sent));
+  /** Take out sentences that pitch another area. Rules and merge-field lines stay. Returns { text, removed }. */
+  function focusText(text, own, opts) {
+    const removed = [];
+    const keepRules = !(opts && opts.rulesToo);
+    const lines = String(text || "").split("\n").map((line) => {
+      if (!line.trim()) return line;
+      const parts = line.split(/(?<=[.!?])\s+/);
+      const kept = parts.filter((sent) => {
+        const drop = offArea(sent, own) && !KEEP_RE.test(sent) && !(keepRules && RULE_RE.test(sent));
+        if (drop) removed.push(sent.trim());
+        return !drop;
+      });
+      return kept.length ? kept.join(" ") : (parts.length ? null : line);
+    }).filter((l) => l !== null);
+    return { text: lines.join("\n").replace(/\n{3,}/g, "\n\n").trim(), removed };
+  }
+  /** Take out a fixed template's "copy it word for word" instructions. */
+  function untemplate(text) {
+    const removed = [];
+    const lines = String(text || "").split("\n").map((line) => {
+      const parts = line.split(/(?<=[.!?])\s+/);
+      const kept = parts.filter((sent) => { const d = TEMPLATE_RE.test(sent) || /\b(?:reword|rephrase|verbatim|the template|bracketed slot|not writing an original|ends with the sentence that finishes)\b/i.test(sent); if (d) removed.push(sent.trim()); return !d; });
+      return kept.length || !line.trim() ? kept.join(" ") : null;
+    }).filter((l) => l !== null);
+    return { text: lines.join("\n").replace(/\n{3,}/g, "\n\n").trim(), removed };
+  }
+  const TOPIC_START = "### Topic for this version";
+  const TOPIC_END = "### End of topic";
+  function topicBlock(as, template) {
+    const name = nameOf(as);
+    return [
+      `${TOPIC_START}: ${name}`,
+      as.length > 1
+        ? `This email is about one of these areas, whichever fits this person best: ${as.map((a) => clean(a.name)).join("; ")}. Every paragraph serves that one area.`
+        : `This email is about ${proseName(as[0])} and nothing else. Every paragraph serves this topic.`,
+      "Anything in the instructions below that names a different product or service is there for format and voice only. Do not pitch it. Keep the voice, length, format and rules below.",
+      template ? "Write the email fresh around this topic. Use the user prompt's structure and merge fields, but do not copy any sentence word for word." : "",
+      TOPIC_END,
+    ].filter(Boolean).join("\n");
+  }
+  // How a starter angle reads inside a sentence. A custom angle uses its own topic, else its name.
+  const TOPICS = { "dyn-any": "Dynamics 365", "ms-partner": "having one Microsoft partner for all of Microsoft", "m365-support": "ongoing Microsoft 365 support", lic: "a review of their Microsoft 365 licensing", csp: "moving their Microsoft licensing and billing to Wired CIO as their CSP partner" };
+  const proseName = (a) => clean(a.topic) || TOPICS[a.id] || clean(a.name).replace(/\s*\([^)]*\)\s*$/, "");
+  function focusParagraph(as, o) {
+    if (as.length > 1) return `Make this whole email about one of these, whichever fits this person best: ${as.map(proseName).join("; ")}. Do not pitch the others or any other Wired CIO service.`;
+    const a = as[0], name = proseName(a), broad = WHOLE_ECOSYSTEM.has(a.id);
+    const firstOf = (t) => clean(String(t || "").split(/;\s*/)[0]).replace(/[.\s]+$/, "");
+    return [
+      `Make this whole email about ${name}.`,
+      a.audience && `It is for ${clean(a.audience).replace(/[.\s]+$/, "")}.`,
+      `Where the instructions below speak generally about their systems, their Microsoft setup, pain points or bringing in a partner, make each of those about ${name} specifically.`,
+      a.pains && `The assumption you make about them is one of these: ${clean(a.pains).replace(/[.\s]+$/, "")}. Pick the one that fits their title and company.`,
+      a.outcomes && `The value you point to: ${firstOf(a.outcomes)}.`,
+      `If the email asks a question, ask it about ${name}.`,
+      o && o.timing === "newYear" && a.outcomes && `Tie the new year to ${name}: the year ahead is when they can have this: ${firstOf(a.outcomes)}.`,
+      broad ? "Keep it to the one partner story. Do not list every service." : "Do not pitch any other Wired CIO service.",
+    ].filter(Boolean).join(" ");
+  }
+
+
   const FOCUS_START = "### Focus for this version";
   const FOCUS_END = "### End of focus";
   const USER_START = "Angle for this email:";
@@ -182,7 +283,7 @@
   const VOICE_CARLY = "Carly's voice. Warm, kind and easy to read, like a helpful person you already like. Opens with a short, friendly line (\"Thanks for the chat today.\", \"Hope your week is going well.\"). Explains what Wired CIO does in everyday words, with a small reassuring detail where it fits (\"We can run all of your tech or simply back up your IT team while you keep control.\", \"your tenant always stays yours\"). Asks out of genuine curiosity (\"I'm curious what might be driving...\") rather than pushing. Closes softly and openly (\"If this sounds useful, I'd love to hear more about what's on your plate.\", \"Happy to chat whenever it makes sense for you.\"). Never pushy, never asks for a meeting outright, never sounds desperate.";
   // Where this email sits in the sequence. Apollo's AI can't see the earlier emails, so this tells it.
   const TOUCHES = {
-    first: "Touchpoint: this is the first email in the sequence. They have not had an email from us before, so do not refer to an earlier email or say you are following up.",
+    first: "Touchpoint: this is the first email in the sequence and an introduction. They have not had an email from us before, so do not refer to an earlier email or say you are following up. Introduce yourself and Wired CIO plainly in the first sentence, then say in one plain line why you are reaching out to them now.",
     second: "Touchpoint: this is the second email, a follow up to one earlier email they did not answer. You may mention reaching out once, lightly and in a few words. Bring a new detail or angle instead of repeating the first email.",
     third: "Touchpoint: this is the third email, after two earlier emails with no reply. Keep it shorter than a first email, try a different angle from before, and mention earlier outreach at most once.",
     final: "Touchpoint: this is the last email in the sequence. Keep it brief and gracious and leave the door open. Do not call it a last or final email, and no breakup lines.",
@@ -191,7 +292,7 @@
   // Timing: when the email lands, so it can be framed around it. Never a deadline, never pressure.
   const TIMING_TAIL = "Work it in once, in a few natural words, where it fits. Never as a deadline, never as pressure, and never as the main point of the email.";
   const TIMINGS = {
-    newYear: `Timing: this email goes out as the new year starts. Frame it around going into the new year: plans, priorities and budgets for the year ahead. ${TIMING_TAIL}`,
+    newYear: "Timing: this email goes out as the new year starts, and the new year is the reason you are reaching out now. Open by connecting going into the new year to their plans and priorities for the year ahead, then tie it to the topic of this email. Mention the new year once, in plain words. Never as a deadline, never as pressure, no countdowns and no \"before the year gets away from you.\"",
     newQuarter: `Timing: this email goes out at the start of a new quarter. Frame it around what they have planned for the quarter ahead. ${TIMING_TAIL}`,
     budget: `Timing: this email goes out while companies plan next year's budget. Frame it around planning and budgeting for the year ahead. ${TIMING_TAIL}`,
   };
@@ -273,14 +374,27 @@
   function generate(base, angle, opts) {
     const b = base || {};
     const o = opts || {};
-    const sys = stripBlock(b.systemPrompt, FOCUS_START, FOCUS_END);
+    const sys = stripBlock(stripBlock(b.systemPrompt, FOCUS_START, FOCUS_END), TOPIC_START, TOPIC_END);
     // A user prompt built part by part in the Generator replaces the starting prompt's own.
     const usr = stripBlock(typeof o.userBody === "string" ? o.userBody : b.userPrompt, USER_START, "\n\n");
     const as = list(angle);
     const block = focusBlock(as, o);
-    let sysBase = sys, usrBase = usr, scrubbed = 0;
+    // Focus: the picked area leads, the starting prompt's pitch for other areas comes out.
+    const own = as.length ? areasOf(as) : null;
+    const focus = { areas: own, removed: [], template: false, kept: !!o.keepBase };
+    let sysIn = sys, usrIn = usr;
+    if (own && !o.keepBase) {
+      const s1 = focusText(sysIn, own), u1 = focusText(usrIn, own, { rulesToo: true });
+      sysIn = s1.text; usrIn = u1.text;
+      focus.removed.push(...s1.removed.map((t) => ({ where: "system", text: t })), ...u1.removed.map((t) => ({ where: "user", text: t })));
+      if (TEMPLATE_RE.test(sysIn)) {
+        const t = untemplate(sysIn); sysIn = t.text; focus.template = true;
+        focus.removed.push(...t.removed.map((x) => ({ where: "system", text: x, why: "copied a fixed template word for word" })));
+      }
+    }
+    let sysBase = sysIn, usrBase = usrIn, scrubbed = 0;
     if (as.length && !as.some(isDynamicsAngle)) {
-      const a1 = scrubDynamics(sys), a2 = scrubDynamics(usr);
+      const a1 = scrubDynamics(sysIn), a2 = scrubDynamics(usrIn);
       sysBase = a1.text; usrBase = a2.text; scrubbed = a1.n + a2.n;
     }
     let senderSwapped = 0;
@@ -288,11 +402,16 @@
       const s1 = swapSender(sysBase, o.sender), s2 = swapSender(usrBase, o.sender);
       sysBase = s1.text; usrBase = s2.text; senderSwapped = s1.n + s2.n;
     }
-    const userLine = `${USER_START} ${nameOf(as)}.`;
+    const userLine = as.length ? `${USER_START} ${nameOf(as)}. ${focusParagraph(as, o)}` : `${USER_START} ${nameOf(as)}.`;
+    const topic = as.length ? topicBlock(as, focus.template) : "";
+    const sysOut = [topic, sysBase, block].filter(Boolean).join("\n\n");
+    // Whatever still names another area (rules, or a kept prompt) is listed so it can be checked by eye.
+    focus.leftover = own ? [...focusText(sysBase, own, { rulesToo: true }).removed.map((t) => ({ where: "system", text: t })), ...focusText(usrBase, own, { rulesToo: true }).removed.map((t) => ({ where: "user", text: t }))] : [];
     return {
       subject: clean(o.subject) || clean(b.subject),
-      systemPrompt: sysBase ? `${sysBase}\n\n${block}` : block,
+      systemPrompt: sysOut,
       userPrompt: usrBase ? `${userLine}\n\n${usrBase}` : userLine,
+      focus,
       dynamicsRemoved: scrubbed,
       senderSwapped,
     };
@@ -338,7 +457,7 @@
     return [...byId.values()];
   }
 
-  const api = { TIMINGS, TIMING_LABELS, TIMING_TAIL, timingLine, swapSender, scrubDynamics, NO_DYNAMICS, isDynamicsAngle, TOUCHES, TOUCH_LABELS, LINES, DEFAULT_ANGLES, LENGTHS, LENGTH_RANGES, lengthRange, lengthLine, wordLimitOf, CTAS, CTA_LABELS, SENDERS, HUMAN, CLOSE_DEFAULT, BANNED, FEAR, ONE_AREA, MANY_AREAS, FOCUS_START, FOCUS_END, focusBlock, generate, nameOf, copyCheck, splitParts, newAngle, mergeAngles };
+  const api = { AREAS, AREA_LABELS, areasOf, focusText, TOPIC_START, TOPIC_END, TIMINGS, TIMING_LABELS, TIMING_TAIL, timingLine, swapSender, scrubDynamics, NO_DYNAMICS, isDynamicsAngle, TOUCHES, TOUCH_LABELS, LINES, DEFAULT_ANGLES, LENGTHS, LENGTH_RANGES, lengthRange, lengthLine, wordLimitOf, CTAS, CTA_LABELS, SENDERS, HUMAN, CLOSE_DEFAULT, BANNED, FEAR, ONE_AREA, MANY_AREAS, FOCUS_START, FOCUS_END, focusBlock, generate, nameOf, copyCheck, splitParts, newAngle, mergeAngles };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.SH_GEN = api;
 })(typeof window !== "undefined" ? window : globalThis);

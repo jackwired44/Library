@@ -9,7 +9,8 @@ const base = { subject: "Quick one", systemPrompt: "Write like a person.\nNever 
 
 test("adds one focus block, keeps the base rules, keeps the subject", () => {
   const out = G.generate(base, bc, {});
-  assert.ok(out.systemPrompt.startsWith("Write like a person."));
+  assert.ok(out.systemPrompt.startsWith(G.TOPIC_START));
+  assert.ok(out.systemPrompt.includes("Write like a person."));
   assert.ok(out.systemPrompt.includes("Wired CIO: Business Central / ERP"));
   assert.equal(out.subject, "Quick one");
   assert.ok(out.userPrompt.startsWith("Angle for this email: Business Central / ERP."));
@@ -29,7 +30,8 @@ test("regenerating replaces the focus instead of stacking it", () => {
 test("blank base, subject override, close option, extra note", () => {
   const out = G.generate({}, bc, { subject: "month end", cta: "question", extra: "They just hired a controller." });
   assert.equal(out.subject, "month end");
-  assert.ok(out.systemPrompt.startsWith(G.FOCUS_START));
+  assert.ok(out.systemPrompt.startsWith(G.TOPIC_START));
+  assert.ok(out.systemPrompt.includes(G.FOCUS_START));
   assert.ok(out.systemPrompt.includes("End with one short, open question"));
   assert.ok(!out.systemPrompt.includes("Close: Ask"));
   assert.ok(out.systemPrompt.includes("Also: They just hired a controller."));
@@ -211,4 +213,46 @@ test("timing: framed around when the email lands, never as pressure", () => {
   const twice = G.generate(G.generate({}, a, { timing: "newYear" }), a, { timing: "newQuarter" }).systemPrompt;
   assert.doesNotMatch(twice, /new year starts/);
   assert.match(twice, /quarter ahead/);
+});
+
+test("focus: aiming an M365 prompt at Business Central drops the M365 pitch, keeps rules and merge fields", () => {
+  const m365 = {
+    systemPrompt: "Reproduce the template exactly, word for word. Never use em dashes. Keep it under 90 words.",
+    userPrompt: "Hi {{first_name}},\nWe help teams get more from Microsoft 365 and their licensing. Most companies pay for seats they do not use.\nWorth a short call?",
+  };
+  const out = G.generate(m365, bc, {});
+  assert.ok(!/Microsoft 365|licensing|seats they do not use/.test(out.userPrompt), out.userPrompt);
+  assert.ok(out.userPrompt.includes("Hi {{first_name}},"));
+  assert.ok(out.userPrompt.includes("Worth a short call?"));
+  assert.ok(out.userPrompt.includes("Make this whole email about Business Central / ERP."));
+  assert.ok(out.systemPrompt.includes("Never use em dashes."));
+  assert.ok(!/word for word/i.test(out.systemPrompt.split(G.TOPIC_END)[1]), "copy-verbatim rule removed");
+  assert.ok(out.focus.template);
+  assert.ok(out.focus.removed.some((r) => r.where === "user" && /Microsoft 365/.test(r.text)));
+});
+
+test("focus: keepBase keeps every sentence, a broad angle removes nothing", () => {
+  const m365 = { systemPrompt: "Be brief.", userPrompt: "We help with Microsoft 365 licensing." };
+  const kept = G.generate(m365, bc, { keepBase: true });
+  assert.ok(kept.userPrompt.includes("Microsoft 365 licensing"));
+  assert.equal(kept.focus.removed.length, 0);
+  assert.ok(kept.focus.leftover.length > 0, "leftover lists what still points elsewhere");
+  const broad = G.generate(m365, G.DEFAULT_ANGLES.find((a) => a.id === "ms-partner"), {});
+  assert.ok(broad.userPrompt.includes("Microsoft 365 licensing"));
+  assert.equal(broad.focus.areas, null);
+});
+
+test("focus: on-area and mixed sentences stay", () => {
+  const b = { userPrompt: "We moved a distributor from QuickBooks to Business Central. We also handle Microsoft 365 for them alongside Dynamics." };
+  const out = G.generate(b, bc, {});
+  assert.ok(out.userPrompt.includes("QuickBooks to Business Central"));
+  assert.ok(out.userPrompt.includes("alongside Dynamics"));
+});
+
+test("focus: a custom angle is placed by its own words", () => {
+  const custom = G.newAngle({ name: "Backups for clinics", audience: "clinic owners", pains: "no tested backups", outcomes: "disaster recovery that works" });
+  assert.deepEqual(G.areasOf([custom]), ["backup"]);
+  const out = G.generate({ userPrompt: "We run Dynamics 365 for growing firms. Backups get tested monthly." }, custom, {});
+  assert.ok(!out.userPrompt.includes("Dynamics 365 for growing"));
+  assert.ok(out.userPrompt.includes("Backups get tested monthly."));
 });
