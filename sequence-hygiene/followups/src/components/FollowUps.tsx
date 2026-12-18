@@ -355,7 +355,14 @@ export default function FollowUps({ onMarkedSent }: Props) {
       return (b.sentAt || "").localeCompare(a.sentAt || "");
     });
   }, [inScope]);
-  const shown = view === "owe" ? owed : followed;
+  // Call column order: the list's own order, or by when the call was, newest or oldest first.
+  const [callSort, setCallSort] = useState<"default" | "newest" | "oldest">(() => {
+    try { const v = localStorage.getItem("followups.callSort"); return v === "newest" || v === "oldest" ? v : "default"; } catch { return "default"; }
+  });
+  useEffect(() => { try { localStorage.setItem("followups.callSort", callSort); } catch { /* preference only */ } }, [callSort]);
+  const listed = view === "owe" ? owed : followed;
+  const shown = useMemo(() => callSort === "default" ? listed
+    : [...listed].sort((a, b) => (callSort === "newest" ? 1 : -1) * (Date.parse(b.callAt) - Date.parse(a.callAt))), [listed, callSort]);
 
   useEffect(() => {
     if (refreshQueued && preset === "today" && range && !pulling) {
@@ -655,6 +662,14 @@ export default function FollowUps({ onMarkedSent }: Props) {
           <button className={`seg-btn${layout === "list" ? " active" : ""}`} aria-pressed={layout === "list"} onClick={() => setLayout("list")}>List</button>
           <button className={`seg-btn${layout === "board" ? " active" : ""}`} aria-pressed={layout === "board"} onClick={() => setLayout("board")}>Board</button>
         </div>
+        <label className="fu-sort">
+          <span className="fu-muted">Sort</span>
+          <select className="field" value={callSort} onChange={(e) => setCallSort(e.target.value as "default" | "newest" | "oldest")} aria-label="Sort by call date">
+            <option value="default">{view === "owe" ? "Default (oldest call first)" : "Default (due follow-ups first)"}</option>
+            <option value="newest">Call: newest first</option>
+            <option value="oldest">Call: oldest first</option>
+          </select>
+        </label>
         <button
           className="btn btn-ghost btn-sm"
           onClick={() => checkEmailHistory(inScope, users)}
@@ -701,7 +716,11 @@ export default function FollowUps({ onMarkedSent }: Props) {
           <thead>
             <tr>
               <th>Contact</th>
-              <th>Call</th>
+              <th aria-sort={callSort === "newest" ? "descending" : callSort === "oldest" ? "ascending" : "none"}>
+                <button className="fu-th-sort" onClick={() => setCallSort(callSort === "newest" ? "oldest" : "newest")} title="Sort by call date">
+                  Call {callSort === "newest" ? "↓ newest" : callSort === "oldest" ? "↑ oldest" : "↕"}
+                </button>
+              </th>
               <th>Emailed before</th>
               <th>{view === "owe" ? "Said I'd follow up" : "Next follow-up"}</th>
               <th>Dates & details</th>
@@ -1235,6 +1254,50 @@ function DraftPanel({
           <button className="btn btn-ghost btn-sm" onClick={onClose} aria-label="Close">✕</button>
         </header>
 
+        <section className="fu-paste" aria-label="Paste the transcript">
+          <div className="fu-paste-head">
+            <span className="fu-label" style={{ margin: 0 }}>Transcript</span>
+            {row.trellusUrl
+              ? <a className="btn btn-secondary btn-sm" href={row.trellusUrl} target="_blank" rel="noopener noreferrer">Open recording ↗</a>
+              : <span className="fu-muted">No recording linked to this call.</span>}
+          </div>
+          <p className="fu-muted fu-paste-steps">
+            {row.trellusUrl ? "Open the recording, copy its transcript, and paste it here. The email is written from what was said, as soon as you paste." : "Paste the call transcript, or a few notes on what they asked for and what you agreed to."}
+          </p>
+          <textarea
+            className="field fu-paste-box"
+            rows={pasted ? 6 : 3}
+            value={pasted}
+            onChange={(e) => setPasted(e.target.value)}
+            onPaste={(e) => {
+              const text = e.clipboardData.getData("text");
+              if (!text) return;
+              const el = e.currentTarget;
+              const next = el.value.slice(0, el.selectionStart) + text + el.value.slice(el.selectionEnd);
+              e.preventDefault();
+              setPasted(next);
+              commit({ pastedNotes: next });
+              if (!looksLikeTranscript(next)) { setMsg("Pasted as notes. Click Draft when you're ready."); return; }
+              if (busy) { setMsg("Transcript pasted. Click Redraft from transcript once the current draft finishes."); return; }
+              setMsg(null);
+              void generate("ai", { ...working, pastedNotes: next });
+            }}
+            onBlur={() => commit({})}
+            placeholder={row.trellusUrl ? "Paste the transcript from the Trellus recording here" : "Paste the call transcript or your notes"}
+            aria-label="Transcript or notes"
+          />
+          {pasted.trim() && (
+            <div className="fu-paste-foot">
+              <span className="fu-muted">
+                {pastedIsTranscript
+                  ? `Reads as a transcript (${pasted.trim().split("\n").length} lines). The email is written from this, ahead of anything pulled from Trellus.`
+                  : "Reads as notes."}
+              </span>
+              <button className="btn btn-ghost btn-sm" onClick={() => { setPasted(""); commit({ pastedNotes: "" }); }}>Clear</button>
+            </div>
+          )}
+        </section>
+
 
         <section className="fu-email">
           <div className="fu-copyrow">
@@ -1392,32 +1455,10 @@ function DraftPanel({
             </div>
           )}
           {row.leadNote && <p className="fu-muted"><strong>Apollo lead note</strong> (for you only, never used in the draft): {row.leadNote}</p>}
-          <label className="fu-label" style={{ display: "block" }}>
-            Paste the Trellus transcript or your own notes
-            <span className="fu-muted" style={{ fontWeight: 400, display: "block" }}>
-              {tx.trellusTranscript ? "Only needed for your own notes. " : row.trellusUrl ? "Only needed if Trellus isn't connected: open the recording, copy its transcript and paste it here. " : ""}
-              Whatever you paste is used first.
-            </span>
-            <textarea
-              className="field"
-              rows={pasted ? 8 : 4}
-              value={pasted}
-              onChange={(e) => setPasted(e.target.value)}
-              onBlur={() => commit({})}
-              placeholder="Paste the call transcript, or a few notes on what they asked for and what you agreed to"
-              aria-label="Transcript or notes"
-              style={{ width: "100%", height: "auto", marginTop: 4 }}
-            />
-          </label>
           {cold && (
             <div className="fu-note" role="status" style={{ marginTop: 6 }}>
               {kind === "cold" ? "Written as a cold email to try to reach them." : "No conversation on this call, so this is written as a cold email."}
               {priorOutlookEmail(working) ? " Outlook shows an earlier email to them, so it reads as reaching back out." : ""}
-            </div>
-          )}
-          {pasted.trim() && (
-            <div className="fu-muted" style={{ fontSize: 12 }}>
-              {pastedIsTranscript ? "Reads as a transcript, so the email will be written from what was said on the call." : "Reads as notes."}
             </div>
           )}
         </details>

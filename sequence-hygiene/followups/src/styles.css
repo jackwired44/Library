@@ -262,3 +262,13 @@ textarea.field { padding: 8px 10px; resize: vertical; }
 .fu-detail-src{font-size:11px;color:var(--muted,#5b6b70);border:1px solid var(--border,#dbe4e6);border-radius:999px;padding:0 6px}
 .fu-from { margin-top: 6px; font-size: 13px; display: flex; flex-direction: column; gap: 2px; }
 .fu-from-pick { display: inline-block; width: auto; padding: 2px 6px; margin: 0 4px; }
+.fu-paste { border: 1px solid var(--line, #dbe4e6); border-radius: 10px; padding: 10px 12px; margin: 0 0 12px; }
+.fu-paste-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.fu-paste-steps { margin: 6px 0; font-size: 12px; }
+.fu-paste-box { width: 100%; height: auto; font-family: inherit; }
+.fu-paste-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px; font-size: 12px; }
+.fu-sort { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
+.fu-sort .field { height: 30px; padding: 0 8px; font-size: 12px; }
+.fu-th-sort { all: unset; cursor: pointer; font: inherit; color: inherit; white-space: nowrap; }
+.fu-th-sort:hover { text-decoration: underline; }
+.fu-th-sort:focus-visible { outline: 2px solid var(--brand, #0E7A72); outline-offset: 2px; border-radius: 4px; }

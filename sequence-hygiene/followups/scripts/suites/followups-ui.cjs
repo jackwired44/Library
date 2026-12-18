@@ -145,8 +145,20 @@ const drawerText = async (page) => { await page.evaluate(() => document.querySel
   ok('recording link present', await page.locator('a:has-text("Recording ↗")').count() === 2);
   {
     const th = (await page.locator('.fu-table thead').innerText()).replace(/\s+/g, ' ');
-    ok('columns: contact, call, emailed before, follow-up date, call link, email', /Contact Call Emailed before Said I'd follow up Dates & details Call link Email/i.test(th) && !/Their time|From the transcript/i.test(th), th);
+    ok('columns: contact, call, emailed before, follow-up date, call link, email', /Contact Call\W*(?:↕|↓ newest|↑ oldest)? Emailed before Said I'd follow up Dates & details Call link Email/i.test(th) && !/Their time|From the transcript/i.test(th), th);
+  }  {
+    // Call column sort: newest first, oldest first, and back to the default order.
+    const names = async () => (await page.locator('.fu-table tbody tr').allInnerTexts()).map((x) => (/Dana Reed|Priya Shah/.exec(x) || [""])[0]).filter(Boolean);
+    await page.click('.fu-table thead button:has-text("Call")'); await sleep(200);
+    const newest = await names();
+    ok('Call header sorts newest call first', newest[0] === 'Dana Reed' && newest[1] === 'Priya Shah', newest.join(','));
+    await page.click('.fu-table thead button:has-text("Call")'); await sleep(200);
+    const oldest = await names();
+    ok('clicking again sorts oldest call first', oldest[0] === 'Priya Shah' && oldest[1] === 'Dana Reed', oldest.join(','));
+    ok('the Sort picker shows the same choice', await page.locator('select[aria-label="Sort by call date"]').inputValue() === 'oldest');
+    await page.selectOption('select[aria-label="Sort by call date"]', 'default'); await sleep(200);
   }
+
   {
     const owe = await page.locator('.fu-table').innerText();
     ok('Owe an email lists both leads with a count', /Dana Reed/.test(owe) && /Priya Shah/.test(owe) && /Owe an email \(2\)/.test(await page.locator('main').innerText()), owe);
@@ -228,15 +240,21 @@ const drawerText = async (page) => { await page.evaluate(() => document.querySel
   ok('panel says why: Trellus is not connected', /Trellus isn't connected|Trellus/.test(await drawerText(page)));
   ok('panel no longer shows the Trellus summary', !/evaluating NetSuite/.test(await drawerText(page)));
   ok('More details box is gone', await page.locator('textarea[aria-label="More details"]').count() === 0);
-  await page.locator('textarea[aria-label="Transcript or notes"]').fill([
+  ok('the paste box sits at the top of the draft panel, above the email', await page.evaluate(() => { const d = document.querySelector('.fu-drawer'); const p = d.querySelector('.fu-paste'); const e = d.querySelector('.fu-email'); return !!p && !!e && (p.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING) > 0; }));
+  // Paste the transcript copied from the recording: the draft is written right away, no button.
+  await page.locator('textarea[aria-label="Transcript or notes"]').evaluate((el, text) => {
+    el.focus();
+    const dt = new DataTransfer(); dt.setData('text/plain', text);
+    el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+  }, [
     '00:02 Jack: Hey Dana, it is Jack.',
     '00:05 Dana: Go ahead.',
     '00:20 Dana: SL is killing us on inventory across the three warehouses.',
     '01:10 Dana: Send me something on the warehouse piece and we talk after the demo.',
   ].join('\n'));
-  await sleep(200);
+  await sleep(1200);
   ok('panel recognises the transcript', /Reads as a transcript/.test(await drawerText(page)));
-  await page.click('.fu-drawer button:has-text("Redraft from transcript")'); await sleep(900);
+  ok('pasting a transcript drafts the email without a click', (await page.locator('textarea[aria-label="Body"]').inputValue()).startsWith('Hi Dana'), (await page.locator('textarea[aria-label="Body"]').inputValue()).slice(0, 80));
   const body = await page.locator('textarea[aria-label="Body"]').inputValue();
   const subj = await page.locator('input[aria-label="Subject"]').inputValue();
   ok('draft opens with Jack\'s greeting', body.startsWith('Hi Dana,\n\nThanks for taking the time to talk'), body.slice(0, 80));
@@ -304,7 +322,7 @@ const drawerText = async (page) => { await page.evaluate(() => document.querySel
     ok('cold template is a plain intro with no invented call details', /^Hi Priya,/.test(ct) && /I tried you by phone/.test(ct) && !/asked for/.test(ct) && !/[-–—]/.test(ct), ct);
   }
   await page.click('.fu-drawer [aria-label="Email type"] button:has-text("From the call")'); await sleep(150);
-  await page.locator('.fu-source textarea').fill('Priya wants pricing for Business Central for 25 users. She asked us to send a quote next week.');
+  await page.locator('textarea[aria-label="Transcript or notes"]').fill('Priya wants pricing for Business Central for 25 users. She asked us to send a quote next week.');
   await page.click('.fu-drawer button:has-text("Template")'); await sleep(500);
   const tb = await page.locator('textarea[aria-label="Body"]').inputValue();
   ok('template drafts from pasted notes', /^Hi Priya,\n\nThanks for taking the time to talk/.test(tb) && /quote/.test(tb), tb);
