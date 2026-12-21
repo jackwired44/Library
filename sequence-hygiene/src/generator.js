@@ -236,8 +236,8 @@
       const kept = parts.filter((sent) => {
         const drop = offArea(sent, own) && !KEEP_RE.test(sent) && !(keepRules && RULE_RE.test(sent));
         if (drop) removed.push(sent.trim());
-        return !drop;
-      });
+        return !drop || (opts && opts.slots && SLOT_OF(sent));
+      }).map((sent) => (opts && opts.slots && offArea(sent, own) && !KEEP_RE.test(sent) && SLOT_OF(sent) ? SLOT_OF(sent) : sent));
       return kept.length ? kept.join(" ") : (parts.length ? null : line);
     }).filter((l) => l !== null);
     return { text: lines.join("\n").replace(/\n{3,}/g, "\n\n").trim(), removed };
@@ -252,6 +252,8 @@
     }).filter((l) => l !== null);
     return { text: lines.join("\n").replace(/\n{3,}/g, "\n\n").trim(), removed };
   }
+  // Where a removed Open with / second paragraph / End with sentence stood, so its replacement goes there.
+  const SLOT_OF = (sent) => (/^\s*(?:open with|start with|begin with)\b/i.test(sent) ? "\u0000OPEN\u0000" : /^\s*in the (?:second|middle|next) paragraph\b/i.test(sent) ? "\u0000SECOND\u0000" : /^\s*(?:end with|close with|finish with|end on)\b/i.test(sent) ? "\u0000END\u0000" : "");
   const TOPIC_START = "### Topic for this version";
   const TOPIC_END = "### End of topic";
   function topicBlock(as, template) {
@@ -271,9 +273,9 @@
   // replaced, so the timing and the areas shape the whole email instead of one line of it.
   const FLOW_RE = /^\s*(?:open with|start with|begin with|in the (?:first|second|third|last|final|next|closing) paragraph|end with|close with|finish with|mention that you|let them know (?:that )?(?:you|we|i)\b|this (?:email )?is (?:a |the |an )?(?:cold|first|second|third|follow|last|final|initial)|this is the (?:first|second|third|last|final)|for this (?:last |final |first |second |third )?email)/i;
   const TIMING_PLAN = {
-    newYear: { open: "acknowledge, in a few plain words, that the year is wrapping up and a new one is starting", why: "with the new year starting", ask: "for the new year" },
-    newQuarter: { open: "acknowledge, in a few plain words, that a new quarter is starting", why: "with a new quarter starting", ask: "for the quarter ahead" },
-    budget: { open: "acknowledge, in a few plain words, that companies are putting next year's plans and budgets together", why: "while those plans come together", ask: "as they plan next year" },
+    newYear: { open: "acknowledge, in a few plain words, that the year is wrapping up and a new one is starting", why: "with the new year starting", ask: "going into the new year", focus: "going into the new year", mention: "with the year wrapping up and a new one starting" },
+    newQuarter: { open: "acknowledge, in a few plain words, that a new quarter is starting", why: "with a new quarter starting", ask: "for the quarter ahead", focus: "going into the new quarter", mention: "with a new quarter starting" },
+    budget: { open: "acknowledge, in a few plain words, that companies are putting next year's plans and budgets together", why: "while those plans come together", ask: "as they plan next year", focus: "while companies plan next year", mention: "with plans and budgets for next year coming together" },
   };
   function timingPlan(o) {
     if (o.timing === "custom") { const x = clean(o.timingText).replace(/[.\s]+$/, ""); return x ? { open: `work in, in a few plain words, ${x}`, why: "with that in mind", ask: "" } : null; }
@@ -313,10 +315,218 @@
     return ["Write the email in this order. This replaces any other order given below.", `1. ${p1}`, `2. ${p2}`, `3. ${p3}`].join("\n");
   }
 
+  // ----- Weave: work the area, Timing and Touchpoint into the starting prompt's own sentences -----
+  // What each starter angle says in the four places a Wired CIO user prompt names the area. Written the way the
+  // live sequences word it (Jack's Dynamics Sequence, Carly's Wired Solutions Outbound, the M365 Sequences), so
+  // aiming a prompt at an area changes the wording in those spots and nothing else. A custom angle builds its
+  // own from its topic, pains and outcomes.
+  //   focus:  "For this email focus on our reason for reaching out to be around ___."
+  //   around: "... thought it was worth following up given we work with companies ... around ___."
+  //   assume: "In the second paragraph, make a reasonable assumption about ___."
+  //   ask:    "End with an open ending question around ___."
+  //   close:  "End with a closing statement around ___" (a step that ends without a question)
+  const MATERIAL = {
+    "dyn-any": { focus: "Microsoft Dynamics as a platform we implement and support with ongoing services", around: "Microsoft Platforms such as Microsoft Dynamics",
+      assume: "them being on systems today that may have some pain points and have they ever considered or heard of Microsoft Dynamics and what it is able to offer, as well as how it connects well with everything especially the Microsoft ecosystem",
+      ask: "what they are using today for business applications and platforms and let them know we tend to see clients and companies on Dynamics bring multiple systems into one well connected platform and find out if that is something they have ever thought about or may be pursuing",
+      close: "Dynamics working well with everything in the Microsoft Ecosystem as well as how it can bring multiple systems into one platform if they are ever looking to consolidate" },
+    "dyn-full": { focus: "Microsoft Dynamics, as one partner from the first project through go live with training and ongoing support after", around: "Microsoft Dynamics, from new projects to training and ongoing support",
+      assume: "them either looking at a new system or already being on Dynamics, and how having one partner who runs the project and then stays on for training and ongoing support keeps things simple",
+      ask: "what they are using today for business applications and if one Dynamics partner for a new project, or for training and support after go live, is something they have ever thought about or may be pursuing",
+      close: "having one Dynamics partner from the project through training and ongoing support" },
+    "dyn-support": { focus: "ongoing support for Microsoft Dynamics, as a partner that supports the platform day to day after go live", around: "Microsoft Dynamics and the ongoing support that comes after go live",
+      assume: "them already being on Dynamics and how an ongoing Dynamics partner can handle the day to day support and help their team get more out of it",
+      ask: "who supports their Dynamics today and if having an ongoing partner for it is something they have ever thought about or may be pursuing",
+      close: "having an ongoing Dynamics partner for day to day support and training" },
+    "dyn-impl": { focus: "Microsoft Dynamics implementations, as the partner that plans and runs the project", around: "Microsoft Dynamics implementations",
+      assume: "them having systems today that the business may have outgrown and how a Dynamics project, planned and run by one partner, brings those systems into one platform",
+      ask: "what they are using today for business applications and if a Dynamics project is something they have ever thought about or may be pursuing",
+      close: "planning and running a Dynamics project that brings their systems into one platform" },
+    bc: { focus: "Dynamics 365 Business Central as the ERP we implement and support with ongoing services", around: "ERP platforms such as Dynamics 365 Business Central",
+      assume: "them running finance and operations on accounting software or spreadsheets that may have some pain points today and have they ever considered or heard of Business Central and how it connects with the rest of the Microsoft ecosystem",
+      ask: "what they are using today for accounting and ERP and if a platform like Business Central is something they have ever thought about or may be pursuing",
+      close: "Business Central bringing finance and operations into one ERP that works with everything in the Microsoft Ecosystem" },
+    crm: { focus: "Dynamics 365 Sales as the CRM we implement and support with ongoing services", around: "CRM platforms such as Dynamics 365 Sales",
+      assume: "them tracking customers and deals across a few tools today that may have some pain points and have they ever considered or heard of Dynamics 365 Sales and how it works inside Outlook and Teams",
+      ask: "what they are using today to track customers and pipeline and if a CRM like Dynamics 365 Sales is something they have ever thought about or may be pursuing",
+      close: "Dynamics 365 Sales keeping customers and pipeline in one place inside Outlook and Teams" },
+    fo: { focus: "Dynamics 365 Finance and Operations for companies with more than one entity or location", around: "Dynamics 365 Finance and Operations",
+      assume: "them running more than one entity or location on systems that may have some pain points today and how Finance and Operations brings them onto one platform",
+      ask: "how they manage finance and operations across entities today and if a platform like Finance and Operations is something they have ever thought about or may be pursuing",
+      close: "Finance and Operations bringing their entities and locations onto one platform" },
+    "ms-partner": { focus: "their Microsoft Ecosystem and to position ourselves as a Microsoft Solutions Partner, from day to day and ongoing support to handling projects or platform implementations", around: "their Microsoft Ecosystem",
+      assume: "them being in Microsoft today and state how a partner can handle ongoing day to day support to projects and implementations. State we tend to see companies using multiple partners where as we can typically cover the entire ecosystem as well as platform support in addition to licensing",
+      ask: "what they do today for support, internal or a 3rd party, and if it ever makes sense to have a conversation to see if we might be someone worth partnering with",
+      close: "having one Microsoft partner for everything from day to day support to projects" },
+    "m365-support": { focus: "their Microsoft 365 environment and the ongoing day to day support we provide for it", around: "their Microsoft 365 environment and ongoing support",
+      assume: "them relying on Microsoft 365 every day and how a partner for ongoing support takes the day to day questions and changes off their plate",
+      ask: "who supports their Microsoft 365 today, internal or a 3rd party, and if an ongoing support partner is something they have ever thought about or may be pursuing",
+      close: "having a partner for ongoing Microsoft 365 support" },
+    lic: { focus: "a review of their Microsoft 365 licensing, so they pay for what each person uses", around: "Microsoft 365 licensing",
+      assume: "them having Microsoft 365 licenses that grew over time and may not match what each person uses today, and how a licensing review finds the right fit",
+      ask: "when they last looked at their Microsoft 365 licensing and if a review is something they have ever thought about or may be pursuing",
+      close: "a review of their Microsoft 365 licensing to match what each person uses" },
+    csp: { focus: "moving their Microsoft licensing and billing to Wired CIO as their CSP partner", around: "Microsoft licensing and billing as a CSP partner",
+      assume: "them buying Microsoft licensing directly or through a reseller today and how moving it to a CSP partner puts their licensing and billing with a team that also supports it",
+      ask: "how they buy their Microsoft licensing today and if moving it to a CSP partner is something they have ever thought about or may be pursuing",
+      close: "moving their Microsoft licensing and billing to a CSP partner that also supports it" },
+    azure: { focus: "Azure and moving servers and applications from on site into the cloud", around: "Azure and cloud migrations",
+      assume: "them running servers or applications on site today that may have some pain points and have they ever considered moving them to Azure with a partner that plans and supports the move",
+      ask: "where their servers and applications run today and if a move to Azure is something they have ever thought about or may be pursuing",
+      close: "moving servers and applications to Azure with a partner that plans and supports it" },
+    g2m: { focus: "moving from Google Workspace to Microsoft 365", around: "moves from Google Workspace to Microsoft 365",
+      assume: "them being on Google Workspace today and how a planned move brings their email and files into Microsoft 365 alongside Teams",
+      ask: "what they use today for email and files and if a move to Microsoft 365 is something they have ever thought about or may be pursuing",
+      close: "a planned move from Google Workspace to Microsoft 365" },
+    docai: { focus: "automating document work like invoices and forms with Azure AI", around: "Azure and document automation",
+      assume: "them keying in invoices and forms by hand today and how Azure Document Intelligence can read that data for them",
+      ask: "how they handle document data entry today and if automating it is something they have ever thought about or may be pursuing",
+      close: "automating document data entry with Azure Document Intelligence" },
+    managed: { focus: "managed IT, with Wired CIO acting as their IT team day to day", around: "managed IT and support",
+      assume: "them handling IT with a small team or one person today and how a managed IT partner covers the day to day so they can focus on the business",
+      ask: "who handles their IT today, internal or a 3rd party, and if a managed IT partner is something they have ever thought about or may be pursuing",
+      close: "having a managed IT partner cover the day to day" },
+    comanaged: { focus: "co-managed IT, with Wired CIO backing up their own IT team", around: "co-managed IT that works alongside an internal team",
+      assume: "them having an IT person or team that is stretched today and how a partner can back them up while they keep control",
+      ask: "how their IT team is set up today and if backup from a partner is something they have ever thought about or may be pursuing",
+      close: "a partner backing up their IT team while they keep control" },
+    security: { focus: "security and compliance in their Microsoft environment", around: "security and compliance in Microsoft",
+      assume: "them having compliance requirements to meet and how a review of their Microsoft security settings helps them meet those with confidence",
+      ask: "how they handle security and compliance today and if a review is something they have ever thought about or may be pursuing",
+      close: "a review of their Microsoft security and compliance settings" },
+    backup: { focus: "backup and recovery for their Microsoft 365 data and systems", around: "backup and disaster recovery",
+      assume: "them having backups in place that may not have been tested in a while and how a partner can test them and set up a clear recovery plan",
+      ask: "how their backups are handled today and if a tested recovery plan is something they have ever thought about or may be pursuing",
+      close: "tested backups and a clear recovery plan" },
+    automation: { focus: "custom builds and automation around how their business works", around: "custom builds and automation on Microsoft platforms",
+      assume: "them doing some work by hand or across separate tools today and how a custom build or automation can take that on",
+      ask: "where their team spends time on manual work today and if a custom build or automation is something they have ever thought about or may be pursuing",
+      close: "a custom build or automation around how their business works" },
+  };
+  function materialOf(a) {
+    if (MATERIAL[a.id]) return MATERIAL[a.id];
+    const firstOf = (x) => clean(String(x || "").split(/;\s*/)[0]).replace(/[.\s]+$/, "");
+    const name = proseName(a), want = ASKS[a.id] || name;
+    return {
+      focus: name, around: name,
+      assume: a.pains ? `${lowerFirst(firstOf(a.pains))}${a.outcomes ? `, and how Wired CIO helps them get to ${lowerFirst(firstOf(a.outcomes))}` : ""}` : `${name} for a company like theirs, and how Wired CIO helps with it`,
+      ask: `whether ${want} is something they have ever thought about or may be pursuing`,
+      close: name,
+    };
+  }
+  // The four spots in a Wired CIO user prompt where the area is named.
+  const FOCUS_SENT_RE = /^\s*for this email,?\s+(?:focus\s+)+on\b/i;
+  const AROUND_RE = /(\b(?:industries|theirs|like theirs|companies)\s+around\s+)(.+?)(?=\s+and thought\b|[.!?]?\s*$)/i;
+  const MENTION_RE = /^(\s*mention that you (?:reached out|called|tried them)(?: [a-z ]{0,20}?)?)\s+and thought it was worth following up\b/i;
+  const ASSUME_RE = /^\s*in the (?:second|middle|next) paragraph,?\s+make a reasonable assumption\b/i;
+  const PERSONAL_RE = /^\s*this should be personal\b/i;
+  const ASK_END_RE = /^\s*(?:end|close|finish) with (?:an? |one )?(?:open(?: |-)?ending |open |short |simple )?question\b/i;
+  const OPEN_RE = /^\s*(?:open with|start with|begin with)\b/i;
+  const SECOND_RE = /^\s*in the (?:second|middle|next) paragraph\b/i;
+  const END_RE = /^\s*(?:end with|close with|finish with|end on)\b/i;
+  // The sentence that says where this email sits. Rewritten for a picked Touchpoint, in the same words.
+  const TOUCH_FRAME_RE = /^\s*(?:this (?:email )?is (?:a |the |an )?(?:cold|first|second|third|follow|last|final|initial)|this is the (?:first|second|third|last|final))/i;
+  const TOUCH_SENTENCE = {
+    first: (n) => `This email is a cold outreach following a few call attempts in the past, in which I, ${n}, was unable to reach the prospect by phone, and it is the first email they get from me.`,
+    second: (n) => `This email is a follow up to my earlier email, after a few call attempts in the past in which I, ${n}, was unable to reach the prospect by phone.`,
+    third: (n) => `This email follows two earlier emails and a few call attempts in which I, ${n}, was unable to reach the prospect, so keep it shorter than the first.`,
+    final: (n) => `This is the last email I, ${n}, send after a few calls and emails with no reply, so keep it brief and leave the door open.`,
+  };
+  // Leftovers from older Generator versions, so a saved draft used as a starting prompt never stacks them.
+  const OLD_ANGLE_RE = /(?:^|\s)Angle for this email:[^\n]*?(?=\s*(?:\n|$|Angle for this email:|You work for))/g;
+  const OLD_FOCUS_SENT_RE = /^\s*(?:Make this (?:whole )?email about|Where the instructions below speak generally|The assumption you make about them is one of these|The value you point to:|If the email asks a question, ask it about|Tie the new year to|Keep it to the one partner story|Do not pitch (?:the others|any other Wired CIO service)|Write the email in this order)/i;
+  function cleanOld(text) {
+    return String(text || "").replace(OLD_ANGLE_RE, "").split("\n").map((line) => line.split(/(?<=[.!?])\s+/).filter((s) => !OLD_FOCUS_SENT_RE.test(s)).join(" "))
+      .join("\n").replace(/^\s*\d\.\s*$/gm, "").replace(/\n{3,}/g, "\n\n").trim();
+  }
+  /**
+   * Work the picked area, Timing and Touchpoint into the starting prompt's own sentences. The paragraphs, their
+   * order, the merge fields and the rules never change: only the wording in the spots that name the area, the
+   * sentence that says where the email sits, and a few words of timing. Returns { text, focused }.
+   */
+  function weave(usr, as, o) {
+    const t = timingPlan(o);
+    const name = senderFirstName(o, usr);
+    const area = !o.keepBase && as.length;
+    const mats = as.map(materialOf);
+    // Two or more angles: name each one short, and let the email pick the one that fits.
+    const many = mats.length > 1, names = as.map(proseName).join(" or ");
+    const short = (x) => String(x).split(/\.\s+/)[0];
+    const join = (k) => (!many ? mats[0][k]
+      : k === "ask" ? `whether ${as.map((a) => ASKS[a.id] || proseName(a)).join(" or ")} is something they have ever thought about or may be pursuing`
+      : `${names}, whichever fits them best`);
+    const assumeText = () => (many ? `whichever of these fits them best, ${mats.map((m) => short(m.assume)).join(", or ")}` : mats[0].assume);
+    const tail = t && t.ask ? `, ${t.ask}` : "";
+    const seen = { focus: false, mention: false, open: false, end: false };
+    let skipAssume = false;
+    const paras = String(usr || "").split(/\n\s*\n/).map((para) => {
+      if (/^\s*(?:\{\{#if|[A-Za-z ]{1,24}:\s*\{\{)/.test(para) || /^\s*writing rules|^\s*\(\d+\)/im.test(para) || /^\s*output only\b/i.test(para)) return para;
+      return para.split("\n").map((line) => {
+        skipAssume = false;
+        return line.split(/(?<=[.!?])\s+/).map((sent) => {
+          if (skipAssume && !PERSONAL_RE.test(sent) && !END_RE.test(sent)) return "";
+          skipAssume = false;
+          if (o.touch && TOUCH_FRAME_RE.test(sent)) return TOUCH_SENTENCE[o.touch](name);
+          if (FOCUS_SENT_RE.test(sent)) {
+            seen.focus = true;
+            if (!area && !(t && t.focus)) return sent;
+            const head = area ? `For this email focus on our reason for reaching out to be around ${join("focus")}` : sent.replace(/[.\s]+$/, "");
+            return `${head}${t && t.focus ? `, ${t.focus}` : ""}.`;
+          }
+          let s = sent;
+          if (area && AROUND_RE.test(s)) s = s.replace(AROUND_RE, (m, lead) => `${lead}${mats[0].around}`);
+          if (t && t.mention && MENTION_RE.test(s)) { seen.mention = true; s = s.replace(MENTION_RE, (m, lead) => `${lead}, and ${t.mention}, thought it was worth following up again`); }
+          if (OPEN_RE.test(s)) seen.open = true;
+          if (area && ASSUME_RE.test(s)) {
+            skipAssume = true;
+            return `In the second paragraph, make a reasonable assumption about ${assumeText()}.`;
+          }
+          if (END_RE.test(s)) {
+            seen.end = true;
+            if (area) return ASK_END_RE.test(s) ? `End with an open ending question around ${join("ask")}${tail}.` : `End with a closing statement around ${join("close")}, and to reach out if it is ever worth connecting${tail}.`;
+            return tail && ASK_END_RE.test(s) && !s.includes(t.ask) ? `${s.replace(/[.\s]+$/, "")}${tail}.` : s;
+          }
+          return s;
+        }).filter(Boolean).join(" ");
+      }).join("\n");
+    });
+    // No "mention that you reached out" line to carry the timing: one sentence after the Open with line.
+    if (t && !seen.mention) {
+      const after = ` After the introduction, ${t.open}, and say that ${t.why}, you wanted to get back in touch.`;
+      let done = false;
+      for (let i = 0; i < paras.length && !done; i++) {
+        paras[i] = paras[i].split("\n").map((line) => {
+          if (done) return line;
+          const parts = line.split(/(?<=[.!?])\s+/);
+          const k = parts.findIndex((p) => OPEN_RE.test(p));
+          if (k < 0) return line;
+          done = true; parts[k] = parts[k].replace(/\s+$/, "") + after; return parts.join(" ");
+        }).join("\n");
+      }
+    }
+    // A prompt with no focus sentence gets one, at the end of its "You work for Wired CIO" paragraph.
+    if (area && !seen.focus) {
+      const i = paras.findIndex((p) => /^\s*you work for\b/i.test(p));
+      if (i >= 0) { paras[i] = `${paras[i].replace(/\s+$/, "")} For this email focus on our reason for reaching out to be around ${join("focus")}${t && t.focus ? `, ${t.focus}` : ""}.`; seen.focus = true; }
+    }
+    let out = paras.join("\n\n");
+    if (!String(usr || "").trim() && as.length && (o.timing || o.touch)) {
+      out = [`Open with "Hi {{contact.first_name}}," then introduce yourself in the first sentence as ${name} from Wired CIO.${t ? ` After the introduction, ${t.open}, and say that ${t.why}, you wanted to introduce yourself.` : ""}`,
+        `In the second paragraph, make a reasonable assumption about ${assumeText()}. End with an open ending question around ${join("ask")}${tail}.`].join("\n\n");
+    }
+    return { text: out, focused: seen.focus };
+  }
+
   // How a starter angle reads inside a sentence. A custom angle uses its own topic, else its name.
   const TOPICS = { "dyn-any": "Dynamics 365", "dyn-full": "having one Dynamics 365 partner from the project on, with training and ongoing support after", "dyn-support": "ongoing support for their Dynamics 365", "dyn-impl": "a Dynamics 365 implementation project", "ms-partner": "having one Microsoft partner for all of Microsoft", "m365-support": "ongoing Microsoft 365 support", lic: "a review of their Microsoft 365 licensing", csp: "moving their Microsoft licensing and billing to Wired CIO as their CSP partner" };
   const lowerFirst = (x) => String(x || "").replace(/^[A-Z](?=[a-z])/, (ch) => ch.toLowerCase());
   const proseName = (a) => clean(a.topic) || TOPICS[a.id] || clean(a.name).replace(/\s*\([^)]*\)\s*$/, "");
+  /** One short line under the angle: what the email is about. The detail lives in the system prompt. */
+  function focusLine(as) {
+    return as.length > 1
+      ? `Make this email about whichever of these fits this person best: ${as.map(proseName).join(" or ")}.`
+      : `Make this email about ${proseName(as[0])}.`;
+  }
   function focusParagraph(as, o) {
     if (o && o.__planned) return as.length > 1
       ? `Make this whole email about one of these, whichever fits this person best: ${as.map(proseName).join("; ")}. Do not pitch the others or any other Wired CIO service.`
@@ -442,12 +652,16 @@
     const o = opts || {};
     const sys = stripBlock(stripBlock(b.systemPrompt, FOCUS_START, FOCUS_END), TOPIC_START, TOPIC_END);
     // A user prompt built part by part in the Generator replaces the starting prompt's own.
-    const usr = stripBlock(typeof o.userBody === "string" ? o.userBody : b.userPrompt, USER_START, "\n\n");
+    const usr0 = cleanOld(stripBlock(typeof o.userBody === "string" ? o.userBody : b.userPrompt, USER_START, "\n\n"));
     const as = list(angle);
     const block = focusBlock(as, o);
     // Focus: the picked area leads, the starting prompt's pitch for other areas comes out.
     const own = as.length ? areasOf(as) : null;
     const focus = { areas: own, angleAreas: as.map((a) => areasOf([a])), removed: [], template: false, kept: !!o.keepBase };
+    // The area, Timing and Touchpoint go into the starting prompt's own sentences first, so the focus pass
+    // below only takes out what still pitches another area.
+    const woven = as.length ? weave(usr0, as, o) : { text: usr0, focused: false };
+    const usr = woven.text;
     let sysIn = sys, usrIn = usr;
     if (own && !o.keepBase) {
       const s1 = focusText(sysIn, own), u1 = focusText(usrIn, own, { rulesToo: true });
@@ -458,22 +672,7 @@
         focus.removed.push(...t.removed.map((x) => ({ where: "system", text: x, why: "copied a fixed template word for word" })));
       }
     }
-    // Email flow from Timing / Touchpoint: the starting prompt's own flow sentences step aside.
-    const plan = as.length ? emailPlan(as, o, usr) : "";
-    focus.plan = !!plan;
-    // A starting prompt whose system and user prompts set different word limits leaves Apollo's AI to guess.
-    const ls = wordLimitOf(sys), lu = wordLimitOf(usr);
-    if (ls && lu && (ls.max !== lu.max || (ls.min || 0) !== (lu.min || 0)) && !lengthLine(o.length)) focus.limitClash = { system: ls, user: lu };
-    if (plan && !o.keepBase) {
-      const kept = [];
-      usrIn = usrIn.split("\n").map((line) => {
-        if (!line.trim() || /^\s*(?:\{\{#if|[A-Za-z ]{1,24}:\s*\{\{)/.test(line)) return line;
-        const parts = line.split(/(?<=[.!?])\s+/);
-        const keep = parts.filter((sent) => { const d = FLOW_RE.test(sent); if (d) kept.push(sent.trim()); return !d; });
-        return keep.length ? keep.join(" ") : null;
-      }).filter((l) => l !== null).join("\n").replace(/\n{3,}/g, "\n\n").trim();
-      focus.removed.push(...kept.map((t) => ({ where: "user", text: t, why: "replaced by the email flow for your Timing and Touchpoint" })));
-    }
+    focus.plan = !!(as.length && (o.timing || o.touch));
     let sysBase = sysIn, usrBase = usrIn, scrubbed = 0;
     if (as.length && !as.some(isDynamicsAngle)) {
       const a1 = scrubDynamics(sysIn), a2 = scrubDynamics(usrIn);
@@ -484,7 +683,8 @@
       const s1 = swapSender(sysBase, o.sender), s2 = swapSender(usrBase, o.sender);
       sysBase = s1.text; usrBase = s2.text; senderSwapped = s1.n + s2.n;
     }
-    const userLine = as.length ? `${USER_START} ${nameOf(as)}. ${focusParagraph(as, { ...o, __planned: !!plan })}${plan ? `\n\n${plan}` : ""}` : `${USER_START} ${nameOf(as)}.`;
+    // The starting prompt names the area in its own focus sentence, so it needs no angle line of its own.
+    const userLine = woven.focused ? "" : `${USER_START} ${nameOf(as)}.`;
     const topic = as.length ? topicBlock(as, focus.template) : "";
     const sysOut = [topic, sysBase, block].filter(Boolean).join("\n\n");
     // Whatever still names another area (rules, or a kept prompt) is listed so it can be checked by eye.
@@ -492,7 +692,7 @@
     return {
       subject: clean(o.subject) || clean(b.subject),
       systemPrompt: sysOut,
-      userPrompt: usrBase ? `${userLine}\n\n${usrBase}` : userLine,
+      userPrompt: [userLine, usrBase].filter(Boolean).join("\n\n"),
       focus,
       dynamicsRemoved: scrubbed,
       senderSwapped,

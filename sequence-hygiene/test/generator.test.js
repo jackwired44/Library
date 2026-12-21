@@ -224,7 +224,7 @@ test("focus: aiming an M365 prompt at Business Central drops the M365 pitch, kee
   assert.ok(!/Microsoft 365|licensing|seats they do not use/.test(out.userPrompt), out.userPrompt);
   assert.ok(out.userPrompt.includes("Hi {{first_name}},"));
   assert.ok(out.userPrompt.includes("Worth a short call?"));
-  assert.ok(out.userPrompt.includes("Make this whole email about Business Central / ERP."));
+  assert.ok(out.userPrompt.startsWith("Angle for this email: Business Central / ERP.\n\n"), "angle line stays one line");
   assert.ok(out.systemPrompt.includes("Never use em dashes."));
   assert.ok(!/word for word/i.test(out.systemPrompt.split(G.TOPIC_END)[1]), "copy-verbatim rule removed");
   assert.ok(out.focus.template);
@@ -280,8 +280,44 @@ test("Dynamics ongoing support and implementation angles: focused, with their ow
     assert.ok(a && a.line === "dynamics365", id);
     const out = G.generate(m365, a, { timing: "newYear" });
     assert.ok(!/licensing and unused seats|their tenant/.test(out.userPrompt), out.userPrompt);
-    assert.ok(out.userPrompt.includes(`asking whether ${ask} is something they are looking at for the new year`), id);
-    assert.ok(out.userPrompt.includes("the year is wrapping up and a new one is starting"), id);
+    assert.ok(/End with an open ending question around [^\n]*, going into the new year\./.test(out.userPrompt) && /Dynamics/.test(out.userPrompt.split("End with")[1]), id);
+    assert.ok(out.userPrompt.includes("Open with Hi {{contact.first_name}}, then say why. After the introduction, acknowledge, in a few plain words, that the year is wrapping up and a new one is starting"), id);
     assert.ok(!/reaching out/i.test(out.userPrompt.split("\n\n").slice(0, 2).join(" ")), id);
   }
+});
+
+test("the starting prompt's structure never changes: same paragraphs, same order; only wording changes", () => {
+  const SE = require("../src/promptSeeds.js").SEEDS;
+  const paras = (t) => String(t).split(/\n\s*\n/).filter((x) => x.trim());
+  for (const seed of SE) for (const id of ["bc", "dyn-full", "lic", "csp", "m365-support", "azure", "ms-partner"]) for (const o of [{ timing: "newYear" }, { touch: "first" }, {}]) {
+    const out = G.generate(seed, G.DEFAULT_ANGLES.find((a) => a.id === id), o);
+    const body = out.userPrompt.replace(/^Angle for this email: [^\n]*\n\n/, "");
+    const before = paras(seed.userPrompt).length, after = paras(body).length;
+    assert.ok(after <= before && after >= before - 1, `${seed.id} ${id} ${JSON.stringify(o)}: ${before} -> ${after} paragraphs`);
+    assert.ok(!/Write the email in this order|\u0000/.test(out.userPrompt), `${seed.id} ${id}`);
+    for (const line of paras(seed.userPrompt).filter((p) => /\{\{/.test(p) && /^\s*[A-Za-z ]{1,24}:\s*\{\{/m.test(p))) assert.ok(out.userPrompt.includes(line), `merge block kept ${seed.id}`);
+  }
+});
+
+test("a live Wired CIO prompt is aimed by rewriting its own area wording, with no angle line added", () => {
+  const SE = require("../src/promptSeeds.js").SEEDS;
+  const paras = (t) => String(t).split(/\n\s*\n/).filter((x) => x.trim());
+  const live = SE.filter((s) => /^\s*You work for Wired CIO/.test(s.userPrompt));
+  assert.ok(live.length >= 15);
+  for (const seed of live) for (const id of ["dyn-any", "dyn-support", "lic", "csp", "ms-partner", "azure"]) {
+    const a = G.DEFAULT_ANGLES.find((x) => x.id === id);
+    const out = G.generate(seed, a, { timing: "newYear" });
+    assert.ok(!out.userPrompt.includes("Angle for this email"), `${seed.id} ${id}: no angle line`);
+    assert.equal(paras(out.userPrompt).length, paras(seed.userPrompt).length, `${seed.id} ${id}: same paragraphs`);
+    assert.equal((out.userPrompt.match(/For this email,? (?:focus )+on/g) || []).length, 1, `${seed.id} ${id}: one focus sentence`);
+    assert.ok(/going into the new year|year wrapping up|year is wrapping up/.test(out.userPrompt), `${seed.id} ${id}: timing worked in`);
+    // Aiming it again (a saved draft used as the start) never stacks anything.
+    const again = G.generate({ systemPrompt: out.systemPrompt, userPrompt: out.userPrompt }, a, { timing: "newYear" });
+    assert.equal(paras(again.userPrompt).length, paras(seed.userPrompt).length, `${seed.id} ${id}: stable`);
+    assert.equal((again.userPrompt.match(/going into the new year/g) || []).length, (out.userPrompt.match(/going into the new year/g) || []).length, `${seed.id} ${id}: timing not doubled`);
+  }
+  // Leftovers from an older version glued into a prompt are cleaned out.
+  const glued = live[0].userPrompt.replace("Writing rules.", "Angle for this email: Microsoft partner (whole ecosystem) + M365 ongoing support. Make this whole email about one of these, whichever fits this person best: x; y. Do not pitch the others or any other Wired CIO service.Angle for this email: Microsoft partner (whole ecosystem).\n\nWriting rules.");
+  const out = G.generate({ userPrompt: glued }, G.DEFAULT_ANGLES.find((x) => x.id === "ms-partner"), {});
+  assert.ok(!/Angle for this email|Make this whole email|Do not pitch the others/.test(out.userPrompt), out.userPrompt);
 });

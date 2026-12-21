@@ -174,7 +174,7 @@ const mock = () => {
   ok(!(await pg.isVisible(".gen-rules-b")), "rules panel starts collapsed");
   await pg.click("button[data-act='gen-rules']");
   ok(await pg.isVisible(".gen-rules-sec:has-text('Business Central / ERP') li:has-text(\"Who it's for: Owners, CFOs\")"), "rules panel lists the picked angle's audience");
-  ok(await pg.locator(".gen-build").first().locator("li").count() === 12 && await pg.isVisible(".gen-build li:has-text('3. ### Focus for this version')") && await pg.isVisible(".gen-build li:has-text('1. Angle line')"), "rules panel shows the prompt structure block by block");
+  ok(await pg.locator(".gen-build").first().locator("li").count() === 12 && await pg.isVisible(".gen-build li:has-text('3. ### Focus for this version')") && await pg.isVisible(".gen-build li:has-text('1. Area wording, in place')"), "rules panel shows the prompt structure block by block");
   ok(await pg.locator(".gen-build li.off:has-text('5. Touchpoint')").count() === 1, "a skipped block is greyed with its reason");
   ok(await pg.isVisible(".gen-rules-sec:has-text('Focus') li:has-text('Tie the email to this area only')"), "rules panel shows the single-area focus rule");
   ok(await pg.isVisible(".gen-rules-sec:has-text('Writing rules') li:has-text('No dashes of any kind')"), "rules panel shows the always-on writing rules");
