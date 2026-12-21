@@ -39,6 +39,21 @@
       outcomes: "One view across entities and locations; planning that matches demand",
       proof: "Wired CIO scopes Finance & Operations projects in phases so the business keeps running during the move",
       cta: "Ask which part of operations takes the most manual work" },
+    { id: "dyn-full", line: "dynamics365", name: "Dynamics 365 partner (project to ongoing support)", audience: "Companies looking at Dynamics 365 or already running it, who want one partner for the project, the training and the support after",
+      pains: "A Dynamics project with nobody to plan it; a system already live with nobody on hand to support it; a team that was never fully trained on what they have",
+      outcomes: "One Dynamics partner from the first project on, with the team trained and supported after go live",
+      proof: "Wired CIO implements Dynamics 365, trains the team and supports it after go live",
+      cta: "Ask whether they need help getting Dynamics started or keeping it going" },
+    { id: "dyn-support", line: "dynamics365", name: "Dynamics 365 ongoing support", audience: "Companies already running Dynamics 365 or Business Central, handled in-house or by a partner who has moved on",
+      pains: "Nobody to call when something breaks or needs changing; small fixes and changes waiting weeks; updates and new features nobody has time to look at",
+      outcomes: "A Dynamics partner on hand for fixes, changes and updates, so the system keeps up as the business changes",
+      proof: "Wired CIO supports Dynamics 365 with ongoing services after go live, not only during the project",
+      cta: "Ask who they lean on for Dynamics support today" },
+    { id: "dyn-impl", line: "dynamics365", name: "Dynamics 365 implementation", audience: "Companies that have chosen Dynamics 365 or are deciding, and need a partner to plan and run the project",
+      pains: "Not sure where to start or what to set up first; worried about disrupting the business during the move; years of data sitting in the old system",
+      outcomes: "A phased plan that keeps the business running during the move, with data moved over and the team trained before go live",
+      proof: "Wired CIO implements Dynamics 365 and stays on to support it after go live",
+      cta: "Ask where they are in choosing or planning a new system" },
     { id: "lic", line: "m365Tenant", name: "M365 licensing review", audience: "IT managers, office managers and finance leads at companies paying for Microsoft 365, direct from Microsoft or through a reseller",
       pains: "Licenses still assigned to people who left; everyone on the same plan whatever their role; add-ons bought once and never checked; a renewal that arrives with no one reviewing it first",
       outcomes: "Each person on the plan their role needs, unused licenses taken off the bill, and a review before every renewal",
@@ -176,7 +191,7 @@
   // area, and doesn't mention the picked one, is taken out when the prompt is aimed somewhere else.
   const AREAS = {
     dynamics: /\b(dynamics|business central|d365|erp|crm|finance (?:and|&) operations|supply chain|navision|great plains|quickbooks|sage)\b/i,
-    m365: /\b(microsoft 365|m365|office 365|o365|licens\w*|seats?|subscriptions?|tenant|exchange online|sharepoint|intune|copilot)\b/i,
+    m365: /\b(microsoft 365|m365|office 365|o365|licens\w*|(?:paid|unused|empty|license|user) seats|seats they|per seat|seat count|subscriptions?|tenant|exchange online|sharepoint|intune|copilot)\b/i,
     // Who they buy Microsoft through and how it's billed: the CSP motion, kept apart from a licensing review.
     billing: /\b(csp|billing|billed|invoices?|resellers?|partner of record|credit card)\b/i,
     azure: /\b(azure|document intelligence|cloud migration|on[- ]prem\w*|data cent(?:er|re)|servers?)\b/i,
@@ -189,7 +204,7 @@
     broad: /\b(microsoft ecosystems?|entire ecosystem|whole ecosystem|one stop shop|multiple partners|day to day|it team|everything microsoft)\b/i,
   };
   const AREA_LABELS = { dynamics: "Dynamics 365", m365: "Microsoft 365 and licensing", azure: "Azure", google: "Google Workspace", managed: "managed IT and support", security: "security and compliance", backup: "backup and recovery", automation: "custom builds and automation", billing: "CSP and billing", broad: "the whole Microsoft partner pitch" };
-  const ANGLE_AREAS = { "dyn-any": ["dynamics"], bc: ["dynamics"], crm: ["dynamics"], fo: ["dynamics"], "m365-support": ["m365", "managed", "broad", "billing"], lic: ["m365"], csp: ["m365", "azure", "billing"], azure: ["azure"], g2m: ["google", "m365"], docai: ["azure", "automation"], managed: ["managed", "broad"], comanaged: ["managed", "broad"], security: ["security"], backup: ["backup"], automation: ["automation"] };
+  const ANGLE_AREAS = { "dyn-any": ["dynamics"], "dyn-full": ["dynamics", "broad"], "dyn-support": ["dynamics", "broad"], "dyn-impl": ["dynamics"], bc: ["dynamics"], crm: ["dynamics"], fo: ["dynamics"], "m365-support": ["m365", "managed", "broad", "billing"], lic: ["m365"], csp: ["m365", "azure", "billing"], azure: ["azure"], g2m: ["google", "m365"], docai: ["azure", "automation"], managed: ["managed", "broad"], comanaged: ["managed", "broad"], security: ["security"], backup: ["backup"], automation: ["automation"] };
   const WHOLE_ECOSYSTEM = new Set(["ms-partner"]);
   /** The areas the picked angles cover, or null when they cover everything (or can't be told apart). */
   function areasOf(angles) {
@@ -265,7 +280,7 @@
     return TIMING_PLAN[o.timing] || null;
   }
   // What the closing question asks about, per starter angle. A custom angle uses its own topic.
-  const ASKS = { "dyn-any": "a new system like Dynamics 365", "ms-partner": "a Microsoft partner to work with", "m365-support": "ongoing support for Microsoft 365", lic: "a review of their Microsoft 365 licensing", csp: "a partner for their Microsoft licensing and billing", bc: "a new ERP like Business Central", crm: "a CRM like Dynamics 365 Sales", fo: "Finance & Operations for their entities and locations", azure: "a move to Azure", g2m: "a move to Microsoft 365", docai: "automating their document work", managed: "a managed IT partner", comanaged: "a partner to back up their IT team", security: "a security and compliance review", backup: "tested backups and a recovery plan", automation: "a custom build or automation" };
+  const ASKS = { "dyn-any": "a new system like Dynamics 365", "dyn-full": "a Dynamics partner for a new project or for support and training after go live", "dyn-support": "a partner for ongoing Dynamics support", "dyn-impl": "a partner to plan and run a Dynamics 365 project", "ms-partner": "a Microsoft partner to work with", "m365-support": "ongoing support for Microsoft 365", lic: "a review of their Microsoft 365 licensing", csp: "a partner for their Microsoft licensing and billing", bc: "a new ERP like Business Central", crm: "a CRM like Dynamics 365 Sales", fo: "Finance & Operations for their entities and locations", azure: "a move to Azure", g2m: "a move to Microsoft 365", docai: "automating their document work", managed: "a managed IT partner", comanaged: "a partner to back up their IT team", security: "a security and compliance review", backup: "tested backups and a recovery plan", automation: "a custom build or automation" };
   const EARLIER_RE = /reached out|reaching (?:back )?out|call attempts|unable to reach|follow(?:ing)? up|tried (?:calling|to reach)|previous(?:ly)? (?:email|call)|a few times|left (?:a )?voicemail/i;
   function senderFirstName(o, base) {
     const fixed = { jack: "Jack", carly: "Carly", both: "{{sender_first_name}}" }[o.sender];
@@ -284,7 +299,7 @@
     const firstOf = (x) => clean(String(x || "").split(/;\s*/)[0]).replace(/[.\s]+$/, "");
     const p1 = `Open with "Hi {{contact.first_name}},". In the first sentence, ${intro}. ` + (t
       ? `Then ${t.open}, and say that ${t.why}, ${verb}. This is the reason for the email, so make it clear, in one or two short sentences.`
-      : `Then say in one plain line why you are reaching out to them now.`);
+      : `Then say in one plain line why you are writing to them now.`);
     const p2 = as.length > 1
       ? `In the second paragraph, speak to whichever of these fits this person best: ${as.map((a) => `${proseName(a)}${a.pains ? ` (for example: ${firstOf(a.pains).replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase())})` : ""}`).join("; or ")}. Make one reasonable assumption from that, in a sentence, and say how Wired CIO helps with it. Pick one area and stay on it.`
       : `In the second paragraph, speak to ${proseName(as[0])}. ${as[0].pains ? `Make one reasonable assumption, whichever fits their title and company: ${clean(as[0].pains).replace(/[.\s]+$/, "")}. ` : ""}${as[0].outcomes ? `Then say how Wired CIO helps with that one thing, in your own words, for example: ${firstOf(as[0].outcomes).replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase())}. Name one or two things, never a list of three.` : ""}`;
@@ -299,18 +314,19 @@
   }
 
   // How a starter angle reads inside a sentence. A custom angle uses its own topic, else its name.
-  const TOPICS = { "dyn-any": "Dynamics 365", "ms-partner": "having one Microsoft partner for all of Microsoft", "m365-support": "ongoing Microsoft 365 support", lic: "a review of their Microsoft 365 licensing", csp: "moving their Microsoft licensing and billing to Wired CIO as their CSP partner" };
+  const TOPICS = { "dyn-any": "Dynamics 365", "dyn-full": "having one Dynamics 365 partner from the project on, with training and ongoing support after", "dyn-support": "ongoing support for their Dynamics 365", "dyn-impl": "a Dynamics 365 implementation project", "ms-partner": "having one Microsoft partner for all of Microsoft", "m365-support": "ongoing Microsoft 365 support", lic: "a review of their Microsoft 365 licensing", csp: "moving their Microsoft licensing and billing to Wired CIO as their CSP partner" };
+  const lowerFirst = (x) => String(x || "").replace(/^[A-Z](?=[a-z])/, (ch) => ch.toLowerCase());
   const proseName = (a) => clean(a.topic) || TOPICS[a.id] || clean(a.name).replace(/\s*\([^)]*\)\s*$/, "");
   function focusParagraph(as, o) {
     if (o && o.__planned) return as.length > 1
       ? `Make this whole email about one of these, whichever fits this person best: ${as.map(proseName).join("; ")}. Do not pitch the others or any other Wired CIO service.`
-      : `Make this whole email about ${proseName(as[0])}. ${as[0].audience ? `It is for ${clean(as[0].audience).replace(/[.\s]+$/, "")}. ` : ""}${WHOLE_ECOSYSTEM.has(as[0].id) ? "Keep it to the one partner story." : "Do not pitch any other Wired CIO service."}`;
+      : `Make this whole email about ${proseName(as[0])}. ${as[0].audience ? `It is for ${lowerFirst(clean(as[0].audience).replace(/[.\s]+$/, ""))}. ` : ""}${WHOLE_ECOSYSTEM.has(as[0].id) ? "Keep it to the one partner story." : "Do not pitch any other Wired CIO service."}`;
     if (as.length > 1) return `Make this whole email about one of these, whichever fits this person best: ${as.map(proseName).join("; ")}. Do not pitch the others or any other Wired CIO service.`;
     const a = as[0], name = proseName(a), broad = WHOLE_ECOSYSTEM.has(a.id);
     const firstOf = (t) => clean(String(t || "").split(/;\s*/)[0]).replace(/[.\s]+$/, "");
     return [
       `Make this whole email about ${name}.`,
-      a.audience && `It is for ${clean(a.audience).replace(/[.\s]+$/, "")}.`,
+      a.audience && `It is for ${lowerFirst(clean(a.audience).replace(/[.\s]+$/, ""))}.`,
       `Where the instructions below speak generally about their systems, their Microsoft setup, pain points or bringing in a partner, make each of those about ${name} specifically.`,
       a.pains && `The assumption you make about them is one of these: ${clean(a.pains).replace(/[.\s]+$/, "")}. Pick the one that fits their title and company.`,
       a.outcomes && `The value you point to: ${firstOf(a.outcomes)}.`,
@@ -333,7 +349,7 @@
   const VOICE_CARLY = "Carly's voice. Warm, kind and easy to read, like a helpful person you already like. Opens with a short, friendly line (\"Thanks for the chat today.\", \"Hope your week is going well.\"). Explains what Wired CIO does in everyday words, with a small reassuring detail where it fits (\"We can run all of your tech or simply back up your IT team while you keep control.\", \"your tenant always stays yours\"). Asks out of genuine curiosity (\"I'm curious what might be driving...\") rather than pushing. Closes softly and openly (\"If this sounds useful, I'd love to hear more about what's on your plate.\", \"Happy to chat whenever it makes sense for you.\"). Never pushy, never asks for a meeting outright, never sounds desperate.";
   // Where this email sits in the sequence. Apollo's AI can't see the earlier emails, so this tells it.
   const TOUCHES = {
-    first: "Touchpoint: this is the first email in the sequence and an introduction. They have not had an email from us before, so do not refer to an earlier email or say you are following up. Introduce yourself and Wired CIO plainly in the first sentence, then say in one plain line why you are reaching out to them now.",
+    first: "Touchpoint: this is the first email in the sequence and an introduction. They have not had an email from us before, so do not refer to an earlier email or say you are following up. Introduce yourself and Wired CIO plainly in the first sentence, then say in one plain line why you are writing to them now.",
     second: "Touchpoint: this is the second email, a follow up to one earlier email they did not answer. You may mention reaching out once, lightly and in a few words. Bring a new detail or angle instead of repeating the first email.",
     third: "Touchpoint: this is the third email, after two earlier emails with no reply. Keep it shorter than a first email, try a different angle from before, and mention earlier outreach at most once.",
     final: "Touchpoint: this is the last email in the sequence. Keep it brief and gracious and leave the door open. Do not call it a last or final email, and no breakup lines.",

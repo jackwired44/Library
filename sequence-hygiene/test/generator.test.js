@@ -272,3 +272,16 @@ test("mock drafts: merge fields fill, and the score catches an email that ignore
   assert.ok(b.rating < 6, String(b.rating));
   for (const l of ["Brings in the new year", "Speaks to the picked area", "Pitches nothing outside it", "Ends with one question", "No signature or sign-off"]) assert.ok(b.checks.some((x) => x.label === l && !x.ok), l);
 });
+
+test("Dynamics ongoing support and implementation angles: focused, with their own flow and question", () => {
+  const m365 = { userPrompt: "We help teams with Microsoft 365 licensing and unused seats.\nOpen with Hi {{contact.first_name}}, then say why.\nEnd with a question about their tenant." };
+  for (const [id, ask] of [["dyn-full", "a Dynamics partner for a new project or for support and training after go live"], ["dyn-support", "a partner for ongoing Dynamics support"], ["dyn-impl", "a partner to plan and run a Dynamics 365 project"]]) {
+    const a = G.DEFAULT_ANGLES.find((x) => x.id === id);
+    assert.ok(a && a.line === "dynamics365", id);
+    const out = G.generate(m365, a, { timing: "newYear" });
+    assert.ok(!/licensing and unused seats|their tenant/.test(out.userPrompt), out.userPrompt);
+    assert.ok(out.userPrompt.includes(`asking whether ${ask} is something they are looking at for the new year`), id);
+    assert.ok(out.userPrompt.includes("the year is wrapping up and a new one is starting"), id);
+    assert.ok(!/reaching out/i.test(out.userPrompt.split("\n\n").slice(0, 2).join(" ")), id);
+  }
+});
