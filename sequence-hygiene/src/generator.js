@@ -94,8 +94,8 @@
   // Word ranges for the email the AI writes. Each replaces any word count the starting prompt sets.
   const LENGTH_RANGES = { short: [50, 70], standard: [70, 90] };
   const LENGTHS = {
-    short: "Keep the email between 50 and 70 words, in two short paragraphs. This replaces any word count set above.",
-    standard: "Keep the email between 70 and 90 words, in three short paragraphs. This replaces any word count set above.",
+    short: "Keep the email between 50 and 70 words, in two short paragraphs. This replaces any word count or paragraph count set anywhere else in these instructions.",
+    standard: "Keep the email between 70 and 90 words, in three short paragraphs. This replaces any word count or paragraph count set anywhere else in these instructions.",
   };
   /** A length setting as [min, max] words: "short", "standard", or a custom "custom:60-80". Null for As is or anything invalid. */
   function lengthRange(len) {
@@ -109,7 +109,7 @@
   function lengthLine(len) {
     if (LENGTHS[len]) return LENGTHS[len];
     const r = lengthRange(len);
-    return r ? `Keep the email between ${r[0]} and ${r[1]} words. This replaces any word count set above.` : "";
+    return r ? `Keep the email between ${r[0]} and ${r[1]} words. This replaces any word count or paragraph count set anywhere else in these instructions.` : "";
   }
   /** The word count a prompt sets for itself, read from its own text: { min, max } or null. */
   function wordLimitOf(text) {
@@ -251,10 +251,60 @@
       TOPIC_END,
     ].filter(Boolean).join("\n");
   }
+  // ----- email flow: built from Timing, Touchpoint and the angles when either is picked -----
+  // The starting prompt's own flow ("Open with...", "In the second paragraph...", "End with...") is
+  // replaced, so the timing and the areas shape the whole email instead of one line of it.
+  const FLOW_RE = /^\s*(?:open with|start with|begin with|in the (?:first|second|third|last|final|next|closing) paragraph|end with|close with|finish with|mention that you|let them know (?:that )?(?:you|we|i)\b|this (?:email )?is (?:a |the |an )?(?:cold|first|second|third|follow|last|final|initial)|this is the (?:first|second|third|last|final)|for this (?:last |final |first |second |third )?email)/i;
+  const TIMING_PLAN = {
+    newYear: { open: "acknowledge, in a few plain words, that the year is wrapping up and a new one is starting", why: "with the new year starting", ask: "for the new year" },
+    newQuarter: { open: "acknowledge, in a few plain words, that a new quarter is starting", why: "with a new quarter starting", ask: "for the quarter ahead" },
+    budget: { open: "acknowledge, in a few plain words, that companies are putting next year's plans and budgets together", why: "while those plans come together", ask: "as they plan next year" },
+  };
+  function timingPlan(o) {
+    if (o.timing === "custom") { const x = clean(o.timingText).replace(/[.\s]+$/, ""); return x ? { open: `work in, in a few plain words, ${x}`, why: "with that in mind", ask: "" } : null; }
+    return TIMING_PLAN[o.timing] || null;
+  }
+  // What the closing question asks about, per starter angle. A custom angle uses its own topic.
+  const ASKS = { "dyn-any": "a new system like Dynamics 365", "ms-partner": "a Microsoft partner to work with", "m365-support": "ongoing support for Microsoft 365", lic: "a review of their Microsoft 365 licensing", csp: "a partner for their Microsoft licensing and billing", bc: "a new ERP like Business Central", crm: "a CRM like Dynamics 365 Sales", fo: "Finance & Operations for their entities and locations", azure: "a move to Azure", g2m: "a move to Microsoft 365", docai: "automating their document work", managed: "a managed IT partner", comanaged: "a partner to back up their IT team", security: "a security and compliance review", backup: "tested backups and a recovery plan", automation: "a custom build or automation" };
+  const EARLIER_RE = /reached out|reaching (?:back )?out|call attempts|unable to reach|follow(?:ing)? up|tried (?:calling|to reach)|previous(?:ly)? (?:email|call)|a few times|left (?:a )?voicemail/i;
+  function senderFirstName(o, base) {
+    const fixed = { jack: "Jack", carly: "Carly", both: "{{sender_first_name}}" }[o.sender];
+    if (fixed) return fixed;
+    const m = /\b(Jack|Carly)\b/.exec(base || "");
+    return m ? m[1] : "{{sender_first_name}}";
+  }
+  function emailPlan(as, o, base) {
+    if (!o.timing && !o.touch) return "";
+    const t = timingPlan(o);
+    const touch = o.touch || (EARLIER_RE.test(base || "") ? "again" : "first");
+    const again = touch !== "first";
+    const name = senderFirstName(o, base);
+    const intro = again ? `say it's ${name} from Wired CIO, getting back in touch after trying them by phone` : `introduce yourself as ${name} from Wired CIO`;
+    const verb = again ? "you wanted to get back in touch" : "you wanted to introduce yourself";
+    const firstOf = (x) => clean(String(x || "").split(/;\s*/)[0]).replace(/[.\s]+$/, "");
+    const p1 = `Open with "Hi {{contact.first_name}},". In the first sentence, ${intro}. ` + (t
+      ? `Then ${t.open}, and say that ${t.why}, ${verb}. This is the reason for the email, so make it clear, in one or two short sentences.`
+      : `Then say in one plain line why you are reaching out to them now.`);
+    const p2 = as.length > 1
+      ? `In the second paragraph, speak to whichever of these fits this person best: ${as.map((a) => `${proseName(a)}${a.pains ? ` (for example: ${firstOf(a.pains).replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase())})` : ""}`).join("; or ")}. Make one reasonable assumption from that, in a sentence, and say how Wired CIO helps with it. Pick one area and stay on it.`
+      : `In the second paragraph, speak to ${proseName(as[0])}. ${as[0].pains ? `Make one reasonable assumption, whichever fits their title and company: ${clean(as[0].pains).replace(/[.\s]+$/, "")}. ` : ""}${as[0].outcomes ? `Then say how Wired CIO helps with that one thing, in your own words, for example: ${firstOf(as[0].outcomes).replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase())}. Name one or two things, never a list of three.` : ""}`;
+    const asks = as.map((a) => ASKS[a.id] || proseName(a)).join(" or ");
+    const asksQ = !o.cta || o.cta === "question" || o.cta === "statementQuestion";
+    const when = t && t.ask ? ` ${t.ask}` : "";
+    const p3 = !asksQ ? "Close the way the closing line in the system prompt says."
+      : as.length > 1
+      ? `End with one short question, in your own words, asking whether the area you spoke to is something they are looking at${when}. For example: ${as.map((a) => ASKS[a.id] || proseName(a)).join(", or ")}. Ask about that one area only, and do not assume what they use today.`
+      : `End with one short question, in your own words, asking whether ${asks} is something they are looking at${when}. Do not assume what they use today.`;
+    return ["Write the email in this order. This replaces any other order given below.", `1. ${p1}`, `2. ${p2}`, `3. ${p3}`].join("\n");
+  }
+
   // How a starter angle reads inside a sentence. A custom angle uses its own topic, else its name.
   const TOPICS = { "dyn-any": "Dynamics 365", "ms-partner": "having one Microsoft partner for all of Microsoft", "m365-support": "ongoing Microsoft 365 support", lic: "a review of their Microsoft 365 licensing", csp: "moving their Microsoft licensing and billing to Wired CIO as their CSP partner" };
   const proseName = (a) => clean(a.topic) || TOPICS[a.id] || clean(a.name).replace(/\s*\([^)]*\)\s*$/, "");
   function focusParagraph(as, o) {
+    if (o && o.__planned) return as.length > 1
+      ? `Make this whole email about one of these, whichever fits this person best: ${as.map(proseName).join("; ")}. Do not pitch the others or any other Wired CIO service.`
+      : `Make this whole email about ${proseName(as[0])}. ${as[0].audience ? `It is for ${clean(as[0].audience).replace(/[.\s]+$/, "")}. ` : ""}${WHOLE_ECOSYSTEM.has(as[0].id) ? "Keep it to the one partner story." : "Do not pitch any other Wired CIO service."}`;
     if (as.length > 1) return `Make this whole email about one of these, whichever fits this person best: ${as.map(proseName).join("; ")}. Do not pitch the others or any other Wired CIO service.`;
     const a = as[0], name = proseName(a), broad = WHOLE_ECOSYSTEM.has(a.id);
     const firstOf = (t) => clean(String(t || "").split(/;\s*/)[0]).replace(/[.\s]+$/, "");
@@ -292,7 +342,7 @@
   // Timing: when the email lands, so it can be framed around it. Never a deadline, never pressure.
   const TIMING_TAIL = "Work it in once, in a few natural words, where it fits. Never as a deadline, never as pressure, and never as the main point of the email.";
   const TIMINGS = {
-    newYear: "Timing: this email goes out as the new year starts, and the new year is the reason you are reaching out now. Open by connecting going into the new year to their plans and priorities for the year ahead, then tie it to the topic of this email. Mention the new year once, in plain words. Never as a deadline, never as pressure, no countdowns and no \"before the year gets away from you.\"",
+    newYear: "Timing: this email goes out as one year closes and the next begins, going into the new year, and that is the reason for writing now. Near the top, acknowledge the year wrapping up and the new one starting, then tie the new year to the topic of this email and the closing question. The email flow in the user prompt says exactly where. Plain words, said once or twice at most. Never as a deadline, never as pressure, no countdowns and no \"before the year gets away from you.\"",
     newQuarter: `Timing: this email goes out at the start of a new quarter. Frame it around what they have planned for the quarter ahead. ${TIMING_TAIL}`,
     budget: `Timing: this email goes out while companies plan next year's budget. Frame it around planning and budgeting for the year ahead. ${TIMING_TAIL}`,
   };
@@ -381,7 +431,7 @@
     const block = focusBlock(as, o);
     // Focus: the picked area leads, the starting prompt's pitch for other areas comes out.
     const own = as.length ? areasOf(as) : null;
-    const focus = { areas: own, removed: [], template: false, kept: !!o.keepBase };
+    const focus = { areas: own, angleAreas: as.map((a) => areasOf([a])), removed: [], template: false, kept: !!o.keepBase };
     let sysIn = sys, usrIn = usr;
     if (own && !o.keepBase) {
       const s1 = focusText(sysIn, own), u1 = focusText(usrIn, own, { rulesToo: true });
@@ -391,6 +441,22 @@
         const t = untemplate(sysIn); sysIn = t.text; focus.template = true;
         focus.removed.push(...t.removed.map((x) => ({ where: "system", text: x, why: "copied a fixed template word for word" })));
       }
+    }
+    // Email flow from Timing / Touchpoint: the starting prompt's own flow sentences step aside.
+    const plan = as.length ? emailPlan(as, o, usr) : "";
+    focus.plan = !!plan;
+    // A starting prompt whose system and user prompts set different word limits leaves Apollo's AI to guess.
+    const ls = wordLimitOf(sys), lu = wordLimitOf(usr);
+    if (ls && lu && (ls.max !== lu.max || (ls.min || 0) !== (lu.min || 0)) && !lengthLine(o.length)) focus.limitClash = { system: ls, user: lu };
+    if (plan && !o.keepBase) {
+      const kept = [];
+      usrIn = usrIn.split("\n").map((line) => {
+        if (!line.trim() || /^\s*(?:\{\{#if|[A-Za-z ]{1,24}:\s*\{\{)/.test(line)) return line;
+        const parts = line.split(/(?<=[.!?])\s+/);
+        const keep = parts.filter((sent) => { const d = FLOW_RE.test(sent); if (d) kept.push(sent.trim()); return !d; });
+        return keep.length ? keep.join(" ") : null;
+      }).filter((l) => l !== null).join("\n").replace(/\n{3,}/g, "\n\n").trim();
+      focus.removed.push(...kept.map((t) => ({ where: "user", text: t, why: "replaced by the email flow for your Timing and Touchpoint" })));
     }
     let sysBase = sysIn, usrBase = usrIn, scrubbed = 0;
     if (as.length && !as.some(isDynamicsAngle)) {
@@ -402,7 +468,7 @@
       const s1 = swapSender(sysBase, o.sender), s2 = swapSender(usrBase, o.sender);
       sysBase = s1.text; usrBase = s2.text; senderSwapped = s1.n + s2.n;
     }
-    const userLine = as.length ? `${USER_START} ${nameOf(as)}. ${focusParagraph(as, o)}` : `${USER_START} ${nameOf(as)}.`;
+    const userLine = as.length ? `${USER_START} ${nameOf(as)}. ${focusParagraph(as, { ...o, __planned: !!plan })}${plan ? `\n\n${plan}` : ""}` : `${USER_START} ${nameOf(as)}.`;
     const topic = as.length ? topicBlock(as, focus.template) : "";
     const sysOut = [topic, sysBase, block].filter(Boolean).join("\n\n");
     // Whatever still names another area (rules, or a kept prompt) is listed so it can be checked by eye.
@@ -441,6 +507,77 @@
     return [...hits.entries()].map(([word, count]) => ({ word, count }));
   }
 
+  // ----- Mock drafts: write sample emails from a prompt and score them against how it was built -----
+  // Made-up people only. Never real prospect data.
+  const MOCK_CONTACTS = [
+    { first_name: "Dana", last_name: "Sample", title: "Controller", company: "Acme Distributing", industry: "Wholesale" },
+    { first_name: "Marcus", last_name: "Sample", title: "Operations Manager", company: "Brightline Dental Group", industry: "Health Care" },
+    { first_name: "Elena", last_name: "Sample", title: "IT Manager", company: "Summit Logistics", industry: "Logistics" },
+  ];
+  /** Fill Apollo merge fields and {{#if}} blocks with a made-up contact, the way Apollo would at send time. */
+  function fillMerge(text, c, senderFirst) {
+    const val = { "contact.first_name": c.first_name, "contact.last_name": c.last_name, "contact.title": c.title, "account.name": c.company, "account.primary_industry": c.industry, first_name: c.first_name, company: c.company, title: c.title, sender_first_name: senderFirst || "Jack" };
+    return String(text || "")
+      .replace(/\{\{#if ([\w.]+)\}\}([\s\S]*?)\{\{#endif\}\}/g, (m, k, inner) => (val[k] ? inner : ""))
+      .replace(/\{\{\s*([\w.]+)\s*\}\}/g, (m, k) => (k in val ? val[k] : m));
+  }
+  /** The single message sent to Claude to stand in for Apollo's AI. */
+  function mockRequest(prompt, c, senderFirst) {
+    return [
+      "You are Apollo.io's email-writing AI. Below are the system prompt and the user prompt for one email step. Follow them exactly as Apollo's AI would, and write that one email.",
+      "Output only the email body. No subject line, no notes, nothing before or after it.",
+      "", "=== SYSTEM PROMPT ===", fillMerge(prompt.systemPrompt, c, senderFirst),
+      "", "=== USER PROMPT ===", fillMerge(prompt.userPrompt, c, senderFirst),
+    ].join("\n");
+  }
+  const TIMING_CHECK = {
+    newYear: { re: /new year|new one|year ahead|year (?:is )?(?:wrapping|closing|ending|winding)|end of the year|turn of the year/i, label: "Brings in the new year" },
+    newQuarter: { re: /quarter/i, label: "Brings in the new quarter" },
+    budget: { re: /budget|plans? for next year|planning/i, label: "Brings in budget planning" },
+  };
+  /**
+   * Score one written email against how its prompt was built. Each check comes from a setting that
+   * was picked, so the rating says whether the prompt does its job, not whether the email is "good".
+   * Returns { checks: [{label, ok, detail}], passed, total, rating } with rating out of 10.
+   */
+  function scoreDraft(email, built, opts, c, senderFirst) {
+    const e = String(email || "").trim();
+    const o = opts || {};
+    const f = (built && built.focus) || {};
+    const words = e.split(/\s+/).filter(Boolean).length;
+    const checks = [];
+    const add = (label, ok, detail) => checks.push({ label, ok: !!ok, detail: detail || "" });
+    add(`Opens with "Hi ${c.first_name},"`, e.startsWith(`Hi ${c.first_name},`));
+    const sender = senderFirst || "Jack";
+    add(`Introduces ${sender} from Wired CIO near the top`, new RegExp(`\\b${sender}\\b[^.]{0,40}Wired CIO|Wired CIO[^.]{0,20}\\b${sender}\\b`).test(e.split(/\n\s*\n/).slice(0, 2).join(" ")));
+    const tc = TIMING_CHECK[o.timing];
+    if (tc) add(tc.label, tc.re.test(e));
+    if (o.timing === "newYear") add("Treats the new year as the reason for writing", /(?:new year|new one|year ahead)[^.?]*(?:wanted|reconnect|get back|introduce|thought)/i.test(e) || /(?:wanted|reconnect|get back|introduce)[^.?]*(?:new year|new one|year ahead)/i.test(e));
+    // Each picked angle on its own: a broad one (Microsoft partner) is met by the partner story.
+    const per = f.angleAreas || (f.areas ? [f.areas] : []);
+    if (per.length) {
+      const hit = per.some((ks) => (ks ? ks.some((k) => AREAS[k] && AREAS[k].test(e)) : /\bpartner\b/i.test(e)));
+      add(per.length > 1 ? "Speaks to one of the picked areas" : "Speaks to the picked area", hit);
+      if (per.every(Boolean)) {
+        const own = [...new Set(per.flat())];
+        const strays = Object.keys(AREAS).filter((k) => !own.includes(k) && k !== "broad" && AREAS[k].test(e));
+        add("Pitches nothing outside it", !strays.length, strays.length ? `Also mentions ${strays.map((k) => AREA_LABELS[k] || k).join(", ")}` : "");
+      }
+    }
+    const cta = o.cta || "question";
+    if (cta === "question" || cta === "statementQuestion") add("Ends with one question", /\?\s*$/.test(e) && (e.match(/\?/g) || []).length === 1, `${(e.match(/\?/g) || []).length} question marks`);
+    if (o.timing === "newYear" && (cta === "question" || cta === "statementQuestion")) add("The closing question looks to the new year", /(?:new year|year ahead|this year|next year)[^?]*\?\s*$/i.test(e));
+    const range = lengthRange(o.length) || (() => { const l = wordLimitOf(built ? built.userPrompt : "") || wordLimitOf(built ? built.systemPrompt : ""); return l ? [l.min || 0, l.max] : null; })();
+    if (range) add(`${range[0] ? `${range[0]} to ` : "Up to "}${range[1]} words`, words >= (range[0] || 0) - 5 && words <= range[1] + 5, `${words} words`);
+    add("No dashes", !/[\u2014\u2013]|\s-\s/.test(e));
+    const banned = copyCheck(e);
+    add("No banned or pressure words", !banned.length, banned.map((b) => b.word).join(", "));
+    add("No signature or sign-off", !/\n\s*(?:best|thanks|thank you|regards|cheers|jack|carly)[,.!]?\s*$/i.test(e));
+    add("No links", !/https?:\/\/|www\./i.test(e));
+    const passed = checks.filter((x) => x.ok).length;
+    return { checks, passed, total: checks.length, rating: Math.round((passed / checks.length) * 100) / 10, words };
+  }
+
   /** A prompt split into its paragraphs, so single parts can be reused word for word. */
   function splitParts(text) {
     return stripBlock(String(text || ""), USER_START, "\n\n").split(/\n\s*\n/).map((x) => x.trim()).filter(Boolean);
@@ -457,7 +594,7 @@
     return [...byId.values()];
   }
 
-  const api = { AREAS, AREA_LABELS, areasOf, focusText, TOPIC_START, TOPIC_END, TIMINGS, TIMING_LABELS, TIMING_TAIL, timingLine, swapSender, scrubDynamics, NO_DYNAMICS, isDynamicsAngle, TOUCHES, TOUCH_LABELS, LINES, DEFAULT_ANGLES, LENGTHS, LENGTH_RANGES, lengthRange, lengthLine, wordLimitOf, CTAS, CTA_LABELS, SENDERS, HUMAN, CLOSE_DEFAULT, BANNED, FEAR, ONE_AREA, MANY_AREAS, FOCUS_START, FOCUS_END, focusBlock, generate, nameOf, copyCheck, splitParts, newAngle, mergeAngles };
+  const api = { MOCK_CONTACTS, fillMerge, mockRequest, scoreDraft, AREAS, AREA_LABELS, areasOf, focusText, TOPIC_START, TOPIC_END, TIMINGS, TIMING_LABELS, TIMING_TAIL, timingLine, swapSender, scrubDynamics, NO_DYNAMICS, isDynamicsAngle, TOUCHES, TOUCH_LABELS, LINES, DEFAULT_ANGLES, LENGTHS, LENGTH_RANGES, lengthRange, lengthLine, wordLimitOf, CTAS, CTA_LABELS, SENDERS, HUMAN, CLOSE_DEFAULT, BANNED, FEAR, ONE_AREA, MANY_AREAS, FOCUS_START, FOCUS_END, focusBlock, generate, nameOf, copyCheck, splitParts, newAngle, mergeAngles };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.SH_GEN = api;
 })(typeof window !== "undefined" ? window : globalThis);

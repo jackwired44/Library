@@ -56,7 +56,7 @@
     // Skip steps screen: open tasks of one sequence, grouped by step.
     // Prompts screen: Apollo's email prompts per sequence, every wording they replaced, and drafts. Read only.
     prompts: null, prm: { sel: "", q: "", line: "", archived: false, syncing: null, open: new Set(), variant: {}, tab: "steps", editId: "", savedNote: "", meta: null, dismissed: new Set(), steps: {}, readAt: {}, last: null, pendingDel: "", seqFolder: {}, folders: [], newFolder: "" },
-    angles: null, anglesRemoved: [], gen: { baseId: "", angleIds: [], parts: null, partSrc: "", editPart: -1, swapPart: -1, sender: "", touch: "", length: "", cta: "question", timing: "", timingText: "", keepBase: false, extra: "", subject: "", editAngles: false, angleEdit: null, pendingDel: "", rulesOpen: false, auditQ: "", auditOpen: "", override: {}, editing: false, sysSec: false, lenMin: 60, lenMax: 80, subjOpen: false, ab: false, abKey: "cta", abVal: "", abView: "A", abOverride: {} }, gaudit: null, push: null,
+    angles: null, anglesRemoved: [], gen: { baseId: "", angleIds: [], parts: null, partSrc: "", editPart: -1, swapPart: -1, sender: "", touch: "", length: "", cta: "question", timing: "", timingText: "", keepBase: false, mock: null, extra: "", subject: "", editAngles: false, angleEdit: null, pendingDel: "", rulesOpen: false, auditQ: "", auditOpen: "", override: {}, editing: false, sysSec: false, lenMin: 60, lenMax: 80, subjOpen: false, ab: false, abKey: "cta", abVal: "", abView: "A", abOverride: {} }, gaudit: null, push: null,
     sb: { draft: null, list: null, open: new Set(), confirm: false, tick: false, dirty: false },
     storage: { busy: null, stop: false, log: [], quota: null, deleting: null, skip: new Set(), gone: new Set(), bulk: null, bulkAsk: false, bulkTick: false, sel: new Set() },
     skip: { seqId: "", loading: false, loaded: null, err: "", progress: "", overdueOnly: false, open: new Set(), sel: new Set(), note: "", mode: "finish", running: null, log: [], takenOut: new Set() },
@@ -3174,6 +3174,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
         ${built && built.dynamicsRemoved ? `<div class="gen-ov-note small">Dynamics wording taken out of the starting prompt in ${built.dynamicsRemoved} place${built.dynamicsRemoved === 1 ? "" : "s"}, since no Dynamics angle is picked. It says systems and platforms instead. Pick a Dynamics angle to keep it.</div>` : ""}
         ${built && built.senderSwapped ? `<div class="gen-ov-note small">From is ${esc(SENDER_LBL[shown.settings.sender] || "")}: the starting prompt's own name and pronouns were changed to match in ${built.senderSwapped} place${built.senderSwapped === 1 ? "" : "s"}${shown.settings.sender === "both" ? " ({{sender_first_name}})" : ""}.</div>` : ""}
         ${checkHtml(out)}
+        ${built ? mockHtml(built, out, shown) : ""}
         ${editing ? `<label class="field"><span>Subject</span><input id="gen-ov-subject" class="input" type="text" data-act="gen-ov" data-k="subject" value="${esc(out.subject)}"></label>${sysEdit()}${userEdit()}` : readOnly(out)}
         ${baseP ? `<details class="prm-diff"><summary class="small">What changed from the starting prompt</summary><p class="muted small">− removed · + added</p>${diffHtml(baseP, out)}</details>` : ""}`;
     const editBtn = view === "diff" ? "" : g.editing ? `<button class="btn sm" data-act="gen-edit-done">Done editing</button>` : `<button class="btn sm ghost" data-act="gen-edit">Edit${abOn ? ` ${view}` : ""}</button>`;
@@ -3331,7 +3332,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
         ${blk(!!baseP, "2. The starting prompt's system prompt", baseP ? `${g.keepBase || !n ? "Kept word for word" : "Kept, minus sentences that pitch another area,"} from ${baseName}${n && !picked.some(G.isDynamicsAngle) ? ", except Dynamics wording, which becomes systems and platforms since no Dynamics angle is picked" : ""}. Its voice, word limits and its own rules stay in charge; the focus below is added after it.` : "Blank prompt: none. The focus block below is the whole system prompt.")}
         ${blk(true, "3. ### Focus for this version", `Opens the block Wired CIO controls${n ? `, named for ${G.nameOf(picked)}` : ""}.`)}
         ${blk(!!o.sender, "4. Sender", o.sender ? "Who it comes from, how they introduce themselves (first sentence only) and their voice." : "Skipped: From is set to As is, so the starting prompt's sender stands.")}
-        ${blk(!!o.touch, `5. Touchpoint${o.touch ? ` · ${G.TOUCH_LABELS[o.touch]}` : ""}`, o.touch ? G.TOUCHES[o.touch].replace("Touchpoint: ", "") : "Skipped: Touchpoint is As is, so the starting prompt's wording about earlier outreach stands.")}
+        ${blk(!!o.touch, `5. Touchpoint${o.touch ? ` · ${G.TOUCH_LABELS[o.touch]}` : ""}`, o.touch ? G.TOUCHES[o.touch].replace("Touchpoint: ", "") : o.timing ? "As is: the email flow reads from the starting prompt whether this is a first email or a follow up after calls." : "Skipped: Touchpoint is As is, so the starting prompt's wording about earlier outreach stands.")}
         ${blk(!!G.timingLine(o), `6. Timing${o.timing ? ` · ${o.timing === "custom" ? "Custom" : G.TIMING_LABELS[o.timing]}` : ""}`, G.timingLine(o) ? G.timingLine(o).replace("Timing: ", "") : "Skipped: Timing is None.")}
         ${blk(n > 0, `7. ${n > 1 ? "The angles" : "The angle"}`, n > 1 ? `A numbered list of the ${n} picked areas, each with who it's for, what they deal with and where Wired CIO gets them.` : n ? "Who it's for, what they deal with, where Wired CIO gets them, one credibility line." : "Pick an angle to fill this.")}
         ${blk(n > 0, "8. Focus rule", (n > 1 ? "Lead with the one area that fits this person best, one other at most." : "Stay on this one area, list no other services.") + (n && !picked.some(G.isDynamicsAngle) ? " No Dynamics by name, since no Dynamics angle is picked; it says systems and platforms instead." : ""))}
@@ -3342,7 +3343,8 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
       </ol>
       <div class="gen-build-h">User prompt</div><ol class="gen-build">
         ${blk(n > 0, "1. Angle line", n ? `"Angle for this email: ${G.nameOf(picked)}." Rebuilt every time.` : "Appears once an angle is picked.")}
-        ${blk(userParts > 0, "2. Paragraphs", g.parts ? `${userParts} paragraph${userParts === 1 ? "" : "s"} you built in step 4, in your order.` : baseP ? `The starting prompt's user prompt as is (${userParts} paragraph${userParts === 1 ? "" : "s"}), including its merge fields like {{contact.first_name}}.` : "None: a blank prompt has only the angle line. Use step 4 to build one.")}
+        ${blk(n > 0 && !!(o.timing || o.touch), `2. Email flow${o.timing ? ` · ${o.timing === "custom" ? "Custom timing" : G.TIMING_LABELS[o.timing]}` : ""}${o.touch ? ` · ${G.TOUCH_LABELS[o.touch]} touch` : " · touch read from the starting prompt"}`, (o.timing || o.touch) ? `Written from your settings and the picked area${n > 1 ? "s" : ""}: 1) the greeting and intro, then ${o.timing ? "the timing as the reason for writing" : "why you're writing now"}; 2) one problem from ${n > 1 ? "whichever area fits" : "this area"} and how Wired CIO helps; 3) the closing question about ${n > 1 ? "either area" : "this area"}${o.timing && o.timing !== "custom" ? ` ${o.timing === "newYear" ? "for the new year" : o.timing === "newQuarter" ? "for the quarter ahead" : "as they plan next year"}` : ""}. Replaces the starting prompt's own Open with, second paragraph and End with lines${g.keepBase ? " (kept, since Keep every sentence is on)" : ""}.` : "Skipped: pick a Timing or a Touchpoint and the Generator writes the email's order for you.")}
+        ${blk(userParts > 0, "3. Paragraphs", g.parts ? `${userParts} paragraph${userParts === 1 ? "" : "s"} you built in step 4, in your order.` : baseP ? `The starting prompt's user prompt${(o.timing || o.touch) && !g.keepBase ? ", minus its flow lines and any pitch for another area" : n && !g.keepBase ? ", minus any pitch for another area" : " as is"} (${userParts} paragraph${userParts === 1 ? "" : "s"}), including its merge fields like {{contact.first_name}}.` : "None: a blank prompt has only the angle line. Use step 4 to build one.")}
       </ol>
       <div class="gen-build-h">Subject</div><ol class="gen-build">${blk(true, "Subject line", g.subject ? `Yours: "${g.subject}".` : baseP && baseP.subject ? `Kept from the starting prompt: "${baseP.subject}".` : "None set.")}</ol>
       <p class="muted small">Press Edit on the right to change the whole prompt, or go section by section.</p></div>`;
@@ -3404,8 +3406,67 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
   }
 
   // Step 4: build the user prompt from paragraphs of any prompt, word for word or edited.
+  // ----- Mock drafts: Claude stands in for Apollo's AI, writes sample emails from this prompt for
+  // made-up contacts, and each is scored against how the prompt was built. Nothing is saved or sent.
+  const mockKey = (o) => `${o.systemPrompt}\u0001${o.userPrompt}`;
+  function mockSender(settings, base) {
+    const fixed = { jack: "Jack", carly: "Carly", both: "Jack" }[settings.sender];
+    if (fixed) return fixed;
+    const m = /\b(Jack|Carly)\b/.exec(`${(base && base.userPrompt) || ""} ${(base && base.systemPrompt) || ""}`);
+    return m ? m[1] : ((S.actor && S.actor.name) || "Jack").split(/\s+/)[0];
+  }
+  function mockHtml(built, out, shown) {
+    const m = S.gen.mock;
+    const base = shown && shown.base;
+    const head = `<div class="gen-mock-head"><b>Test with mock drafts</b><span class="muted small">Claude writes sample emails from this prompt the way Apollo's AI would, for made-up contacts, and scores each one against how the prompt was built. Nothing is saved or sent.</span></div>`;
+    const btns = `<div class="row-gap"><button class="btn sm" data-act="gen-mock" ${m && m.running ? "disabled" : ""}>${m && m.running ? `Writing ${m.done}/${m.total}…` : m && m.results.length ? "Write new mock drafts" : "Write 3 mock drafts"}</button>${base ? `<button class="btn sm ghost" data-act="gen-mock-base" ${m && m.running ? "disabled" : ""} title="Same contacts and the same checks, from the starting prompt as it is in Apollo">Compare with the starting prompt</button>` : ""}${m && m.results.length && !m.running ? `<button class="link small" data-act="gen-mock-clear">Clear</button>` : ""}</div>`;
+    if (!m || (!m.results.length && !m.running && !m.error)) return `<div class="gen-mock">${head}${btns}</div>`;
+    const stale = m.key && m.key !== mockKey(out) ? `<div class="gen-ov-note small">The prompt changed since these were written. Write new mock drafts to test this version.</div>` : "";
+    const groups = [["generated", "This version"], ["base", "Starting prompt as is"]].map(([k, label]) => {
+      const rs = m.results.filter((r) => r.which === k);
+      if (!rs.length) return "";
+      const scored = rs.filter((r) => r.score);
+      const avg = scored.length ? Math.round((scored.reduce((a, r) => a + r.score.rating, 0) / scored.length) * 10) / 10 : null;
+      return `<div class="gen-mock-group"><div class="gen-mock-gh"><b>${esc(label)}</b>${avg !== null ? `<span class="gen-mock-avg ${avg >= 9 ? "good" : avg >= 7 ? "ok" : "low"}">${avg}/10 average</span>` : ""}</div>
+        ${rs.map((r) => `<details class="gen-mock-card" ${r.score && r.score.rating < 9 ? "open" : ""}><summary><span>${esc(r.contact.first_name)} · ${esc(r.contact.title)}, ${esc(r.contact.company)}</span>${r.score ? `<span class="gen-mock-r ${r.score.rating >= 9 ? "good" : r.score.rating >= 7 ? "ok" : "low"}">${r.score.rating}/10 · ${r.score.words} words</span>` : r.error ? `<span class="gen-mock-r low">Couldn't write</span>` : ""}</summary>
+          ${r.error ? `<p class="small">${esc(r.error)}</p>` : `<ul class="gen-mock-checks">${r.score.checks.map((c) => `<li class="${c.ok ? "ok" : "no"}">${c.ok ? "✓" : "✗"} ${esc(c.label)}${c.detail && !c.ok ? ` <span class="muted">(${esc(c.detail)})</span>` : ""}</li>`).join("")}</ul><pre class="prm-pre gen-mock-email">${esc(r.email)}</pre>`}</details>`).join("")}</div>`;
+    }).join("");
+    return `<div class="gen-mock">${head}${btns}${m.error ? `<div class="gen-ov-note small">${esc(m.error)}</div>` : ""}${stale}${groups}</div>`;
+  }
+  async function runMock(which) {
+    const cur = genOut(curView() === "B" ? "B" : "A");
+    if (!cur.out) return;
+    const sample = window.claude && window.claude.use ? await window.claude.use("sample") : null;
+    const prev = S.gen.mock && S.gen.mock.key === mockKey(cur.out) ? S.gen.mock.results.filter((r) => r.which !== which) : [];
+    if (!sample) { S.gen.mock = { results: prev, error: "Mock drafts need Claude, which this view doesn't have. Open Sequence Control in claude.ai." }; render(); return; }
+    const prompt = which === "base" ? { systemPrompt: (cur.base && cur.base.systemPrompt) || "", userPrompt: (cur.base && cur.base.userPrompt) || "" } : cur.out;
+    const scoreAgainst = which === "base" ? { ...cur.built, systemPrompt: prompt.systemPrompt, userPrompt: prompt.userPrompt } : cur.built;
+    const sender = mockSender(cur.settings, cur.base);
+    const contacts = G.MOCK_CONTACTS;
+    S.gen.mock = { running: true, done: 0, total: contacts.length, results: prev, key: mockKey(cur.out) };
+    render();
+    for (const c of contacts) {
+      let email = "", error = "";
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try { const r = await sample(G.mockRequest(prompt, c, sender), { modelTier: "default", cache: false }); email = String((r && r.text) || "").trim(); error = ""; break; }
+        catch (e) { error = (e && e.code === "not_granted") ? "Claude access isn't allowed for this page. Allow it from the artifact's Permissions menu." : (e && e.message) || "Claude didn't answer."; if (!(e && e.code === "rate_limited")) break; await new Promise((r) => setTimeout(r, 4000)); }
+      }
+      S.gen.mock.results.push({ which, contact: c, email, error: email ? "" : error || "Claude returned nothing.", score: email ? G.scoreDraft(email, scoreAgainst, cur.settings, c, sender) : null });
+      S.gen.mock.done++;
+      render();
+      if (error && /not allowed|isn't allowed/.test(error)) break;
+    }
+    S.gen.mock.running = false;
+    render();
+  }
   /** Focus check: what was taken out so the email stays on the picked area, and a switch to keep everything. */
   function focusCheckHtml(built) {
+    const f = built.focus;
+    const lim = (l) => (l.min ? `${l.min} to ${l.max}` : `up to ${l.max}`) + " words";
+    const clash = f && f.limitClash ? `<div class="gen-focus gen-ov-note small"><b>Word limits disagree:</b> the starting prompt's system prompt says ${esc(lim(f.limitClash.system))} and its user prompt says ${esc(lim(f.limitClash.user))}, so Apollo's AI has to guess. Set Length under Tune and both follow it.</div>` : "";
+    return clash + focusCheckBody(built);
+  }
+  function focusCheckBody(built) {
     const f = built.focus;
     if (!f || !f.areas) return "";
     const where = f.areas.map((k) => G.AREA_LABELS[k] || k).join(", ");
@@ -3508,6 +3569,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
     ["v37", "Dec 8, 2026", ["Generator: How it closes is a choice under Tune: Open statement, Statement + question, Question (the default), Soft offer, or Propose a call. The rules panel shows the exact wording each one adds.", "Generator: Length is defined in words. Short is 50 to 70 words in two short paragraphs, Standard is 70 to 90 words in three, and both replace any word count the starting prompt sets. As is keeps the starting prompt's own limit and shows it, read from the prompt itself."]],
     ["v36", "Dec 8, 2026", ["Generator: Copy system prompt and Copy full user prompt buttons on the generated version, alongside Copy all.", "Generator: the generated version now shows read only. Edit opens edit mode: the subject and system prompt as text, and the user prompt by paragraph (edit, swap, remove, add) or as one block. Hand edits are what Copy and Save as draft use, and what the Generation audit records. Changing the angle or Tune doesn't overwrite them; Rebuild from settings drops them."]],
     ["v35", "Dec 8, 2026", ["Generator: a Generation audit under the Generator. Every time a version is saved as a draft or copied, an entry is kept with the date and time, who made it, what it was aimed at (each angle and its wording at the time), the starting prompt, the Tune settings, the subject, and the exact system and user prompts. Filter by what it was aimed at. Entries can't be edited or deleted."]],
+    ["v69", "Dec 21, 2026", ["Generator: Timing and Touchpoint now build the email's whole flow, for any area you aim at. With New year it opens by acknowledging the year wrapping up and the new one starting as the reason you're writing (getting back in touch, or introducing yourself on a first email), the second paragraph takes one problem from the area that fits the person and how Wired CIO helps, and it closes by asking whether that area is something they're looking at for the new year. The starting prompt's own Open with, second paragraph and End with lines step aside; who you are, the merge fields and its rules stay. How it's built shows the flow.", "Test with mock drafts: Claude writes three sample emails from the generated prompt the way Apollo's AI would, for made-up contacts, and scores each one against how the prompt was built (greeting, intro, timing, the area, nothing off-area, the closing question, word count, dashes, banned words, no signature, no links), with a rating out of 10. Compare with the starting prompt runs the same contacts and checks on the prompt as it is in Apollo. Nothing is saved or sent.", "The Focus check now warns when the starting prompt's system and user prompts set different word limits, and Length overrides both.", "Closing questions no longer assume what the person uses today, a value line never becomes a list of three, and with two angles the email stays on one."]],
     ["v68", "Dec 18, 2026", ["Follow-ups: the Transcript box now sits at the top of the draft, with Open recording beside it. Open the recording, copy its transcript, paste it in, and the follow-up is written from it right away, no button needed. A pasted transcript is used ahead of anything pulled from Trellus. Pasted notes wait for Draft.", "Follow-ups: sort by call date. Click the Call column header to flip between newest first and oldest first, or use Sort next to List and Board, which works in both. Your choice is remembered."]],
     ["v67", "Dec 18, 2026", ["Generator: aiming at an area now builds the whole prompt for that area. A Topic block leads the system prompt, the user prompt opens with who it's for, the problem to assume, the value and the question for that area, and sentences of the starting prompt that pitch a different area come out. Its voice, format, rules and merge fields stay. A fixed template's copy-word-for-word instructions come out too, so Apollo's AI writes fresh for the area.", "A Focus check on the generated version lists every sentence taken out, with Keep every sentence of the starting prompt to put them back.", "Licensing review and CSP are kept apart: a licensing review version drops billing and reseller pitch, a CSP version keeps it. Microsoft partner stays the one-partner story, and Ongoing support, Dynamics and each area read as plain topics.", "New year is now the reason for reaching out, tied to each area's own value, still never a deadline or pressure. First touch introduces you and Wired CIO in the first sentence.", "One draft per angle: with several angles picked, save one separate draft for each, every one fully aimed at its own area with the same settings."]],
     ["v66", "Dec 17, 2026", ["Follow-ups are written as the rep who made the call: Jack's calls as Jack, Carly's as Carly. When Apollo leaves the caller's name blank, it's read from the call's rep, so a call never falls back to whoever is signed in. The draft shows \"Written as Carly, who made this call\". A call with no rep, like a pasted Trellus link, has a pick for who it's from.", "When it's someone else's call, the draft says Create Outlook draft saves it in your own Outlook, and Copy body sends it from theirs.", "Fixed: Draft could fail with \"Claude didn't return a draft\". Since v62, pulling a call's transcript also started Claude reading its dates and details, and two Claude calls at once get refused. Claude calls now take turns, a draft goes first, and a busy refusal is tried once more."]],
@@ -3774,6 +3836,9 @@ ${["START-HERE.md", ...zipFiles(id).map((f) => f.name)].map((n) => `- ${n}`).joi
       case "gen-angle": { const ids = S.gen.angleIds; S.gen.angleIds = ids.includes(t.dataset.id) ? ids.filter((x) => x !== t.dataset.id) : ids.concat(t.dataset.id); break; }
       case "gen-angles-clear": S.gen.angleIds = []; break;
       case "gen-keep-base": S.gen.keepBase = !!t.checked; break;
+      case "gen-mock": void runMock("generated"); return;
+      case "gen-mock-base": void runMock("base"); return;
+      case "gen-mock-clear": S.gen.mock = null; break;
       case "gen-build-on": S.gen.parts = null; ensureParts(); break;
       case "gen-build-off": S.gen.parts = null; S.gen.editPart = -1; S.gen.swapPart = -1; break;
       case "gen-opart-edit": { ensureParts(); const i = Number(t.dataset.i); S.gen.editPart = S.gen.editPart === i ? -1 : i; S.gen.swapPart = -1; break; }

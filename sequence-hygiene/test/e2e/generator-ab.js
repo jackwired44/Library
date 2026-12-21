@@ -83,7 +83,16 @@ const mock = () => {
   }) };
   const user = { id: async () => "u1" };
   const downloads = { save: async (r) => { window.__downloads.push(r); return {}; } };
-  window.claude = { use: async (n) => ({ mcp, db, user, downloads }[n] || null) };
+  // Fake Claude for mock drafts: follows the new-year flow only when the prompt asks for it.
+  const sample = async (input) => {
+    window.__mockAsks = (window.__mockAsks || 0) + 1;
+    const first = (/=== USER PROMPT ===[\s\S]*?Hi (\w+)/.exec(input) || /Name: (\w+)/.exec(input) || [, "there"])[1];
+    const ny = /year is wrapping up/.test(input);
+    return { text: ny
+      ? `Hi ${first},\n\nIt's Jack from Wired CIO, getting back in touch after trying you by phone. The year is wrapping up and a new one is starting, so I wanted to get back in touch now.\n\nFor a team like yours, month end can drag on across separate tools. Business Central puts finance and inventory in one system, set up around how your team works.\n\nIs a new ERP like Business Central something you're looking at for the new year?`
+      : `Hi ${first},\n\nJack from Wired CIO here. We help companies with Microsoft 365 licensing.\n\nWorth a call.\n\nBest,\nJack` };
+  };
+  window.claude = { use: async (n) => ({ mcp, db, user, downloads, sample }[n] || null) };
 };
 (async () => {
   const b = await chromium.launch();
@@ -132,7 +141,7 @@ const mock = () => {
   // New year intro, one separate draft per angle.
   await pg.click("button[data-act='gen-opt'][data-k='timing'][data-v='newYear']");
   await pg.click("button[data-act='gen-opt'][data-k='touch'][data-v='first']");
-  ok(await pg.isVisible(".gen-out pre:has-text('the new year is the reason you are reaching out now')") && await pg.isVisible(".gen-out pre:has-text('Introduce yourself and Wired CIO plainly')") && await pg.isVisible(".gen-out pre:has-text('Tie the new year to Business Central / ERP')"), "new year intro: the year is the reason, you introduce yourself, and the year ties to the area");
+  ok(await pg.isVisible(".gen-out pre:has-text('that is the reason for writing now')") && await pg.isVisible(".gen-out pre:has-text('Introduce yourself and Wired CIO plainly')") && await pg.isVisible(".gen-out pre:has-text('Write the email in this order.')") && await pg.isVisible(".gen-out pre:has-text('the year is wrapping up and a new one is starting')") && await pg.isVisible(".gen-out pre:has-text('something they are looking at for the new year')"), "new year intro: the email flow opens on the year closing, introduces you, and asks about the area for the new year");
   await pg.click("button.gen-angle:has-text('Dynamics 365 Sales / CRM')");
   await pg.waitForSelector("button[data-act='gen-save-each']:has-text('One draft per angle (2)')");
   await pg.click("button[data-act='gen-save-each']");
@@ -143,6 +152,19 @@ const mock = () => {
   await pg.click("button.gen-angle:has-text('Dynamics 365 Sales / CRM')");
   await pg.click("button[data-act='gen-opt'][data-k='touch'][data-v='']");
   await pg.click("button[data-act='gen-opt'][data-k='timing'][data-v='']");
+  // Mock drafts: written from this version for three made-up contacts, scored, and compared with the starting prompt.
+  await pg.click("button[data-act='gen-opt'][data-k='timing'][data-v='newYear']");
+  await pg.click("button[data-act='gen-mock']");
+  await pg.waitForSelector(".gen-mock-group:has-text('This version') .gen-mock-avg", { timeout: 10000 });
+  ok(await pg.locator(".gen-mock-group:has-text('This version') .gen-mock-card").count() === 3 && /\d+(\.\d)?\/10 average/.test(await pg.locator(".gen-mock-group:has-text('This version') .gen-mock-avg").innerText()), "mock drafts: three made-up contacts, each written and rated");
+  ok(await pg.locator(".gen-mock-card:has-text('Dana') li.ok:has-text('Brings in the new year')").count() === 1, "each draft is checked against how the prompt was built (the new year)");
+  await pg.click("button[data-act='gen-mock-base']");
+  await pg.waitForSelector(".gen-mock-group:has-text('Starting prompt as is') .gen-mock-avg", { timeout: 10000 });
+  const avgs = await pg.$$eval(".gen-mock-avg", (els) => els.map((e) => parseFloat(e.textContent)));
+  ok(avgs.length === 2 && avgs[0] > avgs[1] && await pg.locator(".gen-mock-group:has-text('Starting prompt as is') li.no:has-text('Brings in the new year')").count() > 0, "compare: the starting prompt as is scores lower and shows what it misses " + avgs.join(" vs "));
+  await pg.click("button[data-act='gen-opt'][data-k='timing'][data-v='']");
+  ok(await pg.isVisible(".gen-mock:has-text('The prompt changed since these were written')"), "changing a setting marks the mock drafts as out of date");
+  await pg.click("button[data-act='gen-mock-clear']");
   ok(!(await pg.isVisible(".gen-rules-b")), "How it's built and the rules starts collapsed");
   ok(await pg.locator("#gen-extra").count() === 0 && !(await pg.isVisible("text=Anything else for the AI")), "Anything else for the AI is gone");
   ok(!(await pg.isVisible("#gen-subject")) && await pg.isVisible(".gen-subj-d summary:has-text('keeps \"Hello A\"')"), "subject is collapsed and says what it keeps");

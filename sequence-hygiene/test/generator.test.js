@@ -256,3 +256,19 @@ test("focus: a custom angle is placed by its own words", () => {
   assert.ok(!out.userPrompt.includes("Dynamics 365 for growing"));
   assert.ok(out.userPrompt.includes("Backups get tested monthly."));
 });
+
+test("mock drafts: merge fields fill, and the score catches an email that ignores the build", () => {
+  const c = G.MOCK_CONTACTS[0];
+  assert.equal(G.fillMerge("Hi {{contact.first_name}} at {{account.name}}{{#if contact.title}}, {{contact.title}}{{#endif}}{{#if nope}}X{{#endif}}", c), "Hi Dana at Acme Distributing, Controller");
+  assert.ok(G.mockRequest({ systemPrompt: "Be brief.", userPrompt: "Hi {{contact.first_name}}" }, c).includes("=== USER PROMPT ===\nHi Dana"));
+  const bc = G.DEFAULT_ANGLES.find((a) => a.id === "bc");
+  const o = { timing: "newYear", length: "standard" };
+  const built = G.generate({ userPrompt: "Write to {{contact.first_name}}." }, bc, o);
+  const good = "Hi Dana,\n\nIt's Jack from Wired CIO. The year is wrapping up and a new one is starting, so I wanted to get back in touch with you now about how your team closes the month.\n\nFor a wholesale controller, month end can drag on across separate tools. Business Central puts finance and inventory in one system, set up around how your team already works.\n\nIs a new ERP like Business Central something you're looking at for the new year?";
+  const g = G.scoreDraft(good, built, o, c, "Jack");
+  assert.equal(g.rating, 10, JSON.stringify(g.checks.filter((x) => !x.ok)));
+  const bad = "Hi Dana,\n\nJack from Wired CIO here. We help companies get more from Microsoft 365 licensing and Azure.\n\nWorth a call sometime.\n\nBest,\nJack";
+  const b = G.scoreDraft(bad, built, o, c, "Jack");
+  assert.ok(b.rating < 6, String(b.rating));
+  for (const l of ["Brings in the new year", "Speaks to the picked area", "Pitches nothing outside it", "Ends with one question", "No signature or sign-off"]) assert.ok(b.checks.some((x) => x.label === l && !x.ok), l);
+});
