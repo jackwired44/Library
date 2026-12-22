@@ -1571,7 +1571,79 @@
     const db2 = el.querySelector(".drawer-body"); if (db2) db2.scrollTop = dscroll;
     // The page header stays on top while scrolling; panels that stick sit right under it.
     const pb = document.querySelector(".pagebar"); if (pb) document.documentElement.style.setProperty("--pagebar-h", `${pb.offsetHeight}px`);
+    layoutPass(el);
   }
+  // ---------- Layout: fold any section, resize any box, drag the Generator's split. Remembered per browser. ----------
+  const UI_KEY = "sh-layout-v1";
+  const UI = (() => { try { const x = JSON.parse(localStorage.getItem(UI_KEY) || "{}"); return { fold: x.fold || {}, h: x.h || {}, split: x.split || 0 }; } catch { return { fold: {}, h: {}, split: 0 }; } })();
+  const saveUI = () => { try { localStorage.setItem(UI_KEY, JSON.stringify(UI)); } catch { /* layout is a convenience; nothing breaks without it */ } };
+  const keyText = (n) => (n ? n.textContent.replace(/\s+/g, " ").trim().slice(0, 60) : "");
+  const foldBtn = (key, folded, label) => `<button type="button" class="ui-fold" data-fold="${esc(key)}" aria-expanded="${!folded}" title="${folded ? "Show" : "Hide"} ${esc(label)}">${folded ? "▸" : "▾"}</button>`;
+  /** After each render: fold buttons on sections, saved box sizes, and the Generator's split. */
+  function layoutPass(root) {
+    const view = S.view;
+    const mark = (box, head, key, label) => {
+      if (!box || !head || box.dataset.foldKey) return;
+      box.dataset.foldKey = key; head.classList.add("ui-fold-head");
+      head.insertAdjacentHTML("afterbegin", foldBtn(key, !!UI.fold[key], label));
+      box.classList.toggle("ui-folded", !!UI.fold[key]);
+    };
+    // Cards with a heading (not the Generator's output, whose header stays pinned).
+    root.querySelectorAll(".content section.card:not(.gen-out)").forEach((c) => {
+      const head = c.querySelector(":scope > .card-head") || c.querySelector(":scope > .gen-out-head") || c.querySelector(":scope > h2, :scope > h3");
+      if (head) mark(c, head, `${view}:card:${keyText(head.querySelector("h2, h3") || head)}`, keyText(head.querySelector("h2, h3") || head));
+    });
+    // Generator setup steps, and every prompt field.
+    root.querySelectorAll(".gen-setup .gen-step").forEach((st) => {
+      const h = st.querySelector(".gen-step-h") || st.querySelector("h3");
+      if (h) mark(st, h, `${view}:step:${keyText(st.querySelector("h3"))}`, keyText(st.querySelector("h3")));
+    });
+    root.querySelectorAll(".gen-field").forEach((f) => {
+      const h = f.querySelector(".gen-field-h"); if (!h) return;
+      const where = f.closest(".gen-seq-step") ? `seq${S.gen.seqAt}` : "out";
+      mark(f, h, `${view}:field:${where}:${keyText(h.firstChild && h.firstChild.nodeType === 3 ? { textContent: h.firstChild.textContent } : h)}`, "this box");
+    });
+    // Resizable boxes keep the size you gave them.
+    root.querySelectorAll(".content .prm-pre, .content textarea.input").forEach((b, i) => {
+      const f = b.closest(".gen-field, .field, .prm-block, .card");
+      const k = `${view}:box:${keyText(f && (f.querySelector(".gen-field-h, span, h3, h2") || f)) || i}`;
+      b.dataset.rk = k; b.classList.add("ui-resize");
+      if (UI.h[k]) b.style.height = `${UI.h[k]}px`;
+    });
+    // The Generator's two columns: a handle between them, dragged to give either side more room.
+    const shell = root.querySelector(".gen-shell");
+    if (shell && !shell.querySelector(":scope > .gen-split")) {
+      const left = shell.querySelector(":scope > .gen-setup");
+      if (left) { left.insertAdjacentHTML("afterend", `<div class="gen-split" role="separator" aria-orientation="vertical" tabindex="0" title="Drag to resize. Double click to reset."></div>`); }
+      if (UI.split) shell.style.setProperty("--gen-left", `${UI.split}px`);
+    }
+  }
+  document.addEventListener("click", (ev) => {
+    const b = ev.target.closest(".ui-fold"); if (!b) return;
+    ev.preventDefault(); ev.stopPropagation();
+    const k = b.dataset.fold, box = b.closest("[data-fold-key]"); if (!box) return;
+    const now = !UI.fold[k]; if (now) UI.fold[k] = true; else delete UI.fold[k]; saveUI();
+    box.classList.toggle("ui-folded", now); b.textContent = now ? "▸" : "▾"; b.setAttribute("aria-expanded", String(!now)); b.title = `${now ? "Show" : "Hide"} ${b.title.replace(/^(Show|Hide) /, "")}`;
+  }, true);
+  document.addEventListener("pointerup", () => {
+    let changed = false;
+    document.querySelectorAll(".ui-resize[data-rk]").forEach((b) => { const h = parseInt(b.style.height, 10); if (h && UI.h[b.dataset.rk] !== h) { UI.h[b.dataset.rk] = h; changed = true; } });
+    if (changed) saveUI();
+  });
+  document.addEventListener("pointerdown", (ev) => {
+    const sp = ev.target.closest(".gen-split"); if (!sp) return;
+    ev.preventDefault();
+    const shell = sp.closest(".gen-shell"), x0 = shell.getBoundingClientRect().left;
+    const move = (e) => { const w = Math.max(280, Math.min(e.clientX - x0, shell.clientWidth - 420)); UI.split = Math.round(w); shell.style.setProperty("--gen-left", `${UI.split}px`); };
+    const up = () => { document.removeEventListener("pointermove", move); document.removeEventListener("pointerup", up); saveUI(); };
+    document.addEventListener("pointermove", move); document.addEventListener("pointerup", up);
+  });
+  document.addEventListener("dblclick", (ev) => { const sp = ev.target.closest(".gen-split"); if (!sp) return; UI.split = 0; saveUI(); sp.closest(".gen-shell").style.removeProperty("--gen-left"); });
+  document.addEventListener("keydown", (ev) => {
+    const sp = ev.target.closest && ev.target.closest(".gen-split"); if (!sp || !["ArrowLeft", "ArrowRight"].includes(ev.key)) return;
+    const shell = sp.closest(".gen-shell"), cur = UI.split || shell.querySelector(".gen-setup").getBoundingClientRect().width;
+    UI.split = Math.max(280, Math.min(cur + (ev.key === "ArrowRight" ? 40 : -40), shell.clientWidth - 420)); shell.style.setProperty("--gen-left", `${UI.split}px`); saveUI(); ev.preventDefault();
+  });
   // ----- Follow-ups (Call Follow-ups, built from followups/ into followups.bundle.js) -----
   let cfuHost = null;
   function viewFollowups() {
@@ -3639,7 +3711,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
         ${k > 0 && v === "A" ? seqSetHtml(x, final) : ""}
         <p class="muted small">${note}</p>
         <div class="row-gap">${canEdit ? `<button class="btn sm ghost" data-act="gen-seq-edit">${g.seqEdit ? "Done editing" : `Edit ${v === "A" ? "this step" : `version ${v}`}`}</button>` : ""}${edited ? `<button class="btn sm ghost" data-act="gen-seq-reset">${vv ? `Rebuild ${v} from A` : "Rebuild from the first email"}</button>` : ""}${k > 1 && v === "A" ? `<button class="btn sm ghost" data-act="gen-seq-move" data-dir="-1" title="Move this step one earlier">Move earlier</button>` : ""}${k > 0 && k < n - 1 && v === "A" ? `<button class="btn sm ghost" data-act="gen-seq-move" data-dir="1" title="Move this step one later">Move later</button>` : ""}${n > 2 && k > 0 && v === "A" ? `<button class="btn sm ghost" data-act="gen-seq-del">Remove this step</button>` : ""}</div>
-        ${vv ? benchHtml(G.benchmarkVariant(cur.out, out, vv.delivery), `Version ${v} benchmarks`) : benchHtml(G.benchmarkSequence(all.map((y) => y.out.userPrompt), ""), "Sequence benchmarks")}
+        ${vv ? benchHtml(G.benchmarkVariant(cur.out, out, vv.delivery), `Version ${v} benchmarks`) : benchHtml(G.benchmarkSequence(all.map((y) => y.out.userPrompt), "", all.map((y) => ({ touch: y.touch, cta: (y.step && y.step.set && y.step.set.cta) || (y.touch === "first" ? S.gen.cta : "") }))), "Sequence benchmarks")}
         ${checkHtml(out)}
         ${field("userPrompt", "User prompt")}
         ${field("systemPrompt", "System prompt")}
@@ -3761,7 +3833,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
     ["v37", "Dec 8, 2026", ["Generator: How it closes is a choice under Tune: Open statement, Statement + question, Question (the default), Soft offer, or Propose a call. The rules panel shows the exact wording each one adds.", "Generator: Length is defined in words. Short is 50 to 70 words in two short paragraphs, Standard is 70 to 90 words in three, and both replace any word count the starting prompt sets. As is keeps the starting prompt's own limit and shows it, read from the prompt itself."]],
     ["v36", "Dec 8, 2026", ["Generator: Copy system prompt and Copy full user prompt buttons on the generated version, alongside Copy all.", "Generator: the generated version now shows read only. Edit opens edit mode: the subject and system prompt as text, and the user prompt by paragraph (edit, swap, remove, add) or as one block. Hand edits are what Copy and Save as draft use, and what the Generation audit records. Changing the angle or Tune doesn't overwrite them; Rebuild from settings drops them."]],
     ["v35", "Dec 8, 2026", ["Generator: a Generation audit under the Generator. Every time a version is saved as a draft or copied, an entry is kept with the date and time, who made it, what it was aimed at (each angle and its wording at the time), the starting prompt, the Tune settings, the subject, and the exact system and user prompts. Filter by what it was aimed at. Entries can't be edited or deleted."]],
-    ["v74", "Dec 22, 2026", ["Sequence Generator: every step can have A/B/C tests. A is the step as built. + B test and + C test make versions with the same outline (format, merge fields, rules, area, touch and timing) delivered another way: Observation first, Short and direct, Value first, Similar companies or Personal note. Each changes the same few spots, a Delivery line in the system prompt, a delivery sentence after the opening, how the Mention line, assumption and close are phrased, and writing rule (4), and keeps at least 75% of A (checked on every version, 87% to 97% across every starting prompt).", "Tone for the persona: Warm and friendly, Direct and brief, Consultative, Casual peer, Polished and formal or Technical and specific, per step and per version. It is one Tone line in the system prompt that replaces the voice set above it.", "Copy for Apollo lists each step's B and C under it, to paste in as that step's A/B variants. Save sequence saves every version, and they come back when the sequence is reopened."]],
+    ["v74", "Dec 22, 2026", ["Sequence benchmarks check each step against its own Close and Touch: a step set to end on a statement, soft offer or call is checked for that, not for a question, and a step set to Close out is checked as one wherever it sits.", "Sequence Generator: every step can have A/B/C tests. A is the step as built. + B test and + C test make versions with the same outline (format, merge fields, rules, area, touch and timing) delivered another way: Observation first, Short and direct, Value first, Similar companies or Personal note. Each changes the same few spots, a Delivery line in the system prompt, a delivery sentence after the opening, how the Mention line, assumption and close are phrased, and writing rule (4), and keeps at least 75% of A (checked on every version, 87% to 97% across every starting prompt).", "Tone for the persona: Warm and friendly, Direct and brief, Consultative, Casual peer, Polished and formal or Technical and specific, per step and per version. It is one Tone line in the system prompt that replaces the voice set above it.", "Copy for Apollo lists each step's B and C under it, to paste in as that step's A/B variants. Save sequence saves every version, and they come back when the sequence is reopened."]],
     ["v73", "Dec 22, 2026", ["Sequence Generator: every step has its own settings. Aimed at takes one or more areas as chips you add and remove (an area the first email already covers narrows the step to it; a new one leads the step and ties back). From (and so the voice), Touch, Timing, Length and Close can each be changed per step, or left as the first email's. Use the first email's settings puts a step back.", "Steps can be moved earlier or later, and a sequence can run as long as you like, for example a 12 step campaign across different service areas. Later steps vary how they open so no two in a row start the same way.", "A step's settings and areas are saved with its draft and come back when the sequence is opened from the Prompt library."]],
     ["v72", "Dec 22, 2026", ["The Generator is now the Sequence Generator. Build the first email, then Make it a sequence: the follow ups and the close out are built from it as tabs on the right, each with its own touchpoint. Every step keeps the first email's format. A follow up opens with \"not sure if you saw my last email\" (later \"tried you a couple of times\"), says it follows the earlier emails, makes a new point and asks a new question. The close out says you don't want to be a pest, keeps it brief, ends on a statement with no question, and its rules say so.", "Each step can take its own angle (for example licensing on step 3), which ties back to the first email's area, plus an optional line on what that email says. Add or remove steps and edit any step by hand. Copy for Apollo lists every step with a System prompt and a User prompt button, each copied on its own and ticked once done. Save sequence saves every step as a draft, in order. Nothing is sent to Apollo.", "Benchmarks on every build: what the prompt must include (same paragraphs, merge fields and rules, one focus sentence naming the area, nothing pitching another area, timing and touchpoint in their own lines, the sender, no banned words or dashes, the close) and, for a sequence, what connects the steps. 22,800 single-email builds and 1,520 sequences pass them all (npm test runs scripts/benchmark.js).", "The Generator scrolls with the page. Only the output's title and actions stay in view, and the prompts come before the checks.", "Prompt library and Generator work together. Saving stays in the Generator and says where it was filed, with Open in Prompt library. A saved sequence shows in the library as one group, step by step. Any draft or saved sequence has Open in Sequence Generator, which brings back its angle, settings and every step; Save changes then updates those same drafts (Save as new keeps them and adds new ones). Changing an angle or setting rebuilds from where it started. Steps removed from a saved sequence are archived, never deleted. Live prompts have Open in Sequence Generator too.", "New year timing always reads going into the new year, in the user and system prompts of every step, because a sequence sends over several weeks. Older wording (the year wrapping up, a new one starting) is rewritten when a prompt is opened or built on.", "Each later step's system prompt gets its own touchpoint line, even when the first email's has none, and names the step's own angle. The close out's system prompt ends on a statement with no question."]],
     ["v71", "Dec 21, 2026", ["Generator: the user prompt keeps your format exactly. Every paragraph stays in its order, with the merge fields, rules and output line untouched, and there is no angle line or added paragraph on a live Wired CIO prompt. Aiming at an area rewrites only the wording that names it: the focus sentence, the end of your Mention line, the second paragraph's assumption, and the End with question, written the way your live sequences word them.", "Timing goes into those same lines. With New year, the focus sentence ends going into the new year, the Mention line says that with the year wrapping up and a new one starting you thought it was worth following up again, and the closing question asks about the area going into the new year.", "A Touchpoint rewords your sentence about the call attempts and names whoever is sending. Leftover angle lines from older versions are cleaned out of a saved draft used as a starting prompt."]],

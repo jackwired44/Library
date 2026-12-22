@@ -973,3 +973,19 @@ h2 .info, h3 .info { font-size: 10px; }
 .gen-seq-var { display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--line); border-radius: var(--r); padding: 8px 12px; }
 .gen-seq-var-row { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 12px; }
 .gen-seq-var-row .field { min-width: 220px; }
+/* Layout: fold any section, resize any box, drag the Generator's split. */
+.ui-fold { flex: none; display: inline-grid; place-items: center; width: 22px; height: 22px; margin-right: 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink-2); font-size: 11px; line-height: 1; cursor: pointer; vertical-align: middle; }
+.ui-fold:hover { border-color: var(--accent, #0C4651); color: var(--ink); }
+.ui-fold-head { display: flex; align-items: center; }
+.ui-folded > :not(.ui-fold-head):not(:has(> .ui-fold-head)) { display: none !important; }
+.gen-step.ui-folded > .grow > :not(.ui-fold-head) { display: none !important; }
+.gen-step.ui-folded > .gen-n { opacity: .6; }
+.gen-field.ui-folded > :not(.ui-fold-head) { display: none !important; }
+.ui-resize { resize: vertical; overflow: auto !important; min-height: 60px; }
+.gen-read .prm-pre.ui-resize { max-height: none; }
+.gen-shell { grid-template-columns: minmax(280px, var(--gen-left, 5fr)) 10px minmax(0, 7fr); column-gap: 6px; }
+.gen-split { align-self: stretch; cursor: col-resize; border-radius: 6px; position: relative; min-height: 200px; }
+.gen-split::after { content: ""; position: absolute; top: 12px; bottom: 12px; left: 4px; width: 2px; border-radius: 2px; background: var(--line); }
+.gen-split:hover::after, .gen-split:focus-visible::after { background: #2CC295; }
+.gen-shell:has(> .gen-setup.ui-folded) { grid-template-columns: minmax(200px, 260px) 10px minmax(0, 1fr); }
+@media (max-width: 1100px) { .gen-shell { grid-template-columns: 1fr; } .gen-split { display: none; } }

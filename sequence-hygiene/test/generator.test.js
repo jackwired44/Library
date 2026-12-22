@@ -412,3 +412,17 @@ test("A/B/C tests: every delivery keeps at least 75% of A, changes it in at leas
   assert.match(t, /^Tone: direct and brief[^\n]*This replaces any tone or voice described above\.\n### End of focus$/m);
   assert.equal(G.applyTone(t, "peer").match(/^Tone:/gm).length, 1);
 });
+
+test("sequence benchmarks check each step against its own Close and Touch, not its position", () => {
+  const SE = require("../src/promptSeeds.js").SEEDS;
+  const seed = SE.find((x) => /Wired Solutions Outbound/.test(x.sequence) && /Step 1/.test(x.step));
+  const A = (id) => G.DEFAULT_ANGLES.find((a) => a.id === id), as = [A("ms-partner")];
+  const f = G.generate(seed, as, {});
+  for (const cta of ["statement", "soft", "call", "question", "statementQuestion"]) {
+    const s2 = G.adjustStep("", G.followOn(f.userPrompt, { step: 2, angles: as }), { cta }).userPrompt;
+    const us = [f.userPrompt, s2, G.followOn(f.userPrompt, { step: 3, angles: as }), G.followOn(f.userPrompt, { step: 4, final: true, angles: as })];
+    assert.deepEqual(G.benchmarkSequence(us, "", [{}, { touch: "second", cta }, { touch: "third" }, { touch: "final" }]).filter((r) => !r.ok), [], cta);
+  }
+  const stillAsks = G.followOn(f.userPrompt, { step: 2, angles: as });
+  assert.ok(G.benchmarkSequence([f.userPrompt, stillAsks], "", [{}, { touch: "second", cta: "statement" }]).some((r) => !r.ok && r.id === "close"), "a statement close that still asks is flagged");
+});

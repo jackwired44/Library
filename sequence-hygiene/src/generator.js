@@ -1034,23 +1034,26 @@
     return res;
   }
   /** Benchmarks for a whole sequence built from one first email: each step's own and how they connect. */
-  function benchmarkSequence(steps, area) {
+  /** meta[i] (optional) is that step's own { touch, cta }, so a step set to the close out, or to end on a
+   * statement, is checked against what was picked instead of its position. */
+  function benchmarkSequence(steps, area, meta) {
     const res = [];
     const add = (step, id, label, ok, why) => res.push({ step, id, label, ok: !!ok, why: ok ? "" : why || "" });
     const paras = (x) => String(x).split(/\n\s*\n/).filter((p) => p.trim()).length;
     const pick = (u, re) => (re.exec(u) || [""])[0];
     const n = steps.length;
     steps.forEach((u, i) => {
-      const s = i + 1, last = i === n - 1 && n > 1;
+      const m = (meta && meta[i]) || {};
+      const s = i + 1, last = m.touch ? m.touch === "final" : i === n - 1 && n > 1;
+      const asks = m.cta ? m.cta === "question" || m.cta === "statementQuestion" : !last;
       add(s, "format", "Same paragraphs as step 1", paras(u) === paras(steps[0]), `${paras(steps[0])} vs ${paras(u)}`);
       if (area) add(s, "area", "Ties back to the sequence's area", u.includes(area), "doesn't name the sequence's area");
       if (i === 0) return;
       add(s, "touch", "Says which email this is", last ? /This is my last email/.test(u) : /This email is a follow up to my/.test(u), "the call-attempts sentence wasn't moved on");
       add(s, "open", "Opens differently from the step before", pick(u, /Open with[^.]*\./) !== pick(steps[i - 1], /Open with[^.]*\./), "same opening line as the previous step");
       if (!last) { const mine = pick(u, /make a reasonable assumption about[^.]*\./i); add(s, "new-point", "A new assumption, not the earlier ones", !!mine && steps.slice(0, i).every((p) => pick(p, /make a reasonable assumption about[^.]*\./i) !== mine), mine ? "repeats an earlier step's assumption" : "no assumption"); }
-      if (last) {
-        add(s, "close", "Close out ends on a statement", /No questions\./.test(u) && /end with a statement, not a question/.test(u), "the close out still asks a question");
-      } else add(s, "question", "Ends with a question", /End with a short open ending question/.test(u), "no closing question");
+      if (!asks) add(s, "close", last ? "Close out ends on a statement" : "Ends on a statement (its Close)", /No questions?\./.test(u) && /end with a statement, not a question/.test(u), "the step still asks a question");
+      else add(s, "question", "Ends with a question", /End with (?:a short |an |one short, )?(?:open ending |direct |curious |personal )?question\b|Then one short, open question/i.test(u), "no closing question");
     });
     return res;
   }
