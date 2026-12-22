@@ -70,7 +70,7 @@
   }
   function makeStep(x) {
     return { id: newId("st"), type: x.type, wait: Math.max(0, Math.round(Number(x.wait) || 0)), waitMode: WAIT_MODES[x.waitMode] ? x.waitMode : "day",
-      touch: "", touchSet: false, thread: x.thread === "reply_to_thread" ? "reply_to_thread" : "new_thread", note: x.note || "", subject: "", override: {} };
+      touch: "", touchSet: false, direction: x.direction || "", angleId: x.angleId || "", thread: x.thread === "reply_to_thread" ? "reply_to_thread" : "new_thread", note: x.note || "", subject: "", override: {} };
   }
   function presetSteps(id) { return retouch((PRESETS[id] || PRESETS.mixed).steps.map(makeStep)); }
   /** The shape of a sequence already in Apollo (from the Prompt library's step list). Content is not copied. */
@@ -84,16 +84,34 @@
   function newSeqDraft(patch) {
     const p = patch || {};
     const now = new Date().toISOString();
-    return { kind: "seqdraft", id: newId("sq"), name: p.name || "", angleIds: p.angleIds || [], sender: p.sender || "jack", length: p.length || "", cta: p.cta || "question",
-      baseId: p.baseId || "", permissions: "team_can_use", shape: p.shape || "mixed", steps: p.steps || presetSteps(p.shape || "mixed"),
+    return { kind: "seqdraft", id: newId("sq"), name: p.name || "", angleIds: p.angleIds || [], sender: "sender" in p ? p.sender : "jack", length: p.length || "", cta: p.cta || "question",
+      baseId: p.baseId || "", timing: p.timing || "", permissions: "team_can_use", shape: p.shape || "mixed", steps: p.steps || presetSteps(p.shape || "mixed"),
       createdAt: now, updatedAt: now, by: p.by || "", prepared: null };
   }
 
   /** The prompt one email step gets: the Generator's output for that touchpoint, plus any hand edits. */
+  let lookupAngle = (id) => G.DEFAULT_ANGLES.find((a) => a.id === id);
+  /** Where a step's own angle is looked up (the app passes its list, custom angles included). */
+  function setAngleLookup(fn) { if (typeof fn === "function") lookupAngle = fn; }
   function buildStep(draft, step, angles, base) {
-    if (!isEmail(step.type) || !angles.length) return null;
+    if (!isEmail(step.type)) return null;
+    const emails = draft.steps.filter((s) => isEmail(s.type));
+    const idx = emails.indexOf(step), first = emails[0];
+    const fixed = first && first.override && first.override.userPrompt;
+    if (!angles.length && !fixed) return null;
     const subject = step.subject || (step.thread === "reply_to_thread" ? "" : firstSubject(draft));
-    const built = G.generate(base || {}, angles, { sender: draft.sender, touch: step.touch, length: draft.length, cta: draft.cta, subject });
+    // Every later email is built from the first email's prompt: same format, with its own touch, open,
+    // new assumption and close. The last one is the close out.
+    if (idx > 0 && first) {
+      const one = buildStep(draft, first, angles, base);
+      if (one) {
+        const final = step.touch === "final";
+        const own = step.angleId && lookupAngle(step.angleId);
+        const userPrompt = G.followOn(one.userPrompt, { step: idx + 1, final, angles, stepAngle: own || null, sender: draft.sender, timing: draft.timing, direction: step.direction });
+        return { subject, systemPrompt: G.retouchSystem(one.systemPrompt, step.touch, own || null), userPrompt, ...(step.override || {}) };
+      }
+    }
+    const built = G.generate(base || {}, angles, { sender: draft.sender, touch: step.touch, length: draft.length, cta: draft.cta, timing: draft.timing, subject });
     return { ...built, ...(step.override || {}) };
   }
   function firstSubject(draft) {
@@ -183,7 +201,7 @@
   }
 
   const api = { STEP_TYPES, WAIT_MODES, PRESETS, CONNECT_NOTE_MAX, PLACEHOLDER_BODY, isEmail, hasNote, touchFor, retouch, makeStep, presetSteps, stepsFromExisting,
-    newSeqDraft, buildStep, dayOf, defaultName, toApolloPayload, checkPayload, copyIssues };
+    newSeqDraft, buildStep, setAngleLookup, dayOf, defaultName, toApolloPayload, checkPayload, copyIssues };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.SH_SEQBUILD = api;
 })(typeof window !== "undefined" ? window : globalThis);

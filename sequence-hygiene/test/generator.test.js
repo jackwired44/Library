@@ -281,7 +281,7 @@ test("Dynamics ongoing support and implementation angles: focused, with their ow
     const out = G.generate(m365, a, { timing: "newYear" });
     assert.ok(!/licensing and unused seats|their tenant/.test(out.userPrompt), out.userPrompt);
     assert.ok(/End with an open ending question around [^\n]*, going into the new year\./.test(out.userPrompt) && /Dynamics/.test(out.userPrompt.split("End with")[1]), id);
-    assert.ok(out.userPrompt.includes("Open with Hi {{contact.first_name}}, then say why. After the introduction, acknowledge, in a few plain words, that the year is wrapping up and a new one is starting"), id);
+    assert.ok(out.userPrompt.includes("Open with Hi {{contact.first_name}}, then say why. After the introduction, say in a few plain words that going into the new year"), id);
     assert.ok(!/reaching out/i.test(out.userPrompt.split("\n\n").slice(0, 2).join(" ")), id);
   }
 });
@@ -309,7 +309,7 @@ test("a live Wired CIO prompt is aimed by rewriting its own area wording, with n
     const out = G.generate(seed, a, { timing: "newYear" });
     assert.ok(!out.userPrompt.includes("Angle for this email"), `${seed.id} ${id}: no angle line`);
     assert.equal(paras(out.userPrompt).length, paras(seed.userPrompt).length, `${seed.id} ${id}: same paragraphs`);
-    assert.equal((out.userPrompt.match(/For this email,? (?:focus )+on/g) || []).length, 1, `${seed.id} ${id}: one focus sentence`);
+    assert.equal((out.userPrompt.match(/For this email,? (?:focus )+on|For this last email/g) || []).length, 1, `${seed.id} ${id}: one focus sentence`);
     assert.ok(/going into the new year|year wrapping up|year is wrapping up/.test(out.userPrompt), `${seed.id} ${id}: timing worked in`);
     // Aiming it again (a saved draft used as the start) never stacks anything.
     const again = G.generate({ systemPrompt: out.systemPrompt, userPrompt: out.userPrompt }, a, { timing: "newYear" });
@@ -320,4 +320,41 @@ test("a live Wired CIO prompt is aimed by rewriting its own area wording, with n
   const glued = live[0].userPrompt.replace("Writing rules.", "Angle for this email: Microsoft partner (whole ecosystem) + M365 ongoing support. Make this whole email about one of these, whichever fits this person best: x; y. Do not pitch the others or any other Wired CIO service.Angle for this email: Microsoft partner (whole ecosystem).\n\nWriting rules.");
   const out = G.generate({ userPrompt: glued }, G.DEFAULT_ANGLES.find((x) => x.id === "ms-partner"), {});
   assert.ok(!/Angle for this email|Make this whole email|Do not pitch the others/.test(out.userPrompt), out.userPrompt);
+});
+
+test("benchmarks: every build style meets what its output must include, and settings make a difference", () => {
+  const { execFileSync } = require("child_process");
+  const out = execFileSync(process.execPath, [require("path").join(__dirname, "../scripts/benchmark.js")], { encoding: "utf8", maxBuffer: 1 << 26 });
+  assert.ok(!/\(\d+%\)/.test(out), out.split("\n").filter((l) => /%\)/.test(l)).join("\n"));
+  assert.ok(!/\| (\d+)\/(?!\1\b)\d+ \|/.test(out.split("## Do the settings")[1] || ""), "a setting made no difference somewhere");
+});
+
+test("a sequence is built from its first email: same format, its own open, a new point, a close out, and a step can take another angle", () => {
+  const SB = require("../src/seqbuild.js");
+  const SE = require("../src/promptSeeds.js").SEEDS;
+  const seed = SE.find((s) => /Wired Solutions Outbound/.test(s.sequence) && /Step 1/.test(s.step));
+  const A = (id) => G.DEFAULT_ANGLES.find((a) => a.id === id);
+  const first = G.generate(seed, [A("ms-partner"), A("m365-support")], { timing: "newYear" });
+  const steps = SB.presetSteps("email");
+  steps[0].override = { userPrompt: first.userPrompt, systemPrompt: first.systemPrompt };
+  steps[2].angleId = "lic"; steps[1].direction = "how we can also take over their licensing";
+  const d = SB.newSeqDraft({ angleIds: ["ms-partner", "m365-support"], sender: "", timing: "newYear", steps });
+  const us = d.steps.map((s) => SB.buildStep(d, s, [A("ms-partner"), A("m365-support")], seed).userPrompt);
+  assert.equal(us[0], first.userPrompt);
+  assert.deepEqual(G.benchmarkSequence(us, "").filter((r) => !r.ok), []);
+  assert.ok(/not sure if you saw my last email/.test(us[1]) && /take over their licensing/.test(us[1]));
+  assert.ok(/Microsoft 365 licensing/.test(us[2]) && /alongside/.test(us[2]));
+  assert.ok(/I don't want to be a pest/.test(us[3]) && /No questions\./.test(us[3]) && /end with a statement, not a question/.test(us[3]));
+  for (const u of us) assert.ok(/I, Carly,|Carly from Wired CIO/.test(u) && !/\bJack\b/.test(u));
+});
+
+test("a later step's system prompt gets its own touchpoint, its own angle, and the close out ends without a question", () => {
+  const sys = "### Topic for this version: X\nEvery paragraph serves that one area.\n### End of topic\n\nEnd with a short open-ended statement, then one short open question that grows out of what this email said. Write the question fresh for this person.\nNever say this is a final attempt, a last note or one more shot.\n### End of focus";
+  const lic = G.DEFAULT_ANGLES.find((a) => a.id === "lic");
+  const two = G.retouchSystem(sys, "second"), three = G.retouchSystem(sys, "third", lic), last = G.retouchSystem(sys, "final");
+  assert.match(two, /Touchpoint: this is the second email[^\n]*\n### End of focus/);
+  assert.match(three, new RegExp(`This email leads with ${lic.name.replace(/[()]/g, ".")}[^\n]*\n### End of topic`));
+  assert.match(last, /End with a short, warm closing statement that leaves the door open\. No question\./);
+  assert.ok(!/open question/.test(last) && /Touchpoint: this is the last email/.test(last));
+  assert.equal(G.retouchSystem(sys, "first"), sys);
 });

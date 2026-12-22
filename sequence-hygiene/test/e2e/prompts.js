@@ -231,9 +231,14 @@ const mock = () => {
   ok(await pg.isVisible(".gen-out pre:has-text('User A')") && !(await pg.isVisible(".gen-out pre:has-text('User B')")), "switching back uses the starting prompt's user prompt");
   await pg.evaluate(() => window.scrollTo(0, 0)); await shot("4-generator");
   await pg.click("button[data-act='gen-save']");
-  await pg.waitForSelector(".prm-editor");
-  ok(await pg.inputValue(".prm-editor input[data-k='title']") === "Business Central / ERP · Step 2 · Automatic email", "saving opens it as a named draft");
-  await pg.click(".prm-editor .card-foot button[data-act='prm-close']");
+  await pg.waitForSelector(".gen-saved");
+  ok(await pg.isVisible("button[data-act='gen-save']:has-text('Save changes')") && await pg.isVisible("button[data-act='gen-save-new']"), "saving keeps you in the Generator, and the next save updates the same draft");
+  await pg.click("button[data-act='gen-open-lib']");
+  await pg.waitForSelector(".prm-dcard");
+  ok(await pg.isVisible(".prm-dcard strong:has-text('Business Central / ERP · Step 2 · Automatic email')"), "saving files it in the Prompt library as a named draft");
+  await pg.click(".prm-dcard:has-text('Business Central / ERP · Step 2') button[data-act='gen-from']");
+  await pg.waitForSelector(".gen-saved");
+  ok(await pg.isVisible(".toast:has-text('Opened the draft')") && await pg.isVisible(".gen-chips:has-text('Business Central / ERP')"), "a draft opens back in the Sequence Generator with its angle");
   // Generation audit: saving keeps an entry with what it was aimed at and who made it.
   await nav("Generator"); await pg.waitForSelector(".gaud");
   ok(await pg.locator(".gaud-row").count() === 1 && await pg.isVisible(".gaud-row .status-pill:has-text('Business Central / ERP')") && await pg.isVisible(".gaud-row .gaud-by:has-text('Saved as draft')"), "saving adds an audit entry tagged with its angle");

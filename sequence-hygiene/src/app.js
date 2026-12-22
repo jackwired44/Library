@@ -56,7 +56,7 @@
     // Skip steps screen: open tasks of one sequence, grouped by step.
     // Prompts screen: Apollo's email prompts per sequence, every wording they replaced, and drafts. Read only.
     prompts: null, prm: { sel: "", q: "", line: "", archived: false, syncing: null, open: new Set(), variant: {}, tab: "steps", editId: "", savedNote: "", meta: null, dismissed: new Set(), steps: {}, readAt: {}, last: null, pendingDel: "", seqFolder: {}, folders: [], newFolder: "" },
-    angles: null, anglesRemoved: [], gen: { baseId: "", angleIds: [], parts: null, partSrc: "", editPart: -1, swapPart: -1, sender: "", touch: "", length: "", cta: "question", timing: "", timingText: "", keepBase: false, mock: null, extra: "", subject: "", editAngles: false, angleEdit: null, pendingDel: "", rulesOpen: false, auditQ: "", auditOpen: "", override: {}, editing: false, sysSec: false, lenMin: 60, lenMax: 80, subjOpen: false, ab: false, abKey: "cta", abVal: "", abView: "A", abOverride: {} }, gaudit: null, push: null,
+    angles: null, anglesRemoved: [], gen: { baseId: "", angleIds: [], parts: null, partSrc: "", editPart: -1, swapPart: -1, sender: "", touch: "", length: "", cta: "question", timing: "", timingText: "", keepBase: false, mock: null, extra: "", subject: "", editAngles: false, angleEdit: null, pendingDel: "", rulesOpen: false, auditQ: "", auditOpen: "", override: {}, editing: false, sysSec: false, lenMin: 60, lenMax: 80, subjOpen: false, ab: false, abKey: "cta", abVal: "", abView: "A", abOverride: {}, seq: null, seqAt: 0, seqEdit: false, from: null }, gaudit: null, push: null,
     sb: { draft: null, list: null, open: new Set(), confirm: false, tick: false, dirty: false },
     storage: { busy: null, stop: false, log: [], quota: null, deleting: null, skip: new Set(), gone: new Set(), bulk: null, bulkAsk: false, bulkTick: false, sel: new Set() },
     skip: { seqId: "", loading: false, loaded: null, err: "", progress: "", overdueOnly: false, open: new Set(), sel: new Set(), note: "", mode: "finish", running: null, log: [], takenOut: new Set() },
@@ -1569,6 +1569,8 @@
     if (S.view === "followups") mountFollowUps();
     const tw2 = el.querySelector(".table-wrap"); if (tw2) tw2.scrollTop = scroll;
     const db2 = el.querySelector(".drawer-body"); if (db2) db2.scrollTop = dscroll;
+    // The page header stays on top while scrolling; panels that stick sit right under it.
+    const pb = document.querySelector(".pagebar"); if (pb) document.documentElement.style.setProperty("--pagebar-h", `${pb.offsetHeight}px`);
   }
   // ----- Follow-ups (Call Follow-ups, built from followups/ into followups.bundle.js) -----
   let cfuHost = null;
@@ -1600,7 +1602,7 @@
       ["followups", "send", "Follow-ups", ""],
       { group: "Prompts" },
       ["prompts", "prompt", "Prompt library", S.prompts ? `<span class="badge quiet">${S.prompts.filter(P.isActive).length} live</span>` : ""],
-      ["generator", "spark", "Generator", ""],
+      ["generator", "spark", "Sequence Generator", ""],
       ["builder", "layers", "Sequence builder", `<span class="badge quiet">beta</span>`],
       { group: "Setup" },
       ["rules", "rules", "Rules", `<span class="badge quiet">${R.RULES.length - (S.cfg.disabledRules || []).length} on</span>`],
@@ -1650,7 +1652,7 @@
       docs: ["Documentation", "What this tool does, how each screen works, and what's been built."],
       settings: ["Settings", "Sources and live call sequences. Apollo credits used by this tool: none. It only reads your own Apollo records, and anything that would spend credits is blocked."],
       prompts: ["Prompt library", "Each rep's sequences step by step, with the live system and user prompt on every email step, and the drafts you're working on."],
-      generator: ["Generator", "Make a version of any prompt aimed at one Dynamics, M365/Azure or Wired CIO service angle, then save it as a draft."],
+      generator: ["Sequence Generator", "Build a first email prompt aimed at a Dynamics, M365/Azure or Wired CIO service angle, then the follow ups and close out from it, and save them as drafts."],
       builder: ["Sequence builder", "Turn an area like CSP or licensing into a whole sequence, with a prompt on every email step."],
       history: ["History", "Every check you've run, and everyone removed, finished, skipped or re-added, with why."],
       followups: ["Follow-ups", "Calls by rep, disposition and date, each drafted into a follow-up email from the Trellus transcript. Create Outlook draft only saves a draft; nothing is ever sent from here."],
@@ -2670,7 +2672,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
         <div class="prm-meta"><span class="tag live">Live ${esc(P.runLabel(a))}</span>${status}${a.isLiteralBody ? `<span class="tag warn" title="A hand-written email, not an AI prompt">Fixed email text</span>` : ""}${statsLine}</div>
         <div class="prm-subject"><span class="muted">Subject</span> ${a.subject ? esc(a.subject) : `<span class="muted">none</span>`}</div>
         ${a.isLiteralBody ? promptBlock(a, "userPrompt", "Email body") : promptBlock(a, "systemPrompt", "System prompt") + promptBlock(a, "userPrompt", "User prompt")}
-        <div class="row-gap"><button class="btn primary sm" data-act="prm-from" data-id="${esc(a.id)}" data-var="${esc(variant)}">Edit a copy</button><button class="btn sm" data-act="gen-from" data-id="${esc(a.id)}">Generate for a service…</button></div></div>`;
+        <div class="row-gap"><button class="btn primary sm" data-act="prm-from" data-id="${esc(a.id)}" data-var="${esc(variant)}">Edit a copy</button><button class="btn sm" data-act="gen-from" data-id="${esc(a.id)}">Open in Sequence Generator</button></div></div>`;
     } else {
       const lastOne = slot.past[0];
       body = `<p class="muted">Nothing live on this ${letters.length > 1 ? "variant" : "step"} now${lastOne ? `. Last ran ${esc(P.runLabel(lastOne))}.` : "."}</p>`;
@@ -2682,14 +2684,18 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
 
   function draftsTab(f, drafts) {
     if (!drafts.length) return `<div class="prm-empty"><p><strong>No drafts yet.</strong></p><p class="muted">Open a step under Live prompts and press <b>Edit a copy</b>, or use the Generator to make a version for a Wired CIO service.</p></div>`;
+    const sets = new Map();
+    for (const d of drafts) if (d.seqSet) { if (!sets.has(d.seqSet)) sets.set(d.seqSet, []); sets.get(d.seqSet).push(d); }
+    const setHtml = [...sets.values()].map((ds) => { ds.sort((a, b) => (a.seqStep || 0) - (b.seqStep || 0)); const d0 = ds[0];
+      return `<div class="prm-seqset"><div class="prm-seqset-h"><div><strong>Sequence · ${ds.length} emails</strong> <span class="muted small">${esc(d0.title.split(" · ")[0])} · saved ${esc(fmtDate(ds.reduce((m, x) => (x.updatedAt > m ? x.updatedAt : m), "")))}</span></div><button class="btn sm" data-act="gen-from" data-id="${esc(d0.id)}">Open sequence in Generator</button></div>${ds.map((d) => draftCard(d, true)).join("")}</div>`; }).join("");
     const groups = new Map();
-    for (const d of drafts) { const k = d.step ? stepTitle(P.splitStepLabel(d.step).base) : "Not tied to a step"; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(d); }
+    for (const d of drafts) { if (d.seqSet) continue; const k = d.step ? stepTitle(P.splitStepLabel(d.step).base) : "Not tied to a step"; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(d); }
     for (const ds of groups.values()) {
       const first = new Map(); ds.forEach((d, i) => { if (d.abPair && !first.has(d.abPair)) first.set(d.abPair, i); });
       const pos = (d) => (d.abPair ? first.get(d.abPair) : ds.indexOf(d));
       ds.sort((a, b) => pos(a) - pos(b) || String(a.abVariant || "").localeCompare(String(b.abVariant || "")));
     }
-    return [...groups.entries()].map(([k, ds]) => `<div class="prm-dgroup"><div class="prm-dgroup-h">${esc(k)}</div>${ds.map((d) => draftCard(d)).join("")}</div>`).join("");
+    return setHtml + [...groups.entries()].map(([k, ds]) => `<div class="prm-dgroup"><div class="prm-dgroup-h">${esc(k)}</div>${ds.map((d) => draftCard(d)).join("")}</div>`).join("");
   }
 
   function draftCard(d, compact) {
@@ -2700,7 +2706,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
     const angle = dAngles.length ? { name: G.nameOf(dAngles) } : null;
     const st = d.status === "ready" ? "ready" : "working";
     return `<div class="prm-dcard"><div class="prm-dcard-h"><strong>${esc(d.title || d.subject || "Untitled draft")}</strong>${d.archivedAt ? `<span class="tag">Archived ${esc(shortDate(d.archivedAt))}</span>` : `<span class="tag ${st === "ready" ? "ok" : "draft"}">${DRAFT_STATUS[st]}</span>`}${angle ? `<span class="tag">${esc(angle.name)}</span>` : ""}${d.abVariant ? `<span class="tag ab">A/B · ${esc(d.abVariant)}</span>` : ""}
-        <span class="row-gap"><button class="btn sm" data-act="prm-edit" data-id="${esc(d.id)}">Open</button>${compact ? "" : `<button class="btn sm ghost" data-act="prm-dup" data-id="${esc(d.id)}">Duplicate</button><button class="btn sm ghost" data-act="prm-darch" data-id="${esc(d.id)}" data-v="${d.archivedAt ? "0" : "1"}">${d.archivedAt ? "Restore" : "Archive"}</button>`}<button class="btn sm ghost" data-act="prm-del" data-id="${esc(d.id)}">${S.prm.pendingDel === d.id ? "Confirm delete" : "Delete"}</button></span></div>
+        <span class="row-gap"><button class="btn sm" data-act="prm-edit" data-id="${esc(d.id)}">Open</button>${compact && d.seqSet ? "" : `<button class="btn sm ghost" data-act="gen-from" data-id="${esc(d.id)}" title="Open in the Sequence Generator to change its angle, timing or steps. Saving there updates this draft.">${d.seqSet ? "Open sequence in Generator" : "Open in Sequence Generator"}</button>`}${compact ? "" : `<button class="btn sm ghost" data-act="prm-dup" data-id="${esc(d.id)}">Duplicate</button><button class="btn sm ghost" data-act="prm-darch" data-id="${esc(d.id)}" data-v="${d.archivedAt ? "0" : "1"}">${d.archivedAt ? "Restore" : "Archive"}</button>`}<button class="btn sm ghost" data-act="prm-del" data-id="${esc(d.id)}">${S.prm.pendingDel === d.id ? "Confirm delete" : "Delete"}</button></span></div>
       <div class="prm-dcard-m muted small">${d.abTesting ? `Testing ${esc(d.abTesting)} · ` : ""}${from}${base ? ` · ${changed.length ? `changed: ${esc(changed.join(", "))}` : "no changes yet"}` : ""} · edited ${esc(fmtDate(d.updatedAt))}</div></div>`;
   }
 
@@ -2744,7 +2750,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
         <div class="ed-cols ${base ? "" : "solo"}">${base ? `<div class="ed-live">${live ? `<pre class="prm-pre">${esc(live)}</pre>` : `<span class="muted">none</span>`}</div>` : ""}<div class="ed-draft">${input}</div></div></div>`;
     };
     const st = d.status === "ready" ? "ready" : "working";
-    return `<section class="card prm-editor"><div class="ed-top"><button class="btn sm ghost" data-act="prm-close">← Back to ${esc(d.sequence || "sequence")}</button><span class="saved" id="prm-saved" aria-live="polite">${esc(S.prm.savedNote || "Saved")}</span></div>
+    return `<section class="card prm-editor"><div class="ed-top"><button class="btn sm ghost" data-act="prm-close">← Back to ${esc(d.sequence || "sequence")}</button><button class="btn sm ghost" data-act="gen-from" data-id="${esc(d.id)}">${d.seqSet ? "Open sequence in Generator" : "Open in Sequence Generator"}</button><span class="saved" id="prm-saved" aria-live="polite">${esc(S.prm.savedNote || "Saved")}</span></div>
       <div class="ed-head">
         <label class="field grow"><span>Draft name</span><input class="input" type="text" data-act="prm-df" data-k="title" value="${esc(d.title || "")}" maxlength="120" placeholder="e.g. Shorter opener, softer ask"></label>
         <label class="field"><span>Step</span><select class="input" data-act="prm-df" data-k="step"><option value="">Not tied to a step</option>${stepOpts.map((x) => `<option value="${esc(x)}" ${d.step === x ? "selected" : ""}>${esc(stepLabelNice(x))}</option>`).join("")}</select></label>
@@ -2790,6 +2796,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
     try { await S.store.set("prmangles", { kind: "prmangles", items, removed: S.anglesRemoved }); } catch (e) { S.toast = `Couldn't save angles: ${e.message}`; }
   }
   const angleById = (id) => (S.angles || G.DEFAULT_ANGLES).find((a) => a.id === id);
+  SB.setAngleLookup(angleById);
   // Picked angles, in the order they were picked; ones deleted since drop out.
   const pickedAngles = () => S.gen.angleIds.map(angleById).filter(Boolean);
   // ----- A/B pair: version B is version A with exactly one setting changed -----
@@ -2851,11 +2858,75 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
     return "";
   }
   /** A new draft's fields from one generated version. */
+  /** Open a library prompt in the Sequence Generator. A draft opens exactly as saved, and a saved
+   * sequence opens with all its steps; saving then updates those drafts in place. A live prompt
+   * opens as the starting point. */
+  async function openInGenerator(p) {
+    await loadAngles();
+    const blank = { override: {}, abOverride: {}, ab: false, seq: null, seqAt: 0, seqEdit: false, seqList: false, seqCopied: {}, from: null, editing: false, parts: null };
+    if (!P.isDraft(p)) { Object.assign(S.gen, blank, { baseId: p.id }); S.view = "generator"; return; }
+    const set = p.seqSet ? allDrafts().filter((d) => d.seqSet === p.seqSet && !d.archivedAt).sort((a, b) => (a.seqStep || 0) - (b.seqStep || 0)) : [p];
+    const first = set[0];
+    const angleIds = (first.angleIds || (first.angleId ? [first.angleId] : [])).filter((id) => angleById(id));
+    const startFrom = first.genBaseId && promptById(first.genBaseId) ? first.genBaseId : "";
+    Object.assign(S.gen, blank, { baseId: startFrom, angleIds, sender: first.sender || "", timing: first.timing || "",
+      override: { subject: first.subject || "", systemPrompt: first.systemPrompt || "", userPrompt: first.userPrompt || "" },
+      from: { ids: set.map((d) => d.id), set: p.seqSet || "", sequence: first.sequence || "" } });
+    if (set.length > 1) {
+      S.gen.seq = { steps: set.slice(1).map((d) => ({ id: d.id, angleId: d.seqAngleId || "", direction: d.seqDirection || "", ov: { subject: d.subject || "", systemPrompt: d.systemPrompt || "", userPrompt: d.userPrompt || "" } })) };
+      S.gen.seqAt = Math.max(0, set.indexOf(p));
+    }
+    S.view = "generator";
+    S.toast = set.length > 1 ? `Opened the ${set.length}-email sequence. Save updates these drafts.` : "Opened the draft. Save updates it.";
+  }
+  /** Save what the Generator shows to the Prompt library: one draft, or one per step in order.
+   * Opened from the library, it updates those drafts; "Save as new" keeps them and adds new ones. */
+  async function saveGenToLibrary(asNew) {
+        const all = seqOuts(), first = genOut("A"); if (!first.out) return;
+        const n = all.length, now = new Date().toISOString();
+        const fresh = asNew || !S.gen.from;
+        const set = fresh ? `sq${Date.now().toString(36)}` : (S.gen.from.set || (n > 1 ? `sq${Date.now().toString(36)}` : ""));
+        const seqName = genSeqName(first.base);
+        const old = fresh ? [] : S.gen.from.ids.map(promptById).filter(Boolean);
+        const ids = [];
+        for (let k = 0; k < n; k++) {
+          const c = all[k], x = { ...first, out: c.out }, st = c.step || {};
+          const patch = draftPatchFor(x);
+          const meta = n > 1 ? { seqSet: set, seqStep: k + 1, seqOf: n, seqAngleId: st.angleId || "", seqDirection: st.direction || "", step: k === 0 ? patch.step : "" } : { seqSet: "", seqStep: 0, seqOf: 0 };
+          const title = n > 1 ? `${patch.title.split(" · ")[0]} · ${k + 1} of ${n} · ${seqLabel(k, n)}` : patch.title;
+          const prev = old[k];
+          if (prev) { Object.assign(prev, patch, meta, { title: prev.title && n === S.gen.from.ids.length ? prev.title : title, sequence: seqName, updatedAt: now }); ids.push(prev.id); }
+          else { const d = P.newDraft({ status: "working", ...patch, ...meta, title, sequence: seqName }); S.prompts.push(d); ids.push(d.id); }
+          await logGeneration("saved", first.picked, first.base, c.out, null, null, first.settings);
+        }
+        // Steps removed from a saved sequence are archived, never deleted.
+        for (const d of old.slice(n)) { d.archivedAt = now; d.updatedAt = now; }
+        await savePrompts();
+        S.gen.from = { ids, set, sequence: seqName };
+        S.toast = `${fresh ? "Saved" : "Updated"} ${n > 1 ? `the sequence as ${n} drafts, in order,` : "the draft"} in the Prompt library under ${seqName}. Nothing was sent to Apollo.`;
+  }
+  /** A sequence's library name: the step 1 draft's, else where the Generator started, else the open file. */
+  const genSeqName = (base) => (S.gen.from && S.gen.from.sequence) || (base ? base.sequence : "") || S.prm.sel || ((S.cfg.promptSequences || [])[0] || "");
+  // ----- Sequence: the follow ups and close out, built from the first email in the Generator -----
+  const seqTouch = (k, n) => (k === n - 1 && n > 1 ? "final" : k === 1 ? "second" : "third");
+  function newSeqStep() { return { id: `q${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, angleId: "", direction: "", ov: {} }; }
+  /** Every email of the sequence: step 1 is the Generator's version, each later one is built from it. */
+  function seqOuts() {
+    const first = genOut("A");
+    if (!first.out || !S.gen.seq) return first.out ? [{ out: first.out, touch: "first" }] : [];
+    const st = S.gen.seq.steps, n = st.length + 1;
+    return [{ out: first.out, touch: "first" }, ...st.map((x, i) => {
+      const k = i + 1, touch = seqTouch(k, n);
+      const userPrompt = G.followOn(first.out.userPrompt, { step: k + 1, final: touch === "final", angles: first.picked, stepAngle: x.angleId ? angleById(x.angleId) : null, sender: S.gen.sender, timing: S.gen.timing, direction: x.direction });
+      return { step: x, touch, out: { subject: "", systemPrompt: G.retouchSystem(first.out.systemPrompt, touch, x.angleId ? angleById(x.angleId) : null), userPrompt, ...(x.ov || {}) } };
+    })];
+  }
+  const seqLabel = (k, n) => (k === 0 ? "First email" : k === n - 1 && n > 1 ? "Close out" : "Follow up");
   function draftPatchFor(x, extra) {
     const base = x.base, picked = x.picked, name = G.nameOf(picked);
     const fromLive = base && !P.isDraft(base);
     const seqName = base ? base.sequence : (S.prm.sel || ((S.cfg.promptSequences || [])[0] || ""));
-    return { sequence: seqName, step: base ? base.step : "", ...x.out, angleId: picked[0].id, angleIds: picked.map((a) => a.id), sender: x.settings.sender || "",
+    return { sequence: seqName, step: base ? base.step : "", ...x.out, angleId: picked[0].id, angleIds: picked.map((a) => a.id), sender: x.settings.sender || "", timing: x.settings.timing || "", genBaseId: base ? base.id : "",
       title: `${name}${base ? ` · ${stepTitle(P.splitStepLabel(base.step || "").base)}` : ""}${extra ? ` · ${extra.abVariant}` : ""}`,
       basedOn: fromLive ? P.baseSnapshot(base, P.splitStepLabel(base.step || "").variant) : (base && base.basedOn) || null, ...(extra || {}) };
   }
@@ -2925,6 +2996,11 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
     const body = isE ? `
         ${s.thread === "reply_to_thread" && !firstEmail ? `<p class="muted small">Replies under the earlier email, so it keeps that subject.</p>`
           : `<label class="field"><span class="muted small">Subject</span><input id="sb-subj-${esc(s.id)}" class="input" type="text" maxlength="200" data-act="sb-step-text" data-i="${i}" data-k="subject" value="${esc(s.subject)}" placeholder="${firstEmail ? "e.g. microsoft licensing" : "Leave blank to reuse the first subject"}"></label>`}
+        ${firstEmail ? `<p class="muted small">${s.override && s.override.userPrompt ? "From the Generator. " : ""}Every later email is built from this one: same format, with its own open, a new point and its own close.</p>`
+          : `<div class="sb-edit-grid sb-dir-grid">
+            <label class="field"><span class="muted small">Angle for this email</span><select class="input sm" data-act="sb-step-f" data-i="${i}" data-k="angleId"><option value="">Same as step 1</option>${(S.angles || []).map((a) => `<option value="${esc(a.id)}" ${s.angleId === a.id ? "selected" : ""}>${esc(a.name)}</option>`).join("")}</select></label>
+            <label class="field sb-dir"><span class="muted small">What this email says (optional)</span><input id="sb-dir-${esc(s.id)}" class="input" type="text" maxlength="300" data-act="sb-step-text" data-i="${i}" data-k="direction" value="${esc(s.direction || "")}" placeholder="${s.touch === "final" ? "e.g. we are here whenever Dynamics or Azure comes up" : "e.g. we can also take over their licensing"}"></label>
+          </div>`}
         <div class="sb-prompt-line"><button class="link small" data-act="sb-step-open" data-id="${esc(s.id)}" aria-expanded="${open}">${open ? "Hide prompt" : "Show prompt"}</button>
           ${hits.length ? `<span class="muted small">Check: ${esc(hits.map((h) => h.word).join(", "))}</span>` : ""}</div>
         ${open ? (b ? `<div class="sb-prompts">
@@ -3013,6 +3089,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
             <div class="sb-opt"><span class="muted small">From</span>${seg("sender", senders, "From")}</div>
             <div class="sb-opt"><span class="muted small">Length</span>${seg("length", lengths, "Length")}</div>
             <div class="sb-opt"><span class="muted small">Close</span>${seg("cta", G.CTA_LABELS, "Close")}</div>
+            <div class="sb-opt"><span class="muted small">Timing</span>${seg("timing", { "": "None", newYear: "New year", newQuarter: "New quarter", budget: "Budget planning" }, "Timing")}</div>
             <div class="sb-opt"><span class="muted small">Start every email prompt from</span>${baseSel}</div>
           </div>
         </details>
@@ -3020,6 +3097,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
       <section class="card">
         <div class="sb-h"><span class="sb-num">2</span><div><h3>Steps</h3><p class="muted small">${esc(summary)}${d.copiedFrom ? ` · copied from ${esc(d.copiedFrom)}` : ""}. Click a step to edit it.</p></div><div class="sb-h-right">${shapeSel}</div></div>
         ${g.undoSteps ? `<p class="small sb-undo">Steps changed. <button class="link" data-act="sb-undo">Undo</button></p>` : ""}
+        ${(() => { const em = d.steps.filter((x) => SB.isEmail(x.type)); if (em.length < 2) return ""; const us = em.map((x) => { const b = SB.buildStep(d, x, angles, sbBase(d)); return b ? b.userPrompt : ""; }); return us.every(Boolean) ? benchHtml(G.benchmarkSequence(us, ""), "Sequence benchmarks") : ""; })()}
         <ol class="sb-steps">${rows}</ol>
         <div class="sb-add"><select class="input sm" data-act="sb-add" aria-label="Add a step"><option value="">+ Add a step</option>${Object.entries(SB.STEP_TYPES).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("")}</select></div>
       </section>
@@ -3170,20 +3248,24 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
     const body = !out ? "" : view === "diff"
       ? `<div class="gen-field gen-read"><div class="gen-field-h">What's different in B</div><p class="muted small">− only in A · + only in B</p>${diffHtml(A.out, B.out)}</div>${checkHtml(A.out).replace("Copy check:", "Copy check, A:")}${checkHtml(B.out).replace("Copy check:", "Copy check, B:")}`
       : `${edited ? `<div class="gen-ov-note small">${view === "B" ? "Version B edited" : "Edited"} by hand. Changing the angle or Tune won't overwrite your edits. <button class="link small" data-act="gen-rebuild">Rebuild from settings</button></div>` : ""}
+        ${editing ? `<label class="field"><span>Subject</span><input id="gen-ov-subject" class="input" type="text" data-act="gen-ov" data-k="subject" value="${esc(out.subject)}"></label>${sysEdit()}${userEdit()}` : readOnly(out)}
+        ${built ? benchHtml(G.benchmark(shown.base || {}, shown.picked, { ...shown.settings, userBody: userBodyOf(S.gen) }, out)) : ""}
         ${built ? focusCheckHtml(built) : ""}
         ${built && built.dynamicsRemoved ? `<div class="gen-ov-note small">Dynamics wording taken out of the starting prompt in ${built.dynamicsRemoved} place${built.dynamicsRemoved === 1 ? "" : "s"}, since no Dynamics angle is picked. It says systems and platforms instead. Pick a Dynamics angle to keep it.</div>` : ""}
         ${built && built.senderSwapped ? `<div class="gen-ov-note small">From is ${esc(SENDER_LBL[shown.settings.sender] || "")}: the starting prompt's own name and pronouns were changed to match in ${built.senderSwapped} place${built.senderSwapped === 1 ? "" : "s"}${shown.settings.sender === "both" ? " ({{sender_first_name}})" : ""}.</div>` : ""}
         ${checkHtml(out)}
         ${built ? mockHtml(built, out, shown) : ""}
-        ${editing ? `<label class="field"><span>Subject</span><input id="gen-ov-subject" class="input" type="text" data-act="gen-ov" data-k="subject" value="${esc(out.subject)}"></label>${sysEdit()}${userEdit()}` : readOnly(out)}
         ${baseP ? `<details class="prm-diff"><summary class="small">What changed from the starting prompt</summary><p class="muted small">− removed · + added</p>${diffHtml(baseP, out)}</details>` : ""}`;
     const editBtn = view === "diff" ? "" : g.editing ? `<button class="btn sm" data-act="gen-edit-done">Done editing</button>` : `<button class="btn sm ghost" data-act="gen-edit">Edit${abOn ? ` ${view}` : ""}</button>`;
     const right = out ? `<section class="card gen-out"><div class="gen-out-head">
         <div class="gen-out-title"><h2>Generated version${abOn ? (view === "diff" ? "s · A vs B" : ` ${view}`) : ""}${info("Generated version", GEN_HELP.out)}</h2><span class="muted small">Built from ${baseP ? esc(`${baseP.sequence || "a draft"} · ${stepLabelNice(baseP.step)}`) : "a blank prompt"}. Apollo's AI writes the email from this.</span></div>
         ${abTabs}
         ${view === "diff" ? "" : `<div class="gen-chips">${sumChips}</div>`}
-        <div class="gen-toolbar">${editBtn}<button class="btn sm ghost" data-act="gen-copy">${view === "diff" ? "Copy A and B" : "Copy all"}</button><span class="gen-tb-sep"></span><button class="btn sm ghost" data-act="push-open">Push to Apollo…</button><button class="btn primary sm" data-act="gen-save">${abOn ? "Save A and B as drafts" : "Save as draft"}</button>${!abOn && pickedAngles().length > 1 ? `<button class="btn sm" data-act="gen-save-each" title="One separate draft per angle, each aimed fully at its own area, with the same settings">One draft per angle (${pickedAngles().length})</button>` : ""}</div></div>
-        ${body}</section>`
+        <div class="gen-toolbar">${abOn ? `<button class="btn primary sm" data-act="gen-save">Save A and B as drafts</button>` : `<button class="btn primary sm" data-act="gen-save">${g.from ? "Save changes" : g.seq ? `Save sequence · ${g.seq.steps.length + 1} drafts` : "Save as draft"}</button>${g.from ? `<button class="btn sm ghost" data-act="gen-save-new" title="Keep the saved drafts as they are and save this as new ones">Save as new</button>` : ""}${g.seq ? "" : `<button class="btn sm" data-act="gen-seq-start" title="Make this the first email, then build the follow ups and close out from it, in the same format.">Make it a sequence</button>`}`}<span class="gen-tb-sep"></span>${g.seq && g.seqAt > 0 ? "" : `${editBtn}<button class="btn sm ghost" data-act="gen-copy">${view === "diff" ? "Copy A and B" : "Copy all"}</button><button class="btn sm ghost" data-act="push-open">Push to Apollo…</button>`}${!abOn && pickedAngles().length > 1 ? `<button class="btn sm" data-act="gen-save-each" title="One separate draft per angle, each aimed fully at its own area, with the same settings">One draft per angle (${pickedAngles().length})</button>` : ""}</div>
+        ${g.from && !abOn ? `<div class="gen-saved small">${icon("check")}<span>Saved in the Prompt library under <strong>${esc(g.from.sequence || "a sequence")}</strong>${g.from.ids.length > 1 ? ` as ${g.from.ids.length} drafts` : ""}. Changes here are kept until you save again.</span><button class="link small" data-act="gen-open-lib">Open in Prompt library</button><button class="link small" data-act="gen-new" title="Keep the angles and settings, start a new draft">Start a new one</button></div>` : ""}
+        ${g.seq && !abOn ? seqTabsHtml() : ""}</div>
+        ${g.seq && !abOn && g.seqList ? seqCopyList() : ""}
+        ${g.seq && !abOn && g.seqAt > 0 ? seqStepHtml() : body}</section>`
       : `<section class="card gen-out empty"><p><strong>Pick an angle</strong></p><p class="muted">Choose one or more product areas or services on the left, or a broad angle to keep it generic. The version shows here, ready to save as a draft or copy.</p></section>`;
     if (!S.gaudit) loadAudit().then(render);
     return `<div class="prm-status"><span class="muted">Builds a prompt version aimed at the product areas or services you pick. Nothing is sent to Apollo and no AI runs here.</span>${creditsNote()}</div><div class="gen-shell">${left}${right}</div>${auditPanel()}`;
@@ -3460,6 +3542,49 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
     render();
   }
   /** Focus check: what was taken out so the email stays on the picked area, and a switch to keep everything. */
+  function seqTabsHtml() {
+    const g = S.gen, n = g.seq.steps.length + 1;
+    return `<div class="gen-seq-tabs" role="tablist" aria-label="Sequence steps">${Array.from({ length: n }, (_, k) => `<button class="gen-seq-tab ${g.seqAt === k ? "on" : ""}" role="tab" aria-selected="${g.seqAt === k}" data-act="gen-seq-tab" data-i="${k}"><span class="gen-seq-n">${k + 1}</span>${seqLabel(k, n)}</button>`).join("")}
+      <button class="btn sm ghost" data-act="gen-seq-add" title="Add a follow up before the close out">+ Add step</button>
+      <button class="btn sm ghost ${g.seqList ? "on" : ""}" data-act="gen-seq-list" aria-expanded="${!!g.seqList}" title="Copy each step's system and user prompt one at a time, to paste into Apollo">Copy for Apollo</button>
+      <button class="link small" data-act="gen-seq-stop" title="Back to one email. The follow ups are cleared.">One email</button></div>`;
+  }
+  /** Apollo takes each prompt on its own: one row per step, a button per prompt, ticked once copied. */
+  function seqCopyList() {
+    const all = seqOuts(), n = all.length, done = S.gen.seqCopied || {};
+    const b = (k, key, label) => { const id = `${k}:${key}`; return `<button class="btn sm ${done[id] ? "ok" : ""}" data-act="gen-seq-copy1" data-i="${k}" data-k="${key}">${done[id] ? "✓ " : ""}${label}</button>`; };
+    const left = n * 2 - Object.keys(done).filter((x) => Number(x.split(":")[0]) < n).length;
+    return `<div class="gen-seq-copy"><p class="muted small">In Apollo, open each email step and paste its two prompts. ${left ? `${left} left to copy.` : "All copied."}</p>
+      <ol class="gen-seq-copy-list">${all.map((c, k) => `<li><span class="gen-seq-n">${k + 1}</span><span class="gen-seq-copy-l">${seqLabel(k, n)}</span>${b(k, "systemPrompt", "System prompt")}${b(k, "userPrompt", "User prompt")}</li>`).join("")}</ol></div>`;
+  }
+  function seqStepHtml() {
+    const g = S.gen, all = seqOuts(), k = g.seqAt, cur = all[k];
+    if (!cur) return "";
+    const n = all.length, x = cur.step, final = cur.touch === "final";
+    const edited = x.ov && Object.keys(x.ov).length > 0;
+    const field = (key, label) => g.seqEdit
+      ? `<label class="field"><span class="gen-field-h">${label}</span><textarea id="gen-seq-${key}" class="input mono" rows="${key === "userPrompt" ? 16 : 10}" data-act="gen-seq-ov" data-k="${key}">${esc(cur.out[key])}</textarea></label>`
+      : `<div class="gen-field gen-read"><div class="gen-field-h">${label} <button class="link small" data-act="gen-seq-copy" data-k="${key}">Copy</button></div><pre class="prm-pre">${esc(cur.out[key])}</pre></div>`;
+    return `<div class="gen-seq-step">
+        <div class="gen-seq-ctl">
+          <label class="field"><span class="muted small">Angle for this email</span><select class="input sm" data-act="gen-seq-f" data-k="angleId"><option value="">Same as the first email</option>${(S.angles || []).map((a) => `<option value="${esc(a.id)}" ${x.angleId === a.id ? "selected" : ""}>${esc(a.name)}</option>`).join("")}</select></label>
+          <label class="field gen-seq-dir"><span class="muted small">What this email says (optional)</span><input id="gen-seq-dir" class="input" type="text" maxlength="300" data-act="gen-seq-f" data-k="direction" value="${esc(x.direction || "")}" placeholder="${final ? "e.g. we are here whenever Dynamics or Azure comes up" : "e.g. we can also take over their licensing"}"></label>
+        </div>
+        <p class="muted small">${final ? "The close out: brief, no question, and the door left open." : `Built from the first email: same format, a ${k === 1 ? "\"not sure if you saw my last email\"" : "\"tried you a couple of times\""} open and a new point.`}${x.angleId ? " Its own angle ties back to the first email's area." : ""}</p>
+        <div class="row-gap"><button class="btn sm ghost" data-act="gen-seq-edit">${g.seqEdit ? "Done editing" : "Edit this step"}</button>${edited ? `<button class="btn sm ghost" data-act="gen-seq-reset">Rebuild from the first email</button>` : ""}${n > 2 ? `<button class="btn sm ghost" data-act="gen-seq-del">Remove this step</button>` : ""}</div>
+        ${benchHtml(G.benchmarkSequence(all.map((y) => y.out.userPrompt), ""), "Sequence benchmarks")}
+        ${checkHtml(cur.out)}
+        ${field("userPrompt", "User prompt")}
+        ${field("systemPrompt", "System prompt")}
+      </div>`;
+  }
+  /** What this build must include, met or missed. Shown on every build. */
+  function benchHtml(list, title) {
+    if (!list || !list.length) return "";
+    const miss = list.filter((r) => !r.ok);
+    return `<details class="gen-bench ${miss.length ? "warn" : "ok"}"${miss.length ? " open" : ""}><summary class="small">${icon(miss.length ? "alert" : "check")}<strong>${esc(title || "Benchmarks")}:</strong> ${list.length - miss.length} of ${list.length} met${miss.length ? `, ${miss.length} to look at` : ""}</summary>
+      <ul class="gen-bench-list">${list.map((r) => `<li class="${r.ok ? "ok" : "bad"}">${r.ok ? "✓" : "✕"} ${r.step ? `Step ${r.step} · ` : ""}${esc(r.label)}${r.why ? ` <span class="muted">${esc(r.why)}</span>` : ""}</li>`).join("")}</ul></details>`;
+  }
   function focusCheckHtml(built) {
     const f = built.focus;
     const lim = (l) => (l.min ? `${l.min} to ${l.max}` : `up to ${l.max}`) + " words";
@@ -3569,6 +3694,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
     ["v37", "Dec 8, 2026", ["Generator: How it closes is a choice under Tune: Open statement, Statement + question, Question (the default), Soft offer, or Propose a call. The rules panel shows the exact wording each one adds.", "Generator: Length is defined in words. Short is 50 to 70 words in two short paragraphs, Standard is 70 to 90 words in three, and both replace any word count the starting prompt sets. As is keeps the starting prompt's own limit and shows it, read from the prompt itself."]],
     ["v36", "Dec 8, 2026", ["Generator: Copy system prompt and Copy full user prompt buttons on the generated version, alongside Copy all.", "Generator: the generated version now shows read only. Edit opens edit mode: the subject and system prompt as text, and the user prompt by paragraph (edit, swap, remove, add) or as one block. Hand edits are what Copy and Save as draft use, and what the Generation audit records. Changing the angle or Tune doesn't overwrite them; Rebuild from settings drops them."]],
     ["v35", "Dec 8, 2026", ["Generator: a Generation audit under the Generator. Every time a version is saved as a draft or copied, an entry is kept with the date and time, who made it, what it was aimed at (each angle and its wording at the time), the starting prompt, the Tune settings, the subject, and the exact system and user prompts. Filter by what it was aimed at. Entries can't be edited or deleted."]],
+    ["v72", "Dec 22, 2026", ["The Generator is now the Sequence Generator. Build the first email, then Make it a sequence: the follow ups and the close out are built from it as tabs on the right, each with its own touchpoint. Every step keeps the first email's format. A follow up opens with \"not sure if you saw my last email\" (later \"tried you a couple of times\"), says it follows the earlier emails, makes a new point and asks a new question. The close out says you don't want to be a pest, keeps it brief, ends on a statement with no question, and its rules say so.", "Each step can take its own angle (for example licensing on step 3), which ties back to the first email's area, plus an optional line on what that email says. Add or remove steps and edit any step by hand. Copy for Apollo lists every step with a System prompt and a User prompt button, each copied on its own and ticked once done. Save sequence saves every step as a draft, in order. Nothing is sent to Apollo.", "Benchmarks on every build: what the prompt must include (same paragraphs, merge fields and rules, one focus sentence naming the area, nothing pitching another area, timing and touchpoint in their own lines, the sender, no banned words or dashes, the close) and, for a sequence, what connects the steps. 22,800 single-email builds and 1,520 sequences pass them all (npm test runs scripts/benchmark.js).", "The Generator scrolls with the page. Only the output's title and actions stay in view, and the prompts come before the checks.", "Prompt library and Generator work together. Saving stays in the Generator and says where it was filed, with Open in Prompt library. A saved sequence shows in the library as one group, step by step. Any draft or saved sequence has Open in Sequence Generator, which brings back its angle, settings and every step; Save changes then updates those same drafts (Save as new keeps them and adds new ones). Changing an angle or setting rebuilds from where it started. Steps removed from a saved sequence are archived, never deleted. Live prompts have Open in Sequence Generator too.", "New year timing always reads going into the new year, in the user and system prompts of every step, because a sequence sends over several weeks. Older wording (the year wrapping up, a new one starting) is rewritten when a prompt is opened or built on.", "Each later step's system prompt gets its own touchpoint line, even when the first email's has none, and names the step's own angle. The close out's system prompt ends on a statement with no question."]],
     ["v71", "Dec 21, 2026", ["Generator: the user prompt keeps your format exactly. Every paragraph stays in its order, with the merge fields, rules and output line untouched, and there is no angle line or added paragraph on a live Wired CIO prompt. Aiming at an area rewrites only the wording that names it: the focus sentence, the end of your Mention line, the second paragraph's assumption, and the End with question, written the way your live sequences word them.", "Timing goes into those same lines. With New year, the focus sentence ends going into the new year, the Mention line says that with the year wrapping up and a new one starting you thought it was worth following up again, and the closing question asks about the area going into the new year.", "A Touchpoint rewords your sentence about the call attempts and names whoever is sending. Leftover angle lines from older versions are cleaned out of a saved draft used as a starting prompt."]],
     ["v70", "Dec 21, 2026", ["Generator: Dynamics 365 partner (project to ongoing support) is one angle that covers both sides in one email: Dynamics as a new project, or the training and ongoing support after go live, with one partner throughout. Its closing question asks whether a Dynamics partner for a new project, or for support and training after go live, is something they're looking at.", "Generator: two new Dynamics angles. Dynamics 365 ongoing support is the ongoing Dynamics partner, for companies already on Dynamics or Business Central with nobody on hand for fixes, changes and updates. Dynamics 365 implementation is the project side, for companies choosing or planning Dynamics who need a partner to plan and run it. Both work with the area focus, Timing, Touchpoint and mock drafts, and close by asking whether that kind of partner is something they're looking at.", "A first email without Timing now says why you're writing, without the banned phrase reaching out. Seat wording only counts as licensing when it's about license seats."]],
     ["v69", "Dec 21, 2026", ["Generator: Timing and Touchpoint now build the email's whole flow, for any area you aim at. With New year it opens by acknowledging the year wrapping up and the new one starting as the reason you're writing (getting back in touch, or introducing yourself on a first email), the second paragraph takes one problem from the area that fits the person and how Wired CIO helps, and it closes by asking whether that area is something they're looking at for the new year. The starting prompt's own Open with, second paragraph and End with lines step aside; who you are, the merge fields and its rules stay. How it's built shows the flow.", "Test with mock drafts: Claude writes three sample emails from the generated prompt the way Apollo's AI would, for made-up contacts, and scores each one against how the prompt was built (greeting, intro, timing, the area, nothing off-area, the closing question, word count, dashes, banned words, no signature, no links), with a rating out of 10. Compare with the starting prompt runs the same contacts and checks on the prompt as it is in Apollo. Nothing is saved or sent.", "The Focus check now warns when the starting prompt's system and user prompts set different word limits, and Length overrides both.", "Closing questions no longer assume what the person uses today, a value line never becomes a list of three, and with two angles the email stays on one."]],
@@ -3797,7 +3923,7 @@ ${["START-HERE.md", ...zipFiles(id).map((f) => f.name)].map((n) => `- ${n}`).joi
         if (S.prm.editId === t.dataset.id) S.prm.editId = "";
         await savePrompts(); S.toast = "Draft deleted."; break;
       }
-      case "gen-from": { const p = promptById(t.dataset.id); S.gen.baseId = p ? p.id : ""; S.view = "generator"; await loadAngles(); break; }
+      case "gen-from": { const p = promptById(t.dataset.id); if (p) await openInGenerator(p); else { S.gen.baseId = ""; S.view = "generator"; await loadAngles(); } break; }
       case "sb-angle": { const d = sbDraft(), id = t.dataset.id; d.angleIds = d.angleIds.includes(id) ? d.angleIds.filter((x) => x !== id) : d.angleIds.concat(id); S.sb.confirm = false; sbTouched(); break; }
       case "sb-opt": { const d = sbDraft(); d[t.dataset.k] = t.dataset.v; S.sb.confirm = false; sbTouched(); break; }
       case "sb-shape": { const d = sbDraft(); S.sb.undoSteps = clone(d.steps); d.shape = t.dataset.v; d.copiedFrom = ""; d.steps = SB.presetSteps(d.shape); S.sb.open = new Set(); S.sb.confirm = false; sbTouched(); break; }
@@ -3835,7 +3961,7 @@ ${["START-HERE.md", ...zipFiles(id).map((f) => f.name)].map((n) => `- ${n}`).joi
         S.toast = `Prepared "${d.name}" and logged it to the Generation audit. Nothing was sent to Apollo.`;
         break;
       }
-      case "gen-angle": { const ids = S.gen.angleIds; S.gen.angleIds = ids.includes(t.dataset.id) ? ids.filter((x) => x !== t.dataset.id) : ids.concat(t.dataset.id); break; }
+      case "gen-angle": { if (S.gen.from) { S.gen.override = {}; if (S.gen.seq) S.gen.seq.steps.forEach((x) => { x.ov = {}; }); } const ids = S.gen.angleIds; S.gen.angleIds = ids.includes(t.dataset.id) ? ids.filter((x) => x !== t.dataset.id) : ids.concat(t.dataset.id); break; }
       case "gen-angles-clear": S.gen.angleIds = []; break;
       case "gen-keep-base": S.gen.keepBase = !!t.checked; break;
       case "gen-mock": void runMock("generated"); return;
@@ -3863,6 +3989,7 @@ ${["START-HERE.md", ...zipFiles(id).map((f) => f.name)].map((n) => `- ${n}`).joi
       }
       case "gen-opt": {
         const k = t.dataset.k, v = t.dataset.v;
+        if (S.gen.from && S.gen[k] !== v && Object.keys(S.gen.override || {}).length) { S.gen.override = {}; if (S.gen.seq) S.gen.seq.steps.forEach((x) => { x.ov = {}; }); S.toast = "Rebuilt with the new setting. The saved drafts stay as they were until you save."; }
         S.gen[k] = k === "length" && v === "custom" ? `custom:${S.gen.lenMin}-${S.gen.lenMax}` : v;
         break;
       }
@@ -3881,8 +4008,41 @@ ${["START-HERE.md", ...zipFiles(id).map((f) => f.name)].map((n) => `- ${n}`).joi
         const ss = sysSections(o.systemPrompt); ss.splice(Number(t.dataset.i), 1);
         const k = ovKey(); S.gen[k] = { ...(S.gen[k] || {}), systemPrompt: joinSections(ss) }; break;
       }
+      case "gen-seq-start": { S.gen.seqCopied = {}; if (!currentGenOut()) { S.toast = "Pick an angle first."; break; } S.gen.seq = { steps: [newSeqStep(), newSeqStep(), newSeqStep()] }; S.gen.seqAt = 1; S.gen.seqEdit = false; break; }
+      case "gen-seq-stop": S.gen.seq = null; S.gen.seqAt = 0; S.gen.seqEdit = false; break;
+      case "gen-seq-tab": S.gen.seqAt = Number(t.dataset.i) || 0; S.gen.seqEdit = false; break;
+      case "gen-seq-add": { S.gen.seqCopied = {}; const st = S.gen.seq.steps; st.splice(Math.max(0, st.length - 1), 0, newSeqStep()); S.gen.seqAt = st.length - 1; S.gen.seqEdit = false; break; }
+      case "gen-seq-del": { S.gen.seqCopied = {}; const st = S.gen.seq.steps; if (st.length > 1 && S.gen.seqAt > 0) { st.splice(S.gen.seqAt - 1, 1); S.gen.seqAt = Math.min(S.gen.seqAt, st.length); } break; }
+      case "gen-seq-edit": S.gen.seqEdit = !S.gen.seqEdit; break;
+      case "gen-seq-reset": { S.gen.seqCopied = {}; const x = S.gen.seq.steps[S.gen.seqAt - 1]; if (x) x.ov = {}; break; }
+      case "gen-seq-list": S.gen.seqList = !S.gen.seqList; break;
+      case "gen-seq-copy1": {
+        const k = Number(t.dataset.i), key = t.dataset.k, c = seqOuts()[k], n = seqOuts().length;
+        if (c && (await copyText(c.out[key] || ""))) { S.gen.seqCopied = { ...(S.gen.seqCopied || {}), [`${k}:${key}`]: true }; S.toast = `Step ${k + 1} ${key === "userPrompt" ? "user" : "system"} prompt copied (${seqLabel(k, n).toLowerCase()}).`; }
+        else S.toast = "Couldn't copy here.";
+        break;
+      }
+      case "gen-seq-copy": { const c = seqOuts()[S.gen.seqAt]; S.toast = c && (await copyText(c.out[t.dataset.k] || "")) ? "Copied." : "Couldn't copy here."; break; }
+      case "gen-seq-save": await saveGenToLibrary(false); break;
+      case "gen-save-new": await saveGenToLibrary(true); break;
+      case "gen-open-lib": { const d = S.gen.from && promptById(S.gen.from.ids[0]); if (d) { S.prm.sel = d.sequence || S.prm.sel; S.prm.tab = "drafts"; S.prm.editId = ""; S.view = "prompts"; } break; }
+      case "gen-new": { Object.assign(S.gen, { override: {}, seq: null, seqAt: 0, seqEdit: false, seqList: false, seqCopied: {}, from: null }); break; }
+      case "gen-build-seq": {
+        const cur = currentGenOut(); if (!cur) { S.toast = "Pick an angle first."; break; }
+        await loadSeqDrafts();
+        if (S.sb.dirty) await saveSeqDraft(true);
+        const st = genSettings(curView() === "B" ? "B" : "A");
+        const steps = SB.presetSteps("email");
+        steps[0].override = { systemPrompt: cur.out.systemPrompt, userPrompt: cur.out.userPrompt };
+        steps[0].subject = cur.out.subject || "";
+        S.sb.draft = SB.newSeqDraft({ by: S.actor ? S.actor.name : "", name: SB.defaultName(cur.picked), angleIds: cur.picked.map((a) => a.id), sender: st.sender || "", length: st.length || "", cta: st.cta || "question", timing: st.timing || "", baseId: S.gen.baseId || "", shape: "email", steps });
+        Object.assign(S.sb, { open: new Set([steps[1].id]), edit: steps[1].id, confirm: false, tick: false, undoSteps: null, dirty: true });
+        S.view = "builder"; S.toast = "Step 1 is your email. Steps 2 and 3 and the close out are built from it.";
+        break;
+      }
       case "gen-copy": case "gen-save": {
         const pair = S.gen.ab && abReady();
+        if (act === "gen-save" && !pair) { await saveGenToLibrary(false); break; }
         const view = curView();
         const which = pair && act === "gen-save" ? ["A", "B"] : pair && view === "diff" ? ["A", "B"] : [view === "B" ? "B" : "A"];
         const outs = which.map((w) => ({ w, ...genOut(w) })).filter((x) => x.out);
@@ -4193,6 +4353,7 @@ ${["START-HERE.md", ...zipFiles(id).map((f) => f.name)].map((n) => `- ${n}`).joi
       render(); return;
     }
     if (act === "sb-copy") { if (t.value && S.prm.steps[t.value]) { const d = sbDraft(); S.sb.undoSteps = clone(d.steps); d.steps = SB.stepsFromExisting(S.prm.steps[t.value]); d.shape = "copy"; d.copiedFrom = t.value; S.sb.open = new Set(); S.sb.confirm = false; sbTouched(); S.toast = `Copied the steps and waits of ${t.value}. Subjects, notes and prompts are new.`; } render(); return; }
+    if (act === "gen-seq-f") { const x = S.gen.seq && S.gen.seq.steps[S.gen.seqAt - 1]; if (x) x[t.dataset.k] = t.value; S.gen.seqCopied = {}; render(); return; }
     if (act === "sb-step-f") {
       const d = sbDraft(), s = d.steps[Number(t.dataset.i)], k = t.dataset.k;
       if (s) { s[k] = t.value; if (k === "touch") s.touchSet = true; if (k === "type" && !SB.isEmail(t.value)) s.override = {}; SB.retouch(d.steps); S.sb.confirm = false; sbTouched(); }
@@ -4253,6 +4414,12 @@ ${["START-HERE.md", ...zipFiles(id).map((f) => f.name)].map((n) => `- ${n}`).joi
       else if (s && a_ === "sb-step-text") s[sbi.dataset.k] = sbi.value;
       else if (s) s.override = { ...(s.override || {}), [sbi.dataset.k]: sbi.value };
       S.sb.confirm = false; sbTouched(); return;
+    }
+    const gq = ev.target.closest("[data-act='gen-seq-f'],[data-act='gen-seq-ov']");
+    if (gq && S.gen.seq && gq.tagName !== "SELECT") {
+      const x = S.gen.seq.steps[S.gen.seqAt - 1]; if (!x) return;
+      if (gq.dataset.act === "gen-seq-f") x[gq.dataset.k] = gq.value; else x.ov = { ...(x.ov || {}), [gq.dataset.k]: gq.value };
+      return;
     }
     const pd = ev.target.closest("[data-act='prm-df']");
     if (pd && pd.tagName !== "SELECT") { const d = promptById(S.prm.editId); if (d) { d[pd.dataset.k] = pd.value; d.updatedAt = new Date().toISOString(); queueDraftSave(); } return; }
