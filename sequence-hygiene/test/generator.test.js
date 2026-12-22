@@ -358,3 +358,36 @@ test("a later step's system prompt gets its own touchpoint, its own angle, and t
   assert.ok(!/open question/.test(last) && /Touchpoint: this is the last email/.test(last));
   assert.equal(G.retouchSystem(sys, "first"), sys);
 });
+
+test("each step can change its own sender, timing, length and close on top of the first email", () => {
+  const SE = require("../src/promptSeeds.js").SEEDS;
+  const seed = SE.find((x) => /Wired Solutions Outbound/.test(x.sequence) && /Step 1/.test(x.step));
+  const A = (id) => G.DEFAULT_ANGLES.find((a) => a.id === id);
+  const first = G.generate(seed, [A("ms-partner"), A("m365-support")], { timing: "newYear", sender: "carly", length: "custom:60-75" });
+  const u2 = G.followOn(first.userPrompt, { step: 2, angles: [A("ms-partner")], timing: "none" });
+  const a = G.adjustStep(G.retouchSystem(first.systemPrompt, "second"), u2, { sender: "jack", timing: "none", length: "custom:40-55", cta: "statement" });
+  assert.ok(!/going into the new year/.test(a.userPrompt) && !/^Timing:/m.test(a.systemPrompt), "no timing");
+  assert.ok(/I, Jack,/.test(a.userPrompt) && !/Carly/.test(a.userPrompt) && /^Sender: Jack from Wired CIO/m.test(a.systemPrompt), "from Jack");
+  assert.ok(/\(2\) 40 to 55 words total/.test(a.userPrompt) && /Keep the email between 40 and 55 words/.test(a.systemPrompt), "length");
+  assert.ok(/End with a short closing statement around[^\n]*No question\./.test(a.userPrompt) && /end with a statement, not a question/.test(a.userPrompt) && a.systemPrompt.includes(G.CTAS.statement), "close");
+  const same = G.adjustStep(first.systemPrompt, first.userPrompt, {});
+  assert.equal(same.userPrompt, first.userPrompt); assert.equal(same.systemPrompt, first.systemPrompt);
+});
+
+test("a long campaign: 12 steps, each aimed at its own areas, every step connected and none repeating the one before", () => {
+  const SE = require("../src/promptSeeds.js").SEEDS;
+  const seed = SE.find((x) => /Wired Solutions Outbound/.test(x.sequence) && /Step 1/.test(x.step));
+  const A = (id) => G.DEFAULT_ANGLES.find((a) => a.id === id);
+  const first = G.generate(seed, [A("ms-partner"), A("m365-support")], { timing: "newYear" });
+  const plan = [[], ["lic"], ["csp", "lic"], ["azure"], ["security"], ["backup"], ["bc"], ["crm", "dyn-support"], ["automation"], ["managed"], ["ms-partner"], []];
+  const us = [first.userPrompt, ...plan.slice(0, 11).map((ids, i) => G.followOn(first.userPrompt, { step: i + 2, final: i === 10, angles: [A("ms-partner"), A("m365-support")], stepAngles: ids.map(A), timing: "newYear" }))];
+  assert.equal(us.length, 12);
+  assert.deepEqual(G.benchmarkSequence(us, "").filter((r) => !r.ok), []);
+  for (let i = 1; i < 11; i++) {
+    const ids = plan[i - 1];
+    if (ids.length > 1) assert.match(us[i], /whichever of these fits them best/, `step ${i + 1}`);
+    if (ids.length && !ids.every((id) => ["ms-partner", "m365-support"].includes(id))) assert.match(us[i], /alongside|Tie it back/, `step ${i + 1} ties back`);
+  }
+  assert.match(us[10], /focus on just seeing if they are considering one Microsoft partner|having one Microsoft partner/i, "a step aimed at an area step 1 covers narrows to it");
+  assert.match(us[11], /No questions\./);
+});

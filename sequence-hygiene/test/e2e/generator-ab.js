@@ -150,8 +150,20 @@ const mock = () => {
   await pg.click(".gen-seq-tab:has-text('Close out')");
   ok(await pg.isVisible(".gen-seq-step pre:has-text('No questions.')") && await pg.isVisible(".gen-seq-step pre:has-text(\"I don't want to be a pest\")"), "the close out ends on a statement");
   await pg.click(".gen-seq-tab:nth-of-type(3)");
-  await pg.selectOption(".gen-seq-step select[data-k='angleId']", "lic");
-  ok(await pg.isVisible(".gen-seq-step pre:has-text('a licensing review finds the right fit')") && await pg.isVisible(".gen-seq-step p:has-text('ties back')"), "a step can take its own angle and still tie back to the first email");
+  await pg.selectOption(".gen-seq-step select[data-act='gen-seq-aim-add']", "lic");
+  ok(await pg.isVisible(".gen-seq-step pre:has-text('a licensing review finds the right fit')") && await pg.isVisible(".gen-seq-step p:has-text('tie back')"), "a step can take its own angle and still tie back to the first email");
+  // A step can be aimed at several areas, added and removed.
+  await pg.selectOption(".gen-seq-step select[data-act='gen-seq-aim-add']", "csp");
+  ok(await pg.locator(".gen-seq-chip").count() === 2 && await pg.isVisible(".gen-seq-step pre:has-text('whichever of these fits them best')"), "a step can be aimed at two areas at once");
+  await pg.click(".gen-seq-chip:has-text('CSP') button[data-act='gen-seq-aim-del']");
+  ok(await pg.locator(".gen-seq-chip").count() === 1, "an area can be taken off a step");
+  // Each step can change its own settings.
+  await pg.selectOption(".gen-seq-set select[data-k='sender']", "carly");
+  await pg.selectOption(".gen-seq-set select[data-k='cta']", "statement");
+  await pg.selectOption(".gen-seq-set select[data-k='length']", "custom:40-55");
+  ok(await pg.isVisible(".gen-seq-step pre:has-text('as Carly from Wired CIO')") && await pg.isVisible(".gen-seq-step pre:has-text('Keep the email between 40 and 55 words')") && await pg.isVisible(".gen-seq-step pre:has-text('leaving the door open. No question.')"), "a step takes its own From, Length and Close");
+  await pg.click("button[data-act='gen-seq-same']");
+  ok(!(await pg.isVisible(".gen-seq-step pre:has-text('Keep the email between 40 and 55 words')")), "Use the first email's settings puts them back");
   await pg.click("button[data-act='gen-seq-add']");
   ok(await pg.locator(".gen-seq-tab").count() === 5 && await pg.isVisible(".gen-seq-tab:nth-of-type(5):has-text('Close out')"), "+ Add step adds a follow up before the close out");
   await pg.click("button[data-act='gen-seq-list']");

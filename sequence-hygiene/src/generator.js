@@ -719,32 +719,49 @@
   // change (11/23/26 Dynamics Emails, Wired Solutions Outbound): where the email sits, the focus, the open
   // ("not sure if you saw my last email" / "I don't want to be a pest"), a new assumption, and the close.
   const ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"];
+  // How a later step opens, in Jack's live wording, varied so a long sequence never repeats back to back.
+  const LATER_OPENS = ["not sure if you saw my last email, but, reaching back out", "I know I've reached out a couple of times now, but wanted to try you once more",
+    "wanted to follow up on my earlier note", "I know my emails may have landed at a busy time, but wanted to share one more thought",
+    "hope things are going well, wanted to share another way we help companies like theirs", "I wanted to pass along one more idea that might be useful"];
+  const laterOpen = (step) => LATER_OPENS[(Math.max(2, step) - 2) % LATER_OPENS.length];
   function followOn(firstUser, opts) {
     const o = opts || {};
-    const text = nyWording(cleanOld(stripBlock(String(firstUser || ""), USER_START, "\n\n")));
+    let text = nyWording(cleanOld(stripBlock(String(firstUser || ""), USER_START, "\n\n")));
+    if (o.timing === "none") text = stripTiming(text);
     const step = Math.max(2, Number(o.step) || 2), final = !!o.final;
     const name = senderFirstName(o, text);
-    const t = timingPlan(o) || (/going into the new year|year (?:is )?wrapping up/i.test(text) ? TIMING_PLAN.newYear : null);
+    const t = o.timing === "none" ? null : timingPlan(o) || (/going into the new year|year (?:is )?wrapping up/i.test(text) ? TIMING_PLAN.newYear : null);
     const as = list(o.angles);
     const dir = clean(o.direction).replace(/[.\s]+$/, "");
     // A step can speak to its own angle. It still ties back to the first email's area.
-    const sa = o.stepAngle && !as.some((a) => a.id === o.stepAngle.id) ? o.stepAngle : null;
-    const sm = sa ? materialOf(sa) : null;
+    // A step can be aimed at one or more areas of its own. Areas the first email already covers narrow
+    // the step to them; new areas lead the step and tie back to the first email's area.
+    const pick = list(o.stepAngles && o.stepAngles.length ? o.stepAngles : o.stepAngle ? [o.stepAngle] : []);
+    const fresh = pick.filter((p) => !as.some((a) => a.id === p.id));
+    const narrow = pick.length && !fresh.length ? pick : null;
+    const sa = fresh.length ? (pick.length === 1 ? pick[0] : { id: pick.map((p) => p.id).join("+"), name: pick.map((p) => p.name).join(" + ") }) : null;
+    const sm = !sa ? null : pick.length === 1 ? materialOf(pick[0]) : (() => {
+      const ms = pick.map(materialOf), wants = pick.map((p) => ASKS[p.id] || proseName(p));
+      return { focus: `${pick.map(proseName).join(" or ")}, whichever fits them best`, around: ms.map((m) => m.around).join(" and "),
+        assume: `whichever of these fits them best, ${ms.map((m) => m.assume).join(", or ")}`, ask: `whether ${wants.join(" or ")} is something they have ever thought about or may be pursuing`, close: pick.map(proseName).join(" or ") };
+    })();
         // The area, read from the first email's own focus sentence (or the angles when it has none).
     const fm = /for this email,?\s+(?:focus\s+)+on\s+(?:our reason for reaching out to be around\s+)?(.+?)(?:,\s*(?:going into the new (?:year|quarter)|while companies plan next year))?\.(?:\s|$)/i.exec(text);
     const lm = /for this (?:last|final) email[^.]*?dive in deeper around\s+(.+?)(?:,\s*and are always\b|\.(?:\s|$))/i.exec(text);
-    const area = fm ? fm[1].replace(/,\s*whichever fits them best$/i, "") : lm ? lm[1].replace(/,\s*whichever fits them best$/i, "") : as.length ? as.map(proseName).join(" or ") : "their Microsoft setup";
+    let area = fm ? fm[1].replace(/,\s*whichever fits them best$/i, "") : lm ? lm[1].replace(/,\s*whichever fits them best$/i, "") : as.length ? as.map(proseName).join(" or ") : "their Microsoft setup";
+    const areaN = narrow ? narrow.map(proseName).join(" or ") : null;
     const em = /end with an? (?:open(?: |-)?ending |open |short )?question around\s+(.+?)(?:,\s*(?:going into the new (?:year|quarter)|for the quarter ahead|as they plan next year))?\.(?:\s|$)/i.exec(text);
-    const askCore = em ? em[1] : `whether ${area} is something they have ever thought about`;
+    let askCore = em ? em[1] : `whether ${area} is something they have ever thought about`;
+    if (narrow) { area = areaN; askCore = `whether ${narrow.map((p) => ASKS[p.id] || proseName(p)).join(" or ")} is something they have ever thought about or may be pursuing`; }
     const am = /\b(?:industries|theirs|like theirs|companies)\s+around\s+(.+?)(?=\s+and thought\b|\.(?:\s|$))/i.exec(text);
     const around = am ? am[1] : area;
     const NUM = ["", "one", "two", "three", "four", "five", "six", "seven"];
-    const earlier = step === 2 ? "my earlier email" : `my ${NUM[step - 1] || step - 1} earlier emails`;
+    const earlier = step === 2 ? "my earlier email" : step <= 5 ? `my ${NUM[step - 1]} earlier emails` : "my earlier emails";
     const ny = t ? (t === TIMING_PLAN.newYear ? " in the new year" : t === TIMING_PLAN.newQuarter ? " this quarter" : " as they plan next year") : "";
     const tf = t && t.focus ? `, ${t.focus}` : "";
     // A new assumption for each middle step: the next pain point of the picked area, or the direction given.
     // Each angle's next point first (step 2 takes the first angle's, step 3 the second's), then its main one.
-    const pool = as.length ? [...as.map((a) => materialOf(a).next), ...as.map((a) => materialOf(a).later)].filter(Boolean) : [];
+    const pa = narrow || as, pool = pa.length ? [...pa.map((a) => materialOf(a).next), ...pa.map((a) => materialOf(a).later)].filter(Boolean) : [];
     const pain = pool.length ? pool[(step - 2) % pool.length] : "";
     let skip = false;
     const seen = { touch: false, open: false, assume: false, end: false };
@@ -766,7 +783,7 @@
           return (seen.touch = true) && final ? `This is my last email in this sequence, after a few calls and emails in which I, ${name}, was unable to reach the prospect.`
             : `This email is a follow up to ${earlier}, after a few call attempts in the past in which I, ${name}, was unable to reach the prospect by phone.`;
         if (FOCUS_SENT_RE.test(sent))
-          return final ? `For this last email, keep it brief and high level, just let them know we are always here to dive in deeper around ${dir || (sa ? `${area} or ${proseName(sa)}` : area)}, and are always interested in having a conversation to see if it makes sense to go deeper${tf}.`
+          return final ? `For this last email, keep it brief and high level, just let them know we are always here to dive in deeper around ${dir || (sa ? `${area} or ${sm.close}` : areaN || area)}, and are always interested in having a conversation to see if it makes sense to go deeper${tf}.`
             : dir ? `For this email focus on our reason for reaching out to be around ${dir}${tf}.`
             : sm ? `For this email focus on our reason for reaching out to be around ${sm.focus}, as another way we help alongside ${area}${tf}.`
             : `For this email focus on just seeing if they are considering ${area} at all now or in the future${tf}.`;
@@ -774,7 +791,7 @@
           seen.open = true;
           if (final) return `Open with a statement around, I, ${name}, have reached out a few times different ways now and I don't want to be a pest, then let them know I thought it was worth another shot to reach them.`;
           const rest = /introduce yourself in the first sentence as [^,.]+?from Wired CIO(.*)$/i.exec(sent);
-          return `Open with something similar to, ${step === 2 ? "not sure if you saw my last email, but, reaching back out" : "I know I've reached out a couple of times now, but wanted to try you once more"}, then introduce yourself in the first sentence as ${name} from Wired CIO${rest ? rest[1] : "."}`;
+          return `Open with something similar to, ${laterOpen(step)}, then introduce yourself in the first sentence as ${name} from Wired CIO${rest ? rest[1] : "."}`;
         }
         if (/^\s*mention that you\b/i.test(sent))
           return final ? `Let them know we have worked with similar companies to theirs around ${around}${t ? `, and ${t === TIMING_PLAN.newYear ? "going into the new year" : `with ${t.why.replace(/^with /, "")}`}, it felt like a good time to reach out once more` : ""}.`
@@ -800,7 +817,7 @@
       const line = final ? `This is my last email in this sequence, after a few calls and emails in which I, ${name}, was unable to reach the prospect.` : `This email is a follow up to ${earlier}, after a few call attempts in the past in which I, ${name}, was unable to reach the prospect by phone.`;
       paras[ctx] = paras[ctx].replace(/^(.*?[.!?])(\s|$)/s, `$1 ${line}$2`);
     }
-    if (!seen.open && firstBody !== undefined) paras[firstBody] = `${final ? `Open with a statement around, I, ${name}, have reached out a few times different ways now and I don't want to be a pest, then let them know I thought it was worth another shot to reach them.` : `Open with something similar to, ${step === 2 ? "not sure if you saw my last email, but, reaching back out" : "I know I've reached out a couple of times now, but wanted to try you once more"}, then introduce yourself in the first sentence as ${name} from Wired CIO.`} ${paras[firstBody]}`;
+    if (!seen.open && firstBody !== undefined) paras[firstBody] = `${final ? `Open with a statement around, I, ${name}, have reached out a few times different ways now and I don't want to be a pest, then let them know I thought it was worth another shot to reach them.` : `Open with something similar to, ${laterOpen(step)}, then introduce yourself in the first sentence as ${name} from Wired CIO.`} ${paras[firstBody]}`;
     if (lastBody !== undefined) {
       if (!seen.assume) {
         const what = dir ? `${lowerFirst(dir)}, and how Wired CIO helps with it` : sm ? sm.assume : pain ? lowerFirst(pain) : `a different side of ${area}, and how Wired CIO helps with it`;
@@ -814,6 +831,53 @@
   /** The same system prompt for another touchpoint: its Touchpoint line swapped, everything else as is. */
   /** The system prompt for a later step: its own touchpoint line (swapped, or added before the end of
    * the focus block when the prompt has none) and, on the close out, an ending with no question. */
+  /** Take timing wording out of a prompt (for a step set to no timing). */
+  function stripTiming(text) {
+    const tails = Object.values(TIMING_PLAN).flatMap((t) => [t.focus, t.ask, t.mention]).filter(Boolean);
+    let s = String(text || "").replace(/\s*After the introduction, say in a few plain words that going into the new year, [^.]*\./g, "");
+    for (const x of new Set(tails)) s = s.split(`, and ${x}, thought`).join(" and thought").split(`, ${x}`).join("").split(` ${x}`).join("");
+    return s.replace(/ in the new year\b/g, "").replace(/^Timing:[^\n]*\n?/m, "");
+  }
+  /** One step's own settings, applied on top of what it was built from. Each key left empty keeps the
+   * first email's: sender (jack/carly/both), timing (none or a timing), length ("short", "standard" or
+   * "custom:60-75"), cta (a close). Returns { systemPrompt, userPrompt }. */
+  function adjustStep(sys, usr, set, opts) {
+    const o = set || {}, final = !!(opts && opts.final);
+    let S_ = String(sys || ""), U = String(usr || "");
+    if (o.sender && SENDERS[o.sender]) {
+      S_ = /^Sender:[^\n]*$/m.test(S_) ? S_.replace(/^Sender:[^\n]*$/m, SENDERS[o.sender]) : S_.replace(/^### End of focus/m, `${SENDERS[o.sender]}\n### End of focus`);
+      S_ = swapSender(S_, o.sender).text; U = swapSender(U, o.sender).text;
+    }
+    if (o.timing) {
+      const line = o.timing === "none" ? "" : TIMINGS[o.timing] || "";
+      S_ = /^Timing:[^\n]*$/m.test(S_) ? S_.replace(/^Timing:[^\n]*\n?/m, line ? `${line}\n` : "") : line ? S_.replace(/^### End of focus/m, `${line}\n### End of focus`) : S_;
+    }
+    const r = o.length ? lengthRange(o.length) : null;
+    if (r) {
+      const ll = lengthLine(o.length);
+      S_ = /^Keep the email between[^\n]*$/m.test(S_) ? S_.replace(/^Keep the email between[^\n]*$/m, ll) : S_.replace(/^### End of focus/m, `${ll}\n### End of focus`);
+      S_ = S_.replace(/Every email is \d{2,3} words max/i, `Every email is ${r[1]} words max`);
+      U = U.replace(/\(2\)\s*(?:\d{2,3} to \d{2,3}|under \d{2,3}) words total/i, `(2) ${r[0]} to ${r[1]} words total`);
+    }
+    if (o.cta && CTAS[o.cta]) {
+      const ctaRe = new RegExp(`^(?:${Object.values(CTAS).map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")}|End with a short, warm closing statement that leaves the door open\\. No question\\.)$`, "m");
+      S_ = ctaRe.test(S_) ? S_.replace(ctaRe, CTAS[o.cta]) : S_.replace(/^### End of focus/m, `${CTAS[o.cta]}\n### End of focus`);
+      const asks = o.cta === "question" || o.cta === "statementQuestion";
+      if (!asks && !final) {
+        U = U.replace(/End with (?:a short |an )?open ending question around (.+?)(?:, asked a different way than the earlier emails?)?\./, (m, x) => `End with a short closing statement around ${x.replace(/^whether (.+?) is something they have ever thought about(?: or may be pursuing)?/i, "$1, and that we are here if it is ever worth a conversation")}, leaving the door open${o.cta === "call" ? ", with a low pressure offer of a short call" : o.cta === "soft" ? ", with a soft offer to share more" : ""}. No question.`)
+          .replace(/one question max in the email/i, "end with a statement, not a question")
+          .replace(/, plus the question mark on the closing ask/i, "")
+          .replace(/followed by the one-line closing ask/i, "followed by a one-line closing statement")
+          .replace(/no rhetorical questions except the closing ask/i, "no questions at all");
+      }
+      if (asks && final) {
+        U = U.replace(/ No questions\./, " Then one short, open question that grows out of the email.")
+          .replace(/end with a statement, not a question/i, "one question max, at the end")
+          .replace(/no questions at all/i, "no rhetorical questions except the closing ask");
+      }
+    }
+    return { systemPrompt: S_, userPrompt: U };
+  }
   /** Older New year wording ("year wrapping up", "new one starting") becomes "going into the new year",
    * since a sequence's emails send over several weeks. */
   /** "say that going into the new year, you wanted…" reads once, not twice. */
@@ -1028,7 +1092,7 @@
     return [...byId.values()];
   }
 
-  const api = { benchmark, benchmarkSequence, MATERIAL, followOn, retouchSystem, nyWording, MOCK_CONTACTS, fillMerge, mockRequest, scoreDraft, AREAS, AREA_LABELS, areasOf, focusText, TOPIC_START, TOPIC_END, TIMINGS, TIMING_LABELS, TIMING_TAIL, timingLine, swapSender, scrubDynamics, NO_DYNAMICS, isDynamicsAngle, TOUCHES, TOUCH_LABELS, LINES, DEFAULT_ANGLES, LENGTHS, LENGTH_RANGES, lengthRange, lengthLine, wordLimitOf, CTAS, CTA_LABELS, SENDERS, HUMAN, CLOSE_DEFAULT, BANNED, FEAR, ONE_AREA, MANY_AREAS, FOCUS_START, FOCUS_END, focusBlock, generate, nameOf, copyCheck, splitParts, newAngle, mergeAngles };
+  const api = { benchmark, benchmarkSequence, MATERIAL, followOn, retouchSystem, nyWording, adjustStep, stripTiming, MOCK_CONTACTS, fillMerge, mockRequest, scoreDraft, AREAS, AREA_LABELS, areasOf, focusText, TOPIC_START, TOPIC_END, TIMINGS, TIMING_LABELS, TIMING_TAIL, timingLine, swapSender, scrubDynamics, NO_DYNAMICS, isDynamicsAngle, TOUCHES, TOUCH_LABELS, LINES, DEFAULT_ANGLES, LENGTHS, LENGTH_RANGES, lengthRange, lengthLine, wordLimitOf, CTAS, CTA_LABELS, SENDERS, HUMAN, CLOSE_DEFAULT, BANNED, FEAR, ONE_AREA, MANY_AREAS, FOCUS_START, FOCUS_END, focusBlock, generate, nameOf, copyCheck, splitParts, newAngle, mergeAngles };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.SH_GEN = api;
 })(typeof window !== "undefined" ? window : globalThis);
