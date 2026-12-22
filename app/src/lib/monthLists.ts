@@ -33,8 +33,15 @@ export const BAD_TAG = "bad leads";
 
 /** The product lines a month is split by. `none` is deliberately absent:
  *  a lead with no product line has nothing to sort into, and a list of
- *  them is not something to push at a sequence. */
-export const MONTH_LIST_LINES: ProductKey[] = ["dynamics", "m365", "power"];
+ *  them is not something to push at a sequence.
+ *
+ *  12/22, per Jack: "delete any power platform related list". Power Platform
+ *  is dropped from the BUILD as well as deleted, because deleting alone
+ *  would be pointless — the next "Build month & year lists" click would put
+ *  every one of them straight back. Same reasoning as EARLIEST_LIST_PERIOD
+ *  below. `"power"` is still a real ProductKey everywhere else in the app;
+ *  it is only no longer a month list. One word to put back. */
+export const MONTH_LIST_LINES: ProductKey[] = ["dynamics", "m365"];
 
 /** What a month list holds. Strong Signal is split per product line — that
  *  is the "m365 vs dynamics" sort Jack asked for. Bad Leads are ONE list
@@ -180,10 +187,13 @@ export function plannedMonthLists(leads: StoredLead[], facts: Map<string, RuleFa
     bump("year", yearOfMonth(f.arrivalMonth), slug);
   }
 
-  const ordered: MonthListKind[] = [
-    ...MONTH_LIST_LINES.map((line) => ({ grade: "strong" as const, line })),
-    { grade: "bad" as const },
-  ];
+  // 12/22, per Jack: "delete bad leads and half baked lists". Bad Leads is
+  // dropped from the build for the same reason Power Platform is — a delete
+  // the next build undoes is not a delete. The `bad` KIND stays in the type
+  // and in monthListName/monthListRule on purpose: a Bad Leads list already
+  // stored still renders and still refreshes, exactly the way a stored row
+  // under a retired flag does everywhere else in this app.
+  const ordered: MonthListKind[] = MONTH_LIST_LINES.map((line) => ({ grade: "strong" as const, line }));
   const out: PlannedMonthList[] = [];
   // Years first, then months — the year list is the one Jack works a whole
   // push from; both are newest first, which is how Lists already reads.
@@ -217,6 +227,20 @@ export function plannedMonthLists(leads: StoredLead[], facts: Map<string, RuleFa
  *  appear on the next build. */
 export function monthListSlugOf(l: LeadList): string | null {
   return typeof l.monthListSlug === "string" ? l.monthListSlug : null;
+}
+
+/**
+ * Every list the PLATFORM built, as opposed to one Jack made.
+ *
+ * 12/22, per Jack: "keep just what i have created myself delete the assumed
+ * list". The marker is `monthListSlug`, which only this module's build pass
+ * ever writes — so this can never return a list he hand-picked in the
+ * Scanner, saved from "Ask for leads", or accepted from the Refresher.
+ * Those three all stay, which is what he asked for; the Refresher ones in
+ * particular carry the record of who was already pushed to Apollo.
+ */
+export function autoBuiltLists(lists: LeadList[]): LeadList[] {
+  return lists.filter((l) => !!monthListSlugOf(l));
 }
 
 /** The planned lists that do not exist yet. */

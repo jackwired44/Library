@@ -93,7 +93,16 @@ const SEED = [
   ok('no "Check in Apollo" button', await p.locator('button[aria-label*="in Apollo"]').filter({ hasText: 'Check' }).count() === 0);
   ok('no "Refresh all from Apollo"', !/Refresh all from Apollo/.test(txt));
   ok('no "Mark N as sent"', !/Mark \d[\d,]* as sent/.test(txt));
-  ok('no bare "Refresh" button on a list', await p.locator('button[aria-label^="Refresh "]').count() === 0);
+  // Re-pointed 2026-12-22: this used a broad aria-label^="Refresh " prefix,
+  // which now also catches "Refresh notes on <list>" — a DIFFERENT button,
+  // added the same day at Jack's request. What this check was always about
+  // is the dropped Apollo smart-list refresh, so it names it, and the new
+  // button is asserted present beside it rather than the two being confused.
+  ok('no Apollo smart-list "Refresh" button on a list',
+    await p.locator('button[aria-label^="Refresh list "]').count() === 0
+      && await p.locator('button').filter({ hasText: /^↻ Refresh$/ }).count() === 0);
+  ok('  ...but the new "Refresh notes" button IS there',
+    await p.locator('button[aria-label^="Refresh notes on "]').count() > 0);
   ok('no "Smart list" label anywhere', !/Smart list/i.test(txt));
   ok('no smart/hand-built kind filter', await p.locator('select[aria-label="Filter by kind"]').count() === 0);
 

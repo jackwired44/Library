@@ -57,13 +57,19 @@ const ok = (n, c, d = '') => { c ? (pass++, console.log('  ok   ' + n)) : (fail+
   // --- build --------------------------------------------------------------
   await page.locator('button', { hasText: 'Build month' }).first().click(); await sleep(1200);
   t = await main();
-  ok('it reports what it built', /Built 6 lists/.test(t), t.slice(0, 400));
+  // Re-pointed 2026-12-22, per Jack ("delete any power platform related
+  // list", "delete bad leads and half baked lists"): both kinds are dropped
+  // from the BUILD, not merely deleted once, so this upload's three leads
+  // now make four lists (Dynamics + M365, month and year) rather than six.
+  // Every assertion below is the same one, counted against the new set, and
+  // the Bad Leads pair becomes the stronger check that it is not built.
+  ok('it reports what it built', /Built 4 lists/.test(t), t.slice(0, 400));
   ok('  ...the year lists too, beside the month ones', /2026 — Dynamics 365/.test(t) && /Nov 2026 — Dynamics 365/.test(t), t.slice(0, 600));
   ok('  ...and the year one is not just the month renamed',
-    (t.match(/2026 — Bad Leads/g) || []).length >= 1 && /Nov 2026 — Bad Leads/.test(t));
+    (t.match(/2026 — M365 \/ Azure/g) || []).length >= 1 && /Nov 2026 — M365 \/ Azure/.test(t));
   ok('a Dynamics list for the month exists', /Nov 2026 — Dynamics 365/.test(t), t.slice(0, 500));
   ok('  ...an M365 / Azure one', /Nov 2026 — M365 \/ Azure/.test(t));
-  ok('  ...and a Bad Leads one', /Nov 2026 — Bad Leads/.test(t));
+  ok('  ...and NO Bad Leads one — it is no longer built', !/Bad Leads/.test(t), t.slice(0, 500));
   ok('no empty Power Platform list was created', !/Power Platform/.test(t), 'no Power Platform lead in this upload');
 
   // --- the right lead is in the right list --------------------------------
@@ -74,15 +80,19 @@ const ok = (n, c, d = '') => { c ? (pass++, console.log('  ok   ' + n)) : (fail+
   ok('  ...and not the M365 one', !/BRIDGE CO/.test(card));
   ok('  ...and not the bad one', !/TINY CO/.test(card));
 
-  await listCard('Nov 2026 — Bad Leads').locator('button').first().click(); await sleep(700);
-  card = (await listCard('Nov 2026 — Bad Leads').innerText()).replace(/\s+/g, ' ');
-  ok('the Bad Leads list holds the bad lead', /TINY CO/.test(card), card.slice(0, 300));
-  ok('  ...and no Strong Signal lead', !/ACME CO/.test(card) && !/BRIDGE CO/.test(card));
+  // Re-pointed 2026-12-22: there is no Bad Leads list to open any more. The
+  // M365 one stands in, so the "right lead in the right list" check keeps
+  // both directions — and the bad lead must be in neither.
+  await listCard('Nov 2026 — M365 / Azure').locator('button').first().click(); await sleep(700);
+  card = (await listCard('Nov 2026 — M365 / Azure').innerText()).replace(/\s+/g, ' ');
+  ok('the M365 list holds the M365 lead', /BRIDGE CO/.test(card), card.slice(0, 300));
+  ok('  ...and not the Dynamics one', !/ACME CO/.test(card));
+  ok('  ...and the bad lead is on no list at all', !/TINY CO/.test(card));
 
   // --- a second build is a no-op -----------------------------------------
   await page.locator('button', { hasText: 'Build month' }).first().click(); await sleep(1000);
   t = await main();
-  ok('a second build creates nothing', /Every month and year list already exists \(6\)/.test(t), t.slice(0, 400));
+  ok('a second build creates nothing', /Every month and year list already exists \(4\)/.test(t), t.slice(0, 400));
   ok('  ...and does not duplicate a list', (t.match(/Nov 2026 — Dynamics 365/g) || []).length === 1);
 
   // --- it still carries its rule, so it keeps building --------------------
@@ -100,14 +110,19 @@ const ok = (n, c, d = '') => { c ? (pass++, console.log('  ok   ' + n)) : (fail+
       q.onerror = () => rej(q.error);
     };
   }), 'wiredCioUnifiedLeadScannerLibrary_v1');
-  ok('every month and year list still carries its rule', ruled === 6, String(ruled));
+  // Count re-pointed 2026-12-22 with the build set (6 -> 4); what it
+  // asserts — every built list still carries the rule that keeps it current
+  // — is unchanged.
+  ok('every month and year list still carries its rule', ruled === 4, String(ruled));
   ok('and the dropped "Smart list" label is gone from the page', !/Smart list/i.test(t));
 
   // --- survives a reload --------------------------------------------------
   await page.reload(); await sleep(1800);
   await page.locator('.side-nav-btn', { hasText: 'Lists' }).first().click(); await sleep(1000);
   t = await main();
-  ok('the lists survive a reload', /Nov 2026 — Dynamics 365/.test(t) && /Nov 2026 — Bad Leads/.test(t), t.slice(0, 400));
+  // Re-pointed 2026-12-22: Bad Leads is no longer built, so the M365 list
+  // is the second one checked. Same assertion, current set.
+  ok('the lists survive a reload', /Nov 2026 — Dynamics 365/.test(t) && /Nov 2026 — M365 \/ Azure/.test(t), t.slice(0, 400));
   ok('  ...and are still not duplicated', (t.match(/Nov 2026 — M365 \/ Azure/g) || []).length === 1);
 
   ok('no page errors', errs.length === 0, errs.join(' | '));

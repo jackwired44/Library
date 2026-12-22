@@ -14,7 +14,7 @@ import type { RosterIndex } from "../lib/apolloRoster";
 import { apolloDetailOf, NEEDS, STATUS_META, STATUS_ORDER, type Status } from "./ApolloStatus";
 import ListPushPanel from "./ListPushPanel";
 import { confirmAction } from "../lib/confirmBox";
-import { EARLIEST_LIST_PERIOD, listsBeforeCutoff, periodLabel } from "../lib/monthLists";
+import { EARLIEST_LIST_PERIOD, autoBuiltLists, listsBeforeCutoff, periodLabel } from "../lib/monthLists";
 import type { ApolloRosterEntry } from "../lib/apolloRoster";
 import type { FoundSequence } from "../lib/apolloLive";
 
@@ -51,6 +51,10 @@ interface ListsProps {
   onBuildMonthLists?: () => { created: number; alreadyThere: number };
   /** Read-only Apollo sequence search by name. */
   onSearchSequences?: (q: string) => Promise<FoundSequence[]>;
+  /** 12/22, per Jack: "click refresh leads with current main scanner rules
+   *  … refresh the text and notes then download". Re-runs today's rules over
+   *  this list's leads and pulls the result into its rows. */
+  onRefreshListNotes?: (id: string) => Promise<{ changed: number; unmatched: number; rescanned: number }>;
 }
 
 /** One list row matched to its stored lead and where that lead stands. */
@@ -63,7 +67,7 @@ const TIER_LABEL: Record<string, { label: string; color: string; bg: string }> =
   dq: { label: "Bad Lead", color: "#B5443B", bg: "#FBEAE8" },
 };
 
-export default function ListsView({ lists, loading, error, onRename, onDelete, onRemoveRow, onUpdateMeta, onReorder, onCycle, leads = [], apolloIndex = null, onCheckLeads, checkBusy = false, roster = [], onSearchSequences, onBuildMonthLists }: ListsProps) {
+export default function ListsView({ lists, loading, error, onRename, onDelete, onRemoveRow, onUpdateMeta, onReorder, onCycle, leads = [], apolloIndex = null, onCheckLeads, checkBusy = false, roster = [], onSearchSequences, onBuildMonthLists, onRefreshListNotes }: ListsProps) {
   // Per Jack: "in the lists tab i need to be able to run these against"
   // Apollo. A list row is a snapshot, so it is matched to its stored lead the
   // usual way: same email, or the same full name at the same company.
@@ -207,6 +211,11 @@ export default function ListsView({ lists, loading, error, onRename, onDelete, o
   // "april 2026 should be th oldest". A year list is kept while any of it is
   // in range, so 2026 stays and 2025 goes — see listPeriodMonth.
   const oldLists = useMemo(() => listsBeforeCutoff(lists), [lists]);
+  /** Every list the platform built itself — see autoBuiltLists. */
+  const autoBuilt = useMemo(() => autoBuiltLists(lists), [lists]);
+  /** Which list is having its rows refreshed, and what the last run did. */
+  const [refreshingId, setRefreshingId] = useState<string | null>(null);
+  const [refreshNote, setRefreshNote] = useState<{ id: string; text: string } | null>(null);
   const cutoffLabel = periodLabel(EARLIEST_LIST_PERIOD, "month");
   const known = useMemo(() => knownSequenceNames(leads, roster), [leads, roster]);
   const comparing = lists.find((l) => l.id === comparingId && l.targetSequence) ?? null;
@@ -416,9 +425,30 @@ export default function ListsView({ lists, loading, error, onRename, onDelete, o
                       : "No leads to build lists from yet.",
                 );
               }}
-              title="Creates a smart list for every month AND every year that has leads, split by product line, plus a Bad Leads list for each. A list that already exists is left alone — nothing is duplicated or overwritten.">
+              title="Creates a list for every month AND every year that has leads, split by product line (Dynamics 365 and M365 / Azure). A list that already exists is left alone — nothing is duplicated or overwritten.">
               ＋ Build month &amp; year lists
             </button>
+            {/* 12/22, per Jack: "keep just what i have created myself delete
+                the assumed list". Only lists this platform built itself —
+                every one carries a monthListSlug, which nothing else writes,
+                so a list he hand-picked, saved from Ask for leads, or
+                accepted from the Refresher can never be in here. */}
+            {autoBuilt.length > 0 && (
+              <button className="btn btn-sm btn-danger" aria-label="Delete auto-built lists"
+                onClick={async () => {
+                  const names = autoBuilt.slice(0, 12).map((l) => l.name).join("\n");
+                  const more = autoBuilt.length > 12 ? `\n…and ${autoBuilt.length - 12} more` : "";
+                  if (!(await confirmAction(
+                    `Delete ${autoBuilt.length} list${autoBuilt.length === 1 ? "" : "s"} the platform built itself?\n\n${names}${more}\n\nEvery list you made yourself is kept — hand-picked lists, saved searches and Refresher hand-offs are not touched.\n\nThis only removes the lists; every lead stays in All leads, History and the Lead Library. This can't be undone.`,
+                    "Delete lists",
+                  ))) return;
+                  for (const l of autoBuilt) onDelete(l.id);
+                  setMonthNote(`Deleted ${autoBuilt.length} auto-built list${autoBuilt.length === 1 ? "" : "s"}. Power Platform and Bad Leads are no longer built at all, so those will not come back; the rest return only if you click Build above.`);
+                }}
+                title="Removes every month and year list the platform generated. Lists you built yourself are never touched. The leads themselves are not deleted.">
+                🗑 Delete {autoBuilt.length} auto-built
+              </button>
+            )}
             {oldLists.length > 0 && (
               <button className="btn btn-sm btn-danger" aria-label="Delete lists before the cutoff"
                 onClick={async () => {
@@ -658,6 +688,39 @@ export default function ListsView({ lists, loading, error, onRename, onDelete, o
                               </button>
                             );
                           })()}
+                          {/* 12/22, per Jack: "click refresh leads with
+                              current main scanner rules so i can add old
+                              leads to a list refresh the text and notes then
+                              download". Sits before Download on purpose —
+                              that is the order he works it in. */}
+                          {onRefreshListNotes && (
+                            <button className="btn btn-sm btn-secondary"
+                              disabled={refreshingId !== null || !list.rows.length}
+                              aria-label={`Refresh notes on ${list.name}`}
+                              onClick={async () => {
+                                setRefreshingId(list.id);
+                                setRefreshNote(null);
+                                try {
+                                  const r = await onRefreshListNotes(list.id);
+                                  setRefreshNote({
+                                    id: list.id,
+                                    text: r.changed
+                                      ? `${r.changed.toLocaleString()} row${r.changed === 1 ? "" : "s"} updated${r.unmatched ? ` · ${r.unmatched.toLocaleString()} not in All leads, left as they were` : ""}`
+                                      : r.unmatched === list.rows.length
+                                        ? "None of these leads are in All leads, so there is nothing to read a fresh note from."
+                                        : `Checked ${r.rescanned.toLocaleString()} lead${r.rescanned === 1 ? "" : "s"} · every row already matches today's rules`,
+                                  });
+                                } finally {
+                                  setRefreshingId(null);
+                                }
+                              }}
+                              title="Re-runs today's Main Scanner rules over this list's leads, then pulls the fresh note and product line into the rows here — so the download carries the current note, not the one from the day the lead was added. Contact details you uploaded are never overwritten.">
+                              {refreshingId === list.id ? "↻ Refreshing…" : "↻ Refresh notes"}
+                            </button>
+                          )}
+                          {refreshNote?.id === list.id && (
+                            <span className="muted" data-refresh-note style={{ fontSize: 12 }}>{refreshNote.text}</span>
+                          )}
                           <button onClick={() => download(list)} disabled={!n} aria-label={`Download ${list.name}`}
                             title="Everyone on the list who is not held back. Downloading marks them as sent, so later lists skip them."
                             style={{ background: "#2CC295", color: "#081E22", border: "none", borderRadius: 8, padding: "6px 12px", fontWeight: 700, opacity: n ? 1 : 0.5 }}>

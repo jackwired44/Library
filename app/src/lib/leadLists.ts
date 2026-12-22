@@ -6,7 +6,7 @@
 // wants. See CLAUDE.md "Custom Lead Lists."
 
 import { dbGetAll, dbPut, dbDelete, STORE_LEAD_LISTS } from "./db";
-import { buildExportRow, getFullName, normalizeDupKey, EXPORT_LABELS, type CategoryKey, type ExportRow, type ResultRow, type Tier } from "./detection";
+import { buildExportRow, getFullName, normalizeDupKey, splitFullName, EXPORT_LABELS, type CategoryKey, type ExportRow, type ResultRow, type Tier } from "./detection";
 import { toCSV } from "./csv";
 import { buildContactIndex, lookupContact, type Contact } from "./contacts";
 import type { SmartRule } from "./smartRules";
@@ -609,4 +609,81 @@ export function stampSent(list: LeadList, rowKeys: string[], at = new Date().toI
   const next = { ...(list.sentAt ?? {}) };
   for (const k of rowKeys) if (!next[k]) next[k] = at;
   return next;
+}
+
+/* ── Refreshing a list's rows with today's scanner rules ─────────────────
+ *
+ * 12/22, per Jack: "add a feature to click refresh leads with current main
+ * scanner rules so i can add old leads to a list refresh the text and notes
+ * then download".
+ *
+ * THE GAP THIS CLOSES. A `ListedLeadRow` is a SNAPSHOT, frozen at the moment
+ * the lead was added — that is deliberate (removing or re-grading the lead
+ * later must not silently rewrite a campaign that has already gone out). But
+ * it also means re-running the note rules over the lead store does nothing
+ * for a list built months ago: the list, and its download, still carry the
+ * old note. This re-syncs the scan-derived fields from the lead, on an
+ * explicit click, never on its own.
+ *
+ * What it rewrites, and what it will not:
+ *   - Notes and Product Area come from the lead. They ARE the scan's output,
+ *     so today's rules are the right answer for them.
+ *   - A legacy name with everything in First Name is split, with the same
+ *     splitFullName the download repair uses, so the two cannot disagree.
+ *   - Title, Company, Email and the phones are only ever FILLED IN when the
+ *     row is blank. Those came off the CSV Jack chose; the refresh has no
+ *     business overwriting a contact detail with a different upload's.
+ */
+export interface RowsRefreshed {
+  rows: ListedLeadRow[];
+  /** Rows whose text actually moved. */
+  changed: number;
+  /** Rows with no stored lead to read from — nothing was done to them. */
+  unmatched: number;
+}
+
+/** The scan-derived source for one row. `notes` is the note exactly as it
+ *  should be exported (previous-note line included). */
+export interface RowSource {
+  notes: string;
+  productArea?: string;
+  tier?: Tier;
+  title?: string;
+  company?: string;
+  email?: string;
+  phone?: string;
+  mobilePhone?: string;
+}
+
+export function refreshListRows(
+  rows: ListedLeadRow[],
+  sourceFor: (row: ListedLeadRow) => RowSource | undefined,
+): RowsRefreshed {
+  let changed = 0;
+  let unmatched = 0;
+  const out = rows.map((row) => {
+    const src = sourceFor(row);
+    if (!src) { unmatched += 1; return row; }
+    const next: ListedLeadRow = { ...row };
+    // Legacy rows (before the 11/30 split) hold the whole name in First Name.
+    if (!String(next["Last Name"] || "").trim() && /\s/.test(String(next["First Name"] || "").trim())) {
+      const [first, last] = splitFullName(String(next["First Name"]));
+      if (first && last) { next["First Name"] = first; next["Last Name"] = last; }
+    }
+    if (src.notes) next.Notes = src.notes;
+    if (src.productArea) next["Product Area"] = src.productArea;
+    if (src.tier) next.__tier = src.tier;
+    const fill = (k: "Title" | "Company Name" | "Email" | "Work Direct Phone" | "Mobile Phone", v?: string) => {
+      if (v && !String(next[k] || "").trim()) next[k] = v;
+    };
+    fill("Title", src.title);
+    fill("Company Name", src.company);
+    fill("Email", src.email);
+    fill("Work Direct Phone", src.phone);
+    fill("Mobile Phone", src.mobilePhone);
+    const moved = (Object.keys(next) as (keyof ListedLeadRow)[]).some((k) => next[k] !== row[k]);
+    if (moved) changed += 1;
+    return moved ? next : row;
+  });
+  return { rows: out, changed, unmatched };
 }

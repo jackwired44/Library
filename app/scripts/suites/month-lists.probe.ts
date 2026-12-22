@@ -39,8 +39,12 @@ lead("2026-11", "strong", "m365");
 lead("2026-11", "bad", "dynamics");
 lead("2026-11", "review", "dynamics");
 lead("2026-11", "strong", "none");
-// October: 1 Power Platform strong, 2 bad.
+// October: 1 Power Platform strong, 1 M365 strong, 2 bad. The M365 one was
+// added 2026-12-22 so October still HAS a list once Power Platform and Bad
+// Leads stopped being built — otherwise the ordering check below would have
+// had nothing to order.
 lead("2026-10", "strong", "power");
+lead("2026-10", "strong", "m365");
 lead("2026-10", "bad", "m365");
 lead("2026-10", "bad", "none");
 
@@ -50,32 +54,49 @@ const bySlug = new Map(planned.map((p) => [p.slug, p]));
 /* ------------------------------------------- only real combinations */
 ok("a month with no Power Platform leads gets no Power Platform list",
   !bySlug.has("month:2026-11:power"), [...bySlug.keys()].join(", "));
-ok("  ...and October, which has one, does", bySlug.has("month:2026-10:power"));
+// Re-pointed 2026-12-22, per Jack ("delete any power platform related
+// list"): Power Platform is dropped from the BUILD, not merely deleted
+// once — a delete the next build undoes is not a delete. So the check is
+// now that a month WITH a Power Platform lead still gets no list.
+ok("  ...and October, which has one, does not either — it is no longer built",
+  !bySlug.has("month:2026-10:power"), [...bySlug.keys()].join(", "));
 ok("no empty list is ever planned", planned.every((p) => p.count > 0));
 
 /* ---------------------------------------- strong splits, bad does not */
 ok("Strong Signal is split per product line",
   bySlug.get("month:2026-11:dynamics")?.count === 2 && bySlug.get("month:2026-11:m365")?.count === 1,
   JSON.stringify(planned.map((p) => [p.slug, p.count])));
-ok("Bad Leads is ONE list for the month, not split by line",
-  bySlug.get("month:2026-10:bad")?.count === 2, "October has a bad m365 and a bad no-line lead");
-ok("  ...so there is no per-line bad list", !planned.some((p) => /:bad:/.test(p.slug)));
+// Re-pointed 2026-12-22, per Jack ("delete bad leads and half baked
+// lists"): Bad Leads is dropped from the build for the same reason. The
+// `bad` KIND stays in the type and in monthListName/monthListRule, which
+// the two checks below still cover, so a Bad Leads list already stored
+// keeps rendering and refreshing.
+ok("no Bad Leads list is planned at all",
+  !planned.some((p) => p.slug.endsWith(":bad")), [...bySlug.keys()].join(", "));
+ok("  ...and none per line either", !planned.some((p) => /:bad:/.test(p.slug)));
 
 /* ---------------------------------------------- what never gets a list */
 ok("a Needs Review lead is in no month list",
   (bySlug.get("month:2026-11:dynamics")?.count ?? 0) === 2, "the 3rd November Dynamics lead is review");
 ok("a Strong lead with NO product line gets no list",
   !planned.some((p) => p.slug.endsWith(":none")) && !MONTH_LIST_LINES.includes("none" as ProductKey));
-ok("  ...but a BAD lead with no product line is still stored",
-  bySlug.get("month:2026-10:bad")?.count === 2, "Jack: \"store every bad lead\"");
+// Re-pointed 2026-12-22: bad leads get no list now, so a bad lead with no
+// product line has nowhere to go either — asserted so the old behaviour
+// cannot come back silently.
+ok("  ...and a BAD lead with no product line gets none either",
+  !planned.some((p) => p.slug.endsWith(":bad")));
 
 /* ------------------------------------------------------- naming + tags */
 ok("the name reads month then line", monthListName("2026-11", { grade: "strong", line: "dynamics" }) === "Nov 2026 — Dynamics 365",
   monthListName("2026-11", { grade: "strong", line: "dynamics" }));
 ok("  ...and the bad list says so", monthListName("2026-11", { grade: "bad" }) === "Nov 2026 — Bad Leads");
 ok("every month list carries the month-list tag", planned.every((p) => p.tags.includes(MONTH_LIST_TAG)));
-ok("  ...and the two kinds tag apart",
-  bySlug.get("month:2026-11:dynamics")!.tags.includes(SIGNAL_TAG) && bySlug.get("month:2026-11:bad")!.tags.includes(BAD_TAG));
+// Re-pointed 2026-12-22: nothing is tagged BAD_TAG any more, since no bad
+// list is built. The tag is kept in the module for lists already stored.
+ok("  ...and a strong list carries the signal tag",
+  bySlug.get("month:2026-11:dynamics")!.tags.includes(SIGNAL_TAG));
+ok("  ...and nothing planned carries the bad tag",
+  !planned.some((p) => p.tags.includes(BAD_TAG)));
 ok("the campaign is the month, so a month's lists group",
   planned.filter((p) => p.scope === "month" && p.periodKey === "2026-11").every((p) => p.campaign === "Nov 2026"));
 ok("newest month is planned first", (() => {
@@ -143,8 +164,11 @@ ok("a year list is planned alongside the month ones", years.length > 0 && months
   `${years.length} year, ${months.length} month`);
 ok("2026 Dynamics holds the whole year, not one month",
   bySlug.get("year:2026:dynamics")?.count === 2, JSON.stringify(years.map((p) => [p.slug, p.count])));
-ok("  ...and the year's Bad Leads span every month in it",
-  bySlug.get("year:2026:bad")?.count === 3, "1 in November + 2 in October");
+// Re-pointed 2026-12-22: no bad list is built, so the span is checked on a
+// line that is — M365 has one lead in each month, which is the same test of
+// "a year gathers every month in it".
+ok("  ...and a year list spans every month in it",
+  bySlug.get("year:2026:m365")?.count === 2, "1 in November + 1 in October");
 ok("the year list reads as the year", monthListName("2026", { grade: "bad" }, "year") === "2026 — Bad Leads",
   monthListName("2026", { grade: "bad" }, "year"));
 ok("  ...and a month list still reads as the month",

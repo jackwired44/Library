@@ -30,7 +30,7 @@ import BackupRestore from "./components/BackupRestore";
 import CheatSheet from "./components/CheatSheet";
 import PlatformNotes from "./components/PlatformNotes";
 import DispositionManager from "./components/DispositionManager";
-import type { ParsedFile, ResultRow, RuleOverrides, NoSignalRow, DuplicateRow } from "./lib/detection";
+import type { ParsedFile, ResultRow, RuleOverrides, NoSignalRow, DuplicateRow, Tier } from "./lib/detection";
 import { scanParsedFiles, DEFAULT_RULE_OVERRIDES, EXPORT_LABELS, type ExportRow } from "./lib/detection";
 import { downloadBlob, toCSV } from "./lib/csv";
 import Refresher from "./components/Refresher";
@@ -44,7 +44,7 @@ import { ViewErrorBoundary } from "./components/ViewErrorBoundary";
 import { refreshMainNotes, noteRulesStale, markNoteRulesCurrent } from "./lib/noteRefresh";
 import {
   loadLeads, saveLeads, deleteLeads, mergeLeads, leadKeyOfInput, type StoredLead, type LeadInput,
-  keepHandGrade, moveGrade, clearGrade, type HandGrade,
+  keepHandGrade, moveGrade, clearGrade, noteWithPrevious, type HandGrade,
 } from "./lib/leadStore";
 import {
   qualifyLeadInputs, requalifyStoredLeads, summarizeDiscards, type DiscardedLead,
@@ -81,9 +81,10 @@ import {
 } from "./lib/history";
 import {
   loadLeadListsFromDB, persistLeadList, deleteLeadListFromDB, createLeadList,
-  renameLeadList, deleteLeadList, addRowsToList, addExportRowsToList, removeRowFromList, updateLeadListMeta, cycleLeadList, setSmartListRows, listRowKey, makeSmartList, type LeadList, type ListedLeadRow,
+  renameLeadList, deleteLeadList, addRowsToList, addExportRowsToList, removeRowFromList, updateLeadListMeta, cycleLeadList, setSmartListRows, listRowKey, makeSmartList, refreshListRows, type LeadList, type ListedLeadRow,
 } from "./lib/leadLists";
 import { plannedMonthLists, missingMonthLists } from "./lib/monthLists";
+import { buildSeenIndex, storedLeadFor } from "./lib/seenBefore";
 import { loadRuleOverrides, persistRuleOverrides } from "./lib/ruleOverrides";
 import { isUnlocked, setUnlocked, currentAccount, setCurrentAccount, AUTH_EMAIL, type Account } from "./lib/auth";
 import { formatCentral, PLATFORM_TZ } from "./lib/centralTime";
@@ -254,9 +255,13 @@ export default function App() {
   setSheetEstimates(sheetEstimates);
   /** Rewriting stored Main notes with today's note rules — see lib/noteRefresh.ts. */
   const [noteRefresh, setNoteRefresh] = useState<{ done: number; total: number; changed: number; finished: boolean; missing?: [string, number][] } | null>(null);
-  async function runNoteRefresh(from?: StoredLead[], overrides: RuleOverrides = ruleOverrides) {
+  /** Returns the leads it actually wrote back, so a caller can use them at
+   *  once. It must not read `leadsRef` afterwards for that: a ref only moves
+   *  on commit, so the refreshed notes would not be there yet. */
+  async function runNoteRefresh(from?: StoredLead[], overrides: RuleOverrides = ruleOverrides): Promise<StoredLead[]> {
     const base = from ?? leadsRef.current;
     setNoteRefresh({ done: 0, total: base.length, changed: 0, finished: false });
+    let applied: StoredLead[] = [];
     try {
       const missing = new Map<string, number>();
       const changed = await refreshMainNotes(base, overrides, (done, total) =>
@@ -277,7 +282,8 @@ export default function App() {
         const keep = changed.filter((c) => { const cur = current.get(c.key); return !!cur && cur.notes === before.get(c.key); });
         const byKey = new Map(keep.map((l) => [l.key, l]));
         setLeads((prev) => prev.map((l) => { const n = byKey.get(l.key); return n && l.notes === before.get(l.key) ? apply(l, n) : l; }));
-        if (keep.length) await saveLeads(keep.map((c) => apply(current.get(c.key)!, c)));
+        applied = keep.map((c) => apply(current.get(c.key)!, c));
+        if (applied.length) await saveLeads(applied);
       }
       // A rescan of a few files from Files doesn't make the whole store current.
       if (!from || from.length >= leadsRef.current.length) markNoteRulesCurrent();
@@ -287,6 +293,7 @@ export default function App() {
       setNoteRefresh(null);
       setError(`Notes could not be refreshed: ${e instanceof Error ? e.message : String(e)}`);
     }
+    return applied;
   }
   // engagementIndex is a dependency on purpose: every view keys its Apollo
   // standing off this object, and a deal import must move leads into
@@ -1192,6 +1199,74 @@ export default function App() {
     return { created: made.length, alreadyThere: planned.length - made.length };
   }
 
+  /**
+   * Re-run today's Main Scanner rules over one list's leads, then pull the
+   * refreshed text back into the list's own rows.
+   *
+   * 12/22, per Jack: "add a feature to click refresh leads with current main
+   * scanner rules so i can add old leads to a list refresh the text and notes
+   * then download". Both halves are needed: the note refresh alone updates
+   * the LEAD, and a list row is a snapshot that would still download the old
+   * note (see refreshListRows in lib/leadLists.ts).
+   *
+   * It reads the leads runNoteRefresh hands back rather than leadsRef, which
+   * only moves on commit and would still hold the pre-refresh notes here.
+   */
+  const TIER_KEY_OF_LABEL: Record<string, Tier | undefined> = {
+    "Strong Signal": "signal", "Needs Review": "mention", "Bad Lead": "dq", "Bad Leads": "dq",
+  };
+  async function refreshListNotes(id: string): Promise<{ changed: number; unmatched: number; rescanned: number }> {
+    const list = leadListsRef.current.find((l) => l.id === id);
+    if (!list) return { changed: 0, unmatched: 0, rescanned: 0 };
+    const idx = buildSeenIndex(leadsRef.current);
+    const leadFor = (r: ListedLeadRow) => storedLeadFor(idx, {
+      email: r.Email,
+      contact: `${r["First Name"] || ""} ${r["Last Name"] || ""}`.trim(),
+      company: r["Company Name"],
+    });
+    const onList = new Map<string, StoredLead>();
+    for (const r of list.rows) { const l = leadFor(r); if (l) onList.set(l.key, l); }
+    const applied = onList.size ? await runNoteRefresh([...onList.values()]) : [];
+    // The refreshed copy where there is one, the stored copy otherwise: a
+    // lead whose note today's rules did not move is still the right source
+    // for a row that was snapshotted before it last changed.
+    const fresh = new Map(applied.map((l) => [l.key, l]));
+    const { rows, changed, unmatched } = refreshListRows(list.rows, (r) => {
+      const l = leadFor(r);
+      if (!l) return undefined;
+      const cur = fresh.get(l.key) ?? l;
+      return {
+        notes: noteWithPrevious(cur.notes || ""),
+        productArea: cur.productArea,
+        // StoredLead.tier is the scanner's own wording ("Strong Signal",
+        // "High priority"); a row's __tier is the three-value key the badge
+        // reads. Only the Main wording maps, so a CSP band leaves the badge
+        // exactly as it was rather than being guessed into one of three.
+        tier: TIER_KEY_OF_LABEL[cur.tier],
+        title: cur.title,
+        company: cur.company,
+        email: cur.email,
+        phone: cur.phone,
+        mobilePhone: cur.mobilePhone,
+      };
+    });
+    if (changed) {
+      // Build the saved copy OUTSIDE the updater and persist that. Reading a
+      // variable the updater assigns is the stale-closure trap this file
+      // already documents twice (Scanner's mutateResults, onUpdateMeta): the
+      // updater need not have run by the next line, so persistLeadList was
+      // handed null and nothing reached IndexedDB — the refresh looked right
+      // until a reload brought the old note back. Caught by list-cleanup-live.
+      const cur = leadListsRef.current.find((l) => l.id === id);
+      if (cur) {
+        const saved: LeadList = { ...cur, rows };
+        setLeadLists((prev) => prev.map((l) => (l.id === id ? saved : l)));
+        persistLeadList(saved);
+      }
+    }
+    return { changed, unmatched, rescanned: onList.size };
+  }
+
   /** Re-run every smart list's rule; only lists whose leads changed are written. */
   // A smart list whose rule has keywords searches the original notes, the
   // same as the Ask for leads preview did when it was saved; otherwise a
@@ -1728,6 +1803,7 @@ export default function App() {
             roster={apolloRoster}
             onSearchSequences={searchApolloSequences}
             onBuildMonthLists={buildMonthLists}
+            onRefreshListNotes={refreshListNotes}
             checkBusy={!!homeCheck && !homeCheck.finished}
             // Same run as Save & check: the strip at the top shows progress,
             // Stop and the hourly cap, and leads checked this week are skipped.
