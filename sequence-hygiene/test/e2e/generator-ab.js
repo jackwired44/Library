@@ -118,6 +118,12 @@ const mock = () => {
   await pg.waitForSelector(".toast:has-text('Read')", { timeout: 10000 });
   ok(await pg.isVisible(".gen-shell"), "refresh re-reads the sequences and stays on the Generator");
   // A new sequence that isn't live yet and isn't in the Prompt library shows in Start from and can be started from.
+  const refOpt = await pg.$eval("select[data-act='gen-base']", (s) => { const o = [...s.options].find((x) => x.value === "ref:close-ms-support-dynamics"); return o ? `${o.parentElement.label}|${o.textContent}` : ""; });
+  ok(/^Saved references\|Close out · Microsoft support \+ Dynamics/.test(refOpt), `Start from lists the saved reference (${refOpt})`);
+  { const before = await pg.$eval("select[data-act='gen-base']", (s) => s.value);
+    await pg.selectOption("select[data-act='gen-base']", "ref:close-ms-support-dynamics"); await pg.waitForTimeout(300);
+    ok(/both sides of Microsoft/.test(await pg.textContent("body")), "starting from the reference builds from its user prompt");
+    await pg.selectOption("select[data-act='gen-base']", before); await pg.waitForTimeout(300); }
   const nyOpt = await pg.$eval("select[data-act='gen-base']", (s) => { const o = [...s.options].find((x) => x.value === "addseq:New Year Seq"); return o ? o.textContent : ""; });
   ok(/not live yet/.test(nyOpt), "Start from lists a new, not yet live sequence that isn't in the library");
   await pg.selectOption("select[data-act='gen-base']", "addseq:New Year Seq");

@@ -426,3 +426,14 @@ test("sequence benchmarks check each step against its own Close and Touch, not i
   const stillAsks = G.followOn(f.userPrompt, { step: 2, angles: as });
   assert.ok(G.benchmarkSequence([f.userPrompt, stillAsks], "", [{}, { touch: "second", cta: "statement" }]).some((r) => !r.ok && r.id === "close"), "a statement close that still asks is flagged");
 });
+
+test("a close out aimed at areas the first email already covers never names them twice", () => {
+  const SE = require("../src/promptSeeds.js").SEEDS;
+  const seed = SE.find((x) => /Wired Solutions Outbound/.test(x.sequence) && /Step 1/.test(x.step));
+  const A = (id) => G.DEFAULT_ANGLES.find((a) => a.id === id), as = [A("ms-partner"), A("m365-support")];
+  const f = G.generate(seed, as, { timing: "newYear" });
+  const u = G.followOn(f.userPrompt, { step: 4, final: true, angles: as, stepAngles: [A("ms-partner"), A("managed"), A("dyn-any")], timing: "newYear" });
+  const line = /For this last email[^.]*\./.exec(u)[0];
+  assert.equal((line.match(/one Microsoft partner for all of Microsoft/g) || []).length, 1, line);
+  assert.match(line, /Managed IT|managed/i);
+});

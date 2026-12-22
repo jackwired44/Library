@@ -783,7 +783,7 @@
           return (seen.touch = true) && final ? `This is my last email in this sequence, after a few calls and emails in which I, ${name}, was unable to reach the prospect.`
             : `This email is a follow up to ${earlier}, after a few call attempts in the past in which I, ${name}, was unable to reach the prospect by phone.`;
         if (FOCUS_SENT_RE.test(sent))
-          return final ? `For this last email, keep it brief and high level, just let them know we are always here to dive in deeper around ${dir || (sa ? `${area} or ${sm.close}` : areaN || area)}, and are always interested in having a conversation to see if it makes sense to go deeper${tf}.`
+          return final ? `For this last email, keep it brief and high level, just let them know we are always here to dive in deeper around ${dir || (sa ? (() => { const extra = fresh.map(proseName).filter((x) => !area.toLowerCase().includes(x.toLowerCase())); return extra.length ? `${area}, as well as ${extra.join(" and ")}` : area; })() : areaN || area)}, and are always interested in having a conversation to see if it makes sense to go deeper${tf}.`
             : dir ? `For this email focus on our reason for reaching out to be around ${dir}${tf}.`
             : sm ? `For this email focus on our reason for reaching out to be around ${sm.focus}, as another way we help alongside ${area}${tf}.`
             : `For this email focus on just seeing if they are considering ${area} at all now or in the future${tf}.`;
