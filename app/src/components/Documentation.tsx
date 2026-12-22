@@ -1,5 +1,10 @@
 import { useState } from "react";
-import { EXPORT_LABELS, TOP_PRIORITY_META, TOP_PRIORITY_ORDER, QUALIFY_THRESHOLD, PRIORITY_META, CATEGORY_META, ACTIVE_CATEGORY_KEYS, DQ_RULES } from "../lib/detection";
+import { EXPORT_LABELS, TOP_PRIORITY_META, TOP_PRIORITY_ORDER, QUALIFY_THRESHOLD, PRIORITY_META, PRIORITY_ORDER, CATEGORY_META, ACTIVE_CATEGORY_KEYS, DQ_RULES, BAD_LEAD_RULES, RETIRED_DQ_LABELS, DYNAMICS_TAB_META, DYNAMICS_TAB_ORDER, M365_TOPIC_META, M365_TOPIC_ORDER } from "../lib/detection";
+import { NOTE_RULES_VERSION } from "../lib/noteRefresh";
+import { MONTH_LIST_LINES, EARLIEST_LIST_PERIOD, periodLabel } from "../lib/monthLists";
+import { PRODUCT_LABEL } from "../lib/smartRules";
+import { MAX_COMPANY_BATCH } from "../lib/apolloEnrich";
+import { DEFAULT_CREDIT_CAP } from "../lib/apolloCredits";
 import { SCANNER2_EXPORT_LABELS, CSP_EXPORT_LABELS } from "../lib/scanner2";
 import { BILLING_META, POSTURE_META, DEFAULT_CSP_RULES, DEFAULT_CSP_WEIGHTS, WEIGHT_META, DEAD_PATTERNS, MOTION_PATTERNS, MOTION_WEIGHT, CSP_COLUMN_HINTS, WANTS_PARTNER_LABEL, OPEN_RENEWAL_MARK, RENEWAL_SOON_DAYS, RENEWAL_BONUS_MAX } from "../lib/cspRenewal";
 import { SMC_PRODUCTS, DEFAULT_SMC_SCORE_RULES, DEFAULT_SMC_WEIGHTS, SMC_FACTOR_META, SMC_PARTNER_META } from "../lib/smcLead";
@@ -80,7 +85,7 @@ export default function Documentation() {
               ["Targets", "The main lead data sets — the regular CRM / Apollo lead exports", "Custom data sets — Microsoft SMC / Cloud Ascent lists that arrive in their own shape", "CSP opportunities: licensing renewals and becoming partner of record"],
               ["What it reads", "The free-text Comments and the Product Area column", "Microsoft's propensity scorecard per product, the stated BANT need, and what they already own", "The partner on record, the billing programme, the seller's dated forecast comments and the deal value"],
               ["How it scans", "Looks for Microsoft product language (licensing SKUs, Dynamics 365, M365 / Azure) and buying intent around it, then checks it against the Auto-DQ rules", "Reads each product's verdict (Act Now, Evaluate, Nurture) and fit, against what they already run, and treats a written need as the strongest signal", "Splits the notes into dated entries, reads the newest first, and looks for a renewal date, a partner ask, motion language and dead language"],
-              ["How it scores", <>Tiered by rule, with a 0–100 score alongside. A confirmed seat count under {QUALIFY_THRESHOLD} is Low, never High</>, <>0–100 over its own weighted factors. High from {DEFAULT_SMC_SCORE_RULES.strongAt}, Medium from {DEFAULT_SMC_SCORE_RULES.reviewAt}</>, <>0–100 over six weighted factors. High from {DEFAULT_CSP_RULES.strongAt}, Medium from {DEFAULT_CSP_RULES.reviewAt}, plus up to {RENEWAL_BONUS_MAX} for a renewal within reach</>],
+              ["How it scores", <>Tiered by rule, with a 0–100 score alongside. A licence ask of 1 to 4 seats is Low, never High</>, <>0–100 over its own weighted factors. High from {DEFAULT_SMC_SCORE_RULES.strongAt}, Medium from {DEFAULT_SMC_SCORE_RULES.reviewAt}</>, <>0–100 over six weighted factors. High from {DEFAULT_CSP_RULES.strongAt}, Medium from {DEFAULT_CSP_RULES.reviewAt}, plus up to {RENEWAL_BONUS_MAX} for a renewal within reach</>],
               ["What it sets", <>{["high", "medium", "low", "dq"].map((k) => PRIORITY_META[k as "high"].label).join(" / ")}</>, "Strong Signal / Needs Review / Bad Leads", "High / Medium / Low priority"],
               ["Product line", ACTIVE_CATEGORY_KEYS.map((k) => CATEGORY_META[k].label).join(" or "), ACTIVE_CATEGORY_KEYS.map((k) => CATEGORY_META[k].label).join(" or "), "None — every CSP lead is a licensing renewal"],
               ["Pinned to the top", TOP_PRIORITY_ORDER.map((k) => TOP_PRIORITY_META[k].label).join(", "), "A stated need on an Act Now account", <>{OPEN_RENEWAL_MARK} a contract renewal within {RENEWAL_SOON_DAYS} days with no partner, then ★ and ⚑</>],
@@ -450,6 +455,276 @@ export default function Documentation() {
           </p>
         </>
       ), "Keyword and product-line detection over free-text notes")}
+
+      {sec("rules", "The rules — how a lead is graded", (
+        <>
+          <p style={{ marginTop: 0 }}>
+            Every lead lands in one of four bands. The band is the scan&rsquo;s own verdict, and it decides one
+            thing that matters: only High priority leads are in the three downloads.
+          </p>
+          <Table
+            head={["Band", "What it means"]}
+            rows={PRIORITY_ORDER.map((k) => [
+              <b key="l" style={{ color: PRIORITY_META[k].color }}>{PRIORITY_META[k].label}</b>,
+              PRIORITY_META[k].hint,
+            ])}
+          />
+          <H>What clears the gate</H>
+          <p style={{ margin: 0 }}>
+            A lead reaches High priority by any one of these. They are routes, not a score: clearing one is enough.
+          </p>
+          <ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>
+            <li><b>Names a Dynamics product.</b> Business Central, F&amp;O, Sales, Customer Service, GP, NAV, AX and the rest, in the notes or in a Product Area column with real notes behind it.</li>
+            <li><b>Asks for a partner.</b> A confirmed ask, in the customer&rsquo;s own words. Wanting to work with a partner, an MSP, a reseller or a CSP. A partner merely being mentioned is not an ask.</li>
+            <li><b>Wants a Microsoft product.</b> A stated want beside a named product, an inbound form line with a count of five or more, or the inbound header form.</li>
+            <li><b>Wants to buy licences.</b> Purchase, buy, renew, add, expand, a quote or pricing for a named product.</li>
+            <li><b>Is on Google.</b> Moving off Google Workspace, interested in leaving it, or running on it. This one also pins the lead to the top.</li>
+            <li><b>Names a hot signal.</b> Azure Document Intelligence, a full app build on Azure, security design or hardening, or ongoing support and managed services.</li>
+          </ul>
+          <H>What holds a lead back</H>
+          <ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>
+            <li><b>A bare product name.</b> A note that is nothing but &ldquo;Dynamics CRM&rdquo; or &ldquo;Dynamic ERP&rdquo; stays Needs Review, whatever the Product Area column says. A count or any other word moves it.</li>
+            <li><b>A small licence ask.</b> One to four seats of a product caps an M365 / Azure lead at Needs Review, unless the row states a bigger headcount. Five seats clears. Dynamics, Google moves and partner asks are exempt from this entirely.</li>
+            <li><b>A reversal.</b> A row saying the deal was lost, dropped, or that they are staying where they are.</li>
+            <li><b>A small count is small, not bad.</b> A seat count below the floor holds a lead back, and never disqualifies it. These are Low priority: visible, workable, and promotable by hand.</li>
+          </ul>
+          <p style={{ margin: "8px 0 0", color: "var(--muted)" }}>
+            A separate number, the licensing qualify threshold, sits at <b>{QUALIFY_THRESHOLD}</b> seats and is
+            editable in the Cheat Sheet. It decides whether a licensing hit counts on its own inside the licensing
+            engine. It is <b>not</b> the floor above: a stated count of 9 still reaches High priority by another
+            route, so do not read the two as the same rule.
+          </p>
+          <H>Bad Leads</H>
+          <p style={{ margin: 0 }}>
+            A Bad Lead is a rule saying no, not a low score. It is cross-cutting: it overrides whatever band the row
+            would otherwise get. The lead stays visible and reversible, and is out of every download.
+          </p>
+          <Table
+            head={["Reason", "What it reads"]}
+            rows={BAD_LEAD_RULES.map((r) => [<b key="l">{r.label}</b>, r.reads])}
+          />
+          <p style={{ margin: "8px 0 0", color: "var(--muted)" }}>
+            {RETIRED_DQ_LABELS.length} older reasons are still defined and still render on rows that carry them from
+            an earlier scan, but no longer disqualify anything: {RETIRED_DQ_LABELS.map((l, i) => (
+              <span key={l}>{i ? ", " : ""}<Code>{l}</Code></span>
+            ))}.
+          </p>
+          <H>Moving a grade by hand</H>
+          <p style={{ margin: 0 }}>
+            A band set by hand, in the Main Scanner or in All leads, wins over the scanner from then on. A re-upload,
+            a re-scan and the note refresh all leave it alone, and the row says it was moved and what the scanner
+            thought. &ldquo;Back to scanner&rsquo;s grade&rdquo; undoes it.
+          </p>
+        </>
+      ), "Four bands, the routes into High priority, and the rules that say no")}
+
+      {sec("lines", "Product lines and the view tabs", (
+        <>
+          <p style={{ marginTop: 0 }}>
+            Every qualifying lead files into exactly one product line. The line decides which of the three downloads
+            it is in, and nothing else.
+          </p>
+          <Table
+            head={["Line", "What files here"]}
+            rows={ACTIVE_CATEGORY_KEYS.map((k) => [
+              <b key="l" style={{ color: CATEGORY_META[k].color }}>{CATEGORY_META[k].label}</b>,
+              k === "dynamics365" ? "Any Dynamics 365 product, by name or module."
+                : k === "powerPlatform" ? "Power Apps, Power Automate, Power Pages, Dataverse. A row that also names Dynamics files under Dynamics instead."
+                : "Azure, migrations, licensing, Copilot, security, device management, tenant support and everything else Microsoft.",
+            ])}
+          />
+          <H>View tabs</H>
+          <p style={{ margin: 0 }}>
+            Inside a line, the View row splits what is on screen. It is a filter and nothing more: the downloads, the
+            Lead library and All leads all file a lead the same way whichever tab is open. A lead is in exactly one
+            tab of its line.
+          </p>
+          <p style={{ margin: "10px 0 4px", fontWeight: 600 }}>Dynamics 365</p>
+          <Table
+            head={["Tab", "What lands here"]}
+            rows={DYNAMICS_TAB_ORDER.map((k) => [<b key="l">{DYNAMICS_TAB_META[k].label}</b>, DYNAMICS_TAB_META[k].hint])}
+          />
+          <p style={{ margin: "10px 0 4px", fontWeight: 600 }}>M365 / Azure</p>
+          <Table
+            head={["Tab", "What lands here"]}
+            rows={M365_TOPIC_ORDER.map((k) => [<b key="l">{M365_TOPIC_META[k].label}</b>, M365_TOPIC_META[k].hint])}
+          />
+          <p style={{ margin: "8px 0 0", color: "var(--muted)" }}>
+            Order decides a row that could match two tabs. Licensing is read last on the M365 side on purpose: its
+            wording sits in most M365 notes whatever the lead is really about, so anywhere earlier it would swallow
+            the other three.
+          </p>
+        </>
+      ), "Three lines, three downloads, and the tabs that slice each one")}
+
+      {sec("note", "The scanned note", (
+        <>
+          <p style={{ marginTop: 0 }}>
+            The note is what a rep reads before dialling, and it is the Notes column of every download. It is
+            <b> written by the engine, never lifted from the row</b>. Product names are the one exception: a name is
+            not a sentence, and quoting the customer&rsquo;s own wording for a product is the point.
+          </p>
+          <H>What it says, in order</H>
+          <ol style={{ margin: "6px 0 0", paddingLeft: 18 }}>
+            <li>A band mark: {PRIORITY_ORDER.map((k) => <Code key={k}>{PRIORITY_META[k].short}</Code>)} as &#9650; &#9656; &#9660; &#10005;.</li>
+            <li>What they want, with the seat count the row stated beside the product that stated it.</li>
+            <li>What it is about, when the row names a topic: security, device management, Copilot, Azure infrastructure, IT support, changing provider.</li>
+            <li>Why, from a fixed list of reasons. Never the row&rsquo;s own words.</li>
+            <li>A timeline, when one is stated and still ahead. A date already passed is the note&rsquo;s own stamp, not a buying window.</li>
+            <li>The partner line. Wanting to work with a partner, or the partner named on the record.</li>
+            <li>The previous note, when the lead has been seen before, with its date and band.</li>
+          </ol>
+          <H>What never appears</H>
+          <p style={{ margin: 0 }}>
+            An email address, a phone number, a URL, a meeting date, a CRM form field, a ticket number, Microsoft&rsquo;s
+            own scorecard verdicts, or anything from the raw note that is not a product name. Email and phone have
+            their own columns, so repeating them in free text was duplication.
+          </p>
+          <H>Refreshing</H>
+          <p style={{ margin: 0 }}>
+            A stored lead keeps the CSV row it came from, so its note can be rewritten with today&rsquo;s rules without
+            re-uploading anything. All leads has <b>&#8635; Refresh with today&rsquo;s rules</b>, and it runs itself once
+            whenever the rules change. The current rule set is <Code>{NOTE_RULES_VERSION}</Code>. A lead stored before
+            rows were kept cannot be rewritten; the page names the files to re-upload.
+          </p>
+          <p style={{ margin: "8px 0 0", color: "var(--muted)" }}>
+            A list holds its own copy of a row, frozen when the lead was added, so refreshing the leads does not
+            reach it. Each list has its own <b>&#8635; Refresh notes</b> button for that.
+          </p>
+        </>
+      ), "Written by the engine, not quoted from the row")}
+
+      {sec("allleads", "All leads — the lead bank", (
+        <>
+          <p style={{ marginTop: 0 }}>
+            Every row every scanner has ever saved, in one place, deduped per person. A lead is one record however
+            many files it arrived in: the same email, or the same full name at the same company. Its notes stack by
+            date, its files are all listed, and the month it counts in can be read either way.
+          </p>
+          <H>Filtering</H>
+          <Table
+            head={["Filter", "What it does"]}
+            rows={[
+              ["Period strip", "Month, quarter, year or a range. Multi-select. \u201cCount by\u201d reads a lead either by the file it came in on, or by the month it was first seen."],
+              ["Grade", "The four bands above, faceted so each count honours the other filters."],
+              ["Product line", "The three lines. Picking Dynamics or M365 reveals that line\u2019s view tabs."],
+              ["Where it stands", "Hasn\u2019t gone anywhere, in a sequence now, not interested, or a meeting is set. Read from Apollo and from the deals on file."],
+              ["Contacted", "Never reached, tried and not reached, or worked. Read from Apollo call history."],
+              ["Keywords in notes", "Searches the scanned note and the original CSV note. It filters on the raw text without ever showing it."],
+              ["Uploaded file", "One CSV, or several, grouped by the month each is dated."],
+              ["Seen before", "People on two or more files, with the dates of each."],
+              ["Wants a partner", "The same confirmed-ask rule the badge uses."],
+            ]}
+          />
+          <H>Acting on what is matched</H>
+          <p style={{ margin: 0 }}>
+            The bar reads how many are matched. Every action applies to all of them, or to the rows you tick: add to
+            a list, check in Apollo, export, move a grade, enrich a company, check for website visits.
+          </p>
+          <H>Ask for leads</H>
+          <p style={{ margin: 0 }}>
+            A typed request becomes a rule: &ldquo;Strong Signal Dynamics leads from November that have not been
+            contacted&rdquo;. It can be shown in the table, saved as a list that keeps itself current, snapshotted to a
+            fixed list, or downloaded. Plain topics are understood as keyword groups, so &ldquo;leads that indicate
+            ongoing support&rdquo; finds the managed-service wording.
+          </p>
+          <H>The raw note is locked</H>
+          <p style={{ margin: 0 }}>
+            The original CSV text is behind its own PIN, separate from the sign-in. Nothing in a table or an export
+            ever shows it. The keyword search reads it and shows only which leads matched.
+          </p>
+        </>
+      ), "Every scanned lead, deduped, filtered and actioned")}
+
+      {sec("lists", "Lists", (
+        <>
+          <p style={{ marginTop: 0 }}>
+            A list is a set of leads you intend to work. Each row is a snapshot taken when the lead was added, so a
+            campaign that has gone out cannot change under you.
+          </p>
+          <H>Two kinds</H>
+          <Table
+            head={["Kind", "How it is made"]}
+            rows={[
+              [<b key="a">Yours</b>, "Hand-picked from the Main Scanner or All leads, saved from Ask for leads, or accepted from the Refresher. Nothing removes these but you."],
+              [<b key="b">Month and year</b>, `Built by the platform on a click, one per period per line (${MONTH_LIST_LINES.map((l) => PRODUCT_LABEL[l]).join(" and ")}), from ${periodLabel(EARLIEST_LIST_PERIOD, "month")} onwards. They keep filling themselves as later uploads land.`],
+            ]}
+          />
+          <p style={{ margin: "8px 0 0", color: "var(--muted)" }}>
+            <b>&#128465; Delete N auto-built</b> removes every list of the second kind and never touches one of yours.
+            Power Platform and Bad Leads lists are no longer built at all.
+          </p>
+          <H>Folders and order</H>
+          <p style={{ margin: 0 }}>
+            Lists sit in folders you name, dragged between them or moved from the &#8943; menu. A new list lands on
+            top; once you order a folder by hand, that order holds. Ordering is off while a filter is on, because a
+            gap between two visible cards has no defined position for whatever is hidden.
+          </p>
+          <H>Downloading, and what is left out</H>
+          <p style={{ margin: 0 }}>
+            The download button says how many leads you get. Anything held back is a separate note beside it: leads
+            already active in a sequence, and leads another list already sent. Both can be overridden for the whole
+            list or one row at a time. Downloading stamps those rows as sent, which is what lets a later list skip
+            them. Once part of a list has gone out, a second button offers only what has been added since, so the
+            same file is never imported twice.
+          </p>
+          <H>Against a sequence</H>
+          <p style={{ margin: 0 }}>
+            Pick the Apollo sequence a list feeds, then compare them side by side: who was added, and for everyone
+            who was not, why. No email, a personal domain, a bad address, already in another sequence, a meeting
+            booked, not interested, a deal on file. Each reason can be noted per row.
+          </p>
+        </>
+      ), "Snapshots you work from, and the hand-off to Apollo")}
+
+      {sec("apollo", "Apollo, and what this platform will not do", (
+        <>
+          <p style={{ marginTop: 0 }}>
+            Apollo is read through your own connected account. Nothing here holds an API key, and no credential of
+            yours is stored or sent anywhere.
+          </p>
+          <H>Read-only by default</H>
+          <p style={{ margin: 0 }}>
+            Every screen gets a handle that refuses any Apollo call which creates, updates, adds, removes, sends,
+            approves, completes or skips. The refusal happens before the call leaves the page, so it is not a matter
+            of remembering to be careful.
+          </p>
+          <H>The exceptions, and where they live</H>
+          <p style={{ margin: 0 }}>
+            Five writes exist, each approved for one place, each behind a confirm that names the people first:
+          </p>
+          <ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>
+            <li><b>Sequence Scanner</b>: remove or finish a lead in a sequence, merge a duplicate contact, set the surviving contact&rsquo;s note, and push a recycled set into a sequence.</li>
+            <li><b>Lists</b>: add existing Apollo contacts to a named Apollo list, and update a contact&rsquo;s name and note.</li>
+          </ul>
+          <p style={{ margin: "8px 0 0", color: "var(--muted)" }}>
+            Nothing runs on its own. There is no background write, no timer, and no action taken without a click.
+          </p>
+          <H>What is read</H>
+          <Table
+            head={["Read", "What it answers"]}
+            rows={[
+              ["Contact search", "Is this person in Apollo, which sequences, which step, when they were added and why it ended."],
+              ["Call history", "How many attempts, by whom, and the outcome of each."],
+              ["Email activity", "Delivered, opened and replied, per sequence."],
+              ["Website visitors", "Did this company visit wiredcio.com."],
+              ["Sequence and prompt reads", "Step order, wait times, and the live AI prompts, for the Prompts tab."],
+            ]}
+          />
+          <p style={{ margin: "8px 0 0", color: "var(--muted)" }}>
+            All of these are free. Only company enrichment spends credits, one per company Apollo finds and none for
+            a miss. It is capped at {MAX_COMPANY_BATCH} companies a click and at a monthly budget you set
+            (default {DEFAULT_CREDIT_CAP}), which refuses the call rather than warning once it is reached.
+          </p>
+          <H>Apollo&rsquo;s own limits</H>
+          <p style={{ margin: 0 }}>
+            Contact searches are limited by the hour and by the day. When Apollo refuses, the platform reports the
+            cap Apollo named and the time Apollo gave, rather than guessing. Leads it did not reach stay due, so
+            carrying on later picks up where it stopped.
+          </p>
+        </>
+      ), "Read freely, write in five named places, never on its own")}
+
 
       {sec("export", "The CSV, column by column", (
         <>

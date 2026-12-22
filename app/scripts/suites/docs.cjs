@@ -128,6 +128,77 @@ const ok = (n, c, d = '') => { c ? (pass++, console.log('  PASS', n)) : (fail++,
   ok('Limits: admits the wants-a-partner over-fire', /over-fires/i.test(lim));
   ok('Limits: says Title and employee count are not exported by CSP', /Title and employee count are not exported/i.test(lim));
 
+  /* ── the six sections added 2026-12-22 ("add rules and a documentation
+        tab fully built here"). Each one is checked for the LIVE constant it
+        renders, not for prose, so a rule change that contradicts the page
+        fails here rather than going unnoticed. ── */
+  console.log('\n== rules ==');
+  const rules = await openSec('The rules');
+  ok('Rules: names all four bands', ['High priority', 'Medium priority', 'Low priority', 'Bad Leads'].every((b) => rules.includes(b)), rules.slice(0, 200));
+  ok('Rules: states the live qualify threshold, read from the code', /sits at 10 seats/.test(rules.replace(/\s+/g, ' ')), rules.slice(0, 900));
+  // The page said "a seat count under the threshold is Low" until 12/22,
+  // and the engine disagrees: 9 clears. docs-rules pins the real boundary;
+  // this pins that the page no longer claims the wrong one.
+  ok('  ...and does NOT confuse it with the Low-priority floor', /not<\/b> the floor|is not the floor/.test(rules.replace(/\s+/g, ' ')) || /do not read the two as the same rule/.test(rules.replace(/\s+/g, ' ')), rules.slice(0, 900));
+  ok('  ...and states the real small-ask boundary', /Five seats clears/.test(rules), rules.slice(0, 600));
+  ok('Rules: lists every route into High priority',
+     /Names a Dynamics product/.test(rules) && /Asks for a partner/.test(rules) && /Is on Google/.test(rules));
+  ok('Rules: lists the four live Bad Lead reasons',
+     ['Purchase already made', 'One-person company or under 5', 'Competitor / IT services company', 'Vendor or known partner'].every((r) => rules.includes(r)), rules.slice(0, 600));
+  ok('  ...and the one about saying no', /Not interested \/ explicit rejection/.test(rules));
+  ok('Rules: says a small seat count is Low, NOT a Bad Lead',
+     /never disqualifies it\. These are Low priority/.test(rules.replace(/\s+/g, ' ')), rules.slice(0, 600));
+  ok('Rules: names the retired reasons that no longer fire',
+     /no longer disqualify anything/.test(rules) && /Personal email domain/.test(rules));
+  ok('Rules: says a hand grade wins over the scanner', /wins over the scanner/.test(rules));
+
+  console.log('\n== product lines ==');
+  const lines = await openSec('Product lines and the view tabs');
+  ok('Lines: names the three live lines',
+     ['Dynamics 365', 'Power Platform', 'M365 / Azure'].every((l) => lines.includes(l)), lines.slice(0, 300));
+  ok('Lines: lists the Dynamics tabs from the live set',
+     /Business Central/.test(lines) && /Sales/.test(lines) && /Everything else/.test(lines));
+  ok('Lines: lists the four M365 tabs from the live set',
+     ['Azure & migrations', 'Licensing', 'Copilot', 'Security'].every((t) => lines.includes(t)), lines.slice(0, 600));
+  ok('Lines: says a view tab never changes the download', /filter and nothing more/.test(lines));
+  ok('Lines: explains why Licensing is read last', /swallow/.test(lines));
+
+  console.log('\n== the note ==');
+  const note = await openSec('The scanned note');
+  ok('Note: says it is written, never quoted', /written by the engine, never lifted/.test(note.replace(/\s+/g, ' ')), note.slice(0, 300));
+  ok('Note: states the live rule-set version', /2026-12-\d\d|2026-11-\d\d/.test(note), note.slice(0, 600));
+  ok('Note: lists what never appears in it', /An email address, a phone number, a URL/.test(note));
+  ok('Note: explains the previous-note line', /previous note/i.test(note));
+  ok('Note: says a list keeps its own frozen copy', /frozen when the lead was added/.test(note.replace(/\s+/g, ' ')));
+
+  console.log('\n== all leads ==');
+  const al = await openSec('All leads');
+  ok('All leads: states the dedupe rule', /same email, or the same full name at the same company/.test(al.replace(/\s+/g, ' ')), al.slice(0, 300));
+  ok('All leads: documents the period strip and Count by', /Count by/.test(al));
+  ok('All leads: says the raw note is locked behind its own PIN', /behind its own PIN/.test(al));
+  ok('  ...and that keyword search reads it without showing it',
+     /reads it and shows only which leads matched/.test(al.replace(/\s+/g, ' ')), al.slice(0, 400));
+
+  console.log('\n== lists ==');
+  const li = await openSec('Lists');
+  ok('Lists: says a row is a snapshot', /snapshot taken when the lead was added/.test(li.replace(/\s+/g, ' ')), li.slice(0, 300));
+  ok('Lists: names the live month-list product lines, not a retyped pair',
+     /Dynamics 365 and M365 \/ Azure/.test(li), li.slice(0, 500));
+  ok('Lists: states the live earliest period', /Apr 2026 onwards/.test(li), li.slice(0, 500));
+  ok('Lists: says the delete never touches a list of his', /never touches one of yours/.test(li));
+  ok('Lists: documents the sent guard', /another list already sent/.test(li));
+
+  console.log('\n== apollo ==');
+  const ap = await openSec('Apollo, and what this platform will not do');
+  ok('Apollo: states the read-only default', /refuses any Apollo call which creates, updates/.test(ap.replace(/\s+/g, ' ')), ap.slice(0, 300));
+  ok('Apollo: says the refusal happens before the call leaves the page', /before the call leaves the page/.test(ap));
+  ok('Apollo: counts the five writes and names where they live',
+     /Five writes exist/.test(ap) && /Sequence Scanner/.test(ap) && /Lists/.test(ap), ap.slice(0, 500));
+  ok('Apollo: says nothing runs on its own', /no background write, no timer/.test(ap));
+  ok('Apollo: states the live enrichment batch cap and credit budget',
+     /25 companies a click/.test(ap) && /default 500/.test(ap), ap.slice(0, 900));
+  ok('Apollo: says only enrichment spends credits', /Only company enrichment spends credits/.test(ap));
+
   ok('no page errors', errs.length === 0, errs.join(' | '));
   console.log(`\n${pass}/${pass + fail} checks passed`);
   await b.close();

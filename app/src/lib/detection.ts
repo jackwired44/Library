@@ -2128,7 +2128,9 @@ export const UNDER_FIVE_DQ_LABEL = "One-person company or under 5";
  *  called) and purchase already made (his own 10-16 call). Every other
  *  DQ_RULES entry stays defined (older History / Library rows still carry
  *  those labels) but no longer fires. */
-const ACTIVE_DQ_LABELS = new Set<string>();
+export const ACTIVE_DQ_LABELS = new Set<string>([
+  PURCHASE_DONE_DQ_LABEL, UNDER_FIVE_DQ_LABEL, "Not interested / explicit rejection",
+]);
 export const DQ_RULES: { label: string; pattern: RegExp }[] = [
   {
     // Per Jack, on "The purchase is pending because the admin assistant has
@@ -2532,7 +2534,6 @@ function smallLicenceAsk(text: string, licCount: number | null | undefined, empl
 }
 function getDQReasons(combinedText: string, resolved: ResolvedFields): string[] {
   const reasons: string[] = [];
-  if (!ACTIVE_DQ_LABELS.size) for (const l of [PURCHASE_DONE_DQ_LABEL, UNDER_FIVE_DQ_LABEL, "Not interested / explicit rejection"]) ACTIVE_DQ_LABELS.add(l);
   for (const rule of DQ_RULES) if (ACTIVE_DQ_LABELS.has(rule.label) && rule.pattern.test(combinedText)) reasons.push(rule.label);
   if (underFiveCompany(combinedText, resolved.employees) && !reasons.includes(UNDER_FIVE_DQ_LABEL)) reasons.push(UNDER_FIVE_DQ_LABEL);
   // A sub-threshold seat count is NOT a disqualification. Per Jack, on his
@@ -2569,6 +2570,44 @@ function getDQReasons(combinedText: string, resolved: ResolvedFields): string[] 
   }
   return reasons;
 }
+
+/**
+ * Every Bad Lead reason that can fire today, in the order getDQReasons
+ * tests them, with a plain line on what each one reads.
+ *
+ * This exists so the Documentation tab lists the LIVE rules rather than a
+ * retyped copy of them: a rule retired from ACTIVE_DQ_LABELS drops off the
+ * page by itself, and a new one has to be added here to be missing from it.
+ * CLAUDE.md's own rule for that page is that prose restating a constant is
+ * a bug, and this is how the Bad Lead half obeys it.
+ */
+const DQ_READS: Record<string, string> = {
+  [PURCHASE_DONE_DQ_LABEL]: "The notes say the deal is already bought, or pending payment.",
+  [UNDER_FIVE_DQ_LABEL]: "The COMPANY is 1 to 4 people, from its own words or the Number of Employees column. A licence ask of 1 to 4 seats is a different rule, and that one is Low priority rather than a Bad Lead.",
+  [COMPETITOR_DQ_LABEL]: "An IT services firm, an MSP, or a software company, read from the company name, the email domain, the row saying so, or an enriched industry. They are a peer, not a prospect.",
+  [VENDOR_DQ_LABEL]: "The lead's own company is Microsoft, another platform vendor, or a named partner such as Velosio, Western Computer or CDW.",
+};
+export const BAD_LEAD_RULES: { label: string; reads: string }[] = [
+  // The DQ_RULES half first, in the order getDQReasons tests them, then the
+  // company-side rules it pushes directly. UNDER_FIVE_DQ_LABEL is in BOTH
+  // (a DQ_RULES pattern and its own underFiveCompany check), so the second
+  // pass skips anything already listed — otherwise the page printed it
+  // twice. Caught by docs-rules counting documented against active.
+  ...DQ_RULES.filter((r) => ACTIVE_DQ_LABELS.has(r.label)).map((r) => ({
+    label: r.label,
+    reads: DQ_READS[r.label]
+      ?? "The notes say no: unsubscribe, do not contact, remove me, went with someone else.",
+  })),
+  ...[UNDER_FIVE_DQ_LABEL, COMPETITOR_DQ_LABEL, VENDOR_DQ_LABEL]
+    .filter((l) => !ACTIVE_DQ_LABELS.has(l))
+    .map((l) => ({ label: l, reads: DQ_READS[l] })),
+];
+
+/** Reasons still defined, and still shown on rows that carry them from an
+ *  earlier scan, that no longer disqualify anything. */
+export const RETIRED_DQ_LABELS: string[] =
+  DQ_RULES.filter((r) => !ACTIVE_DQ_LABELS.has(r.label)).map((r) => r.label)
+    .concat([PERSONAL_EMAIL_DQ_LABEL, CRM_METADATA_ONLY_DQ_LABEL]);
 
 /* ------------------------------------------------------------------ */
 /* Unified scan — runs both engines, resolves to one product line       */
