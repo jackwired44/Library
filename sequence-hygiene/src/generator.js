@@ -893,7 +893,7 @@
     const merge = (t) => (String(t).match(/\{\{[^}]+\}\}/g) || []).join(" ");
     return [
       { id: "kept", label: `Keeps at least 75% of A (${Math.round(kept * 100)}%)`, ok: kept >= 0.75, why: "too much changed" },
-      { id: "changed", label: "Changes the delivery in at least 4 places", ok: spots >= 4 && kept < 1, why: `${spots} found` },
+      { id: "changed", label: `Changes the delivery in at least 4 places (${spots})`, ok: spots >= 4 && kept < 1, why: "" },
       { id: "format", label: "Same paragraphs and merge fields as A", ok: paras(a.userPrompt) === paras(u) && merge(a.userPrompt) === merge(u), why: "the outline changed" },
       { id: "delivery", label: "Delivery line in the system prompt", ok: !d.sys || String(v.systemPrompt).includes(d.sys), why: "missing" },
     ];
@@ -1121,7 +1121,7 @@
     const f = (built && built.focus) || {};
     const words = e.split(/\s+/).filter(Boolean).length;
     const checks = [];
-    const add = (label, ok, detail) => checks.push({ label, ok: !!ok, detail: detail || "" });
+    const add = (label, ok, detail) => checks.push({ label, ok: !!ok, detail: ok ? "" : detail || "" });
     add(`Opens with "Hi ${c.first_name},"`, e.startsWith(`Hi ${c.first_name},`));
     const sender = senderFirst || "Jack";
     add(`Introduces ${sender} from Wired CIO near the top`, new RegExp(`\\b${sender}\\b[^.]{0,40}Wired CIO|Wired CIO[^.]{0,20}\\b${sender}\\b`).test(e.split(/\n\s*\n/).slice(0, 2).join(" ")));

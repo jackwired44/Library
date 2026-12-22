@@ -6,8 +6,8 @@ Switchboard, Outlook and Teams chats. Each contact lands in FINISH / REVIEW / KE
 decide Finish or Keep, and nothing is written back to Apollo until you confirm a list naming every
 affected contact.
 
-It runs as a private claude.ai Artifact (published at the link in your Artifacts gallery, "Sequence
-Hygiene"). Every call goes through the viewer's own claude.ai connectors (the Artifact `mcp`
+It runs as a private claude.ai Artifact, "Sequence Control" (renamed from Sequence Hygiene in v56):
+https://claude.ai/artifact/BJKUzohgPfJYEeA5XJRdJa. Every call goes through the viewer's own claude.ai connectors (the Artifact `mcp`
 capability), so the tool holds no credentials. Run state, decisions and saved lookups live in the
 Artifact's database under the viewer's private path.
 
@@ -83,8 +83,9 @@ Artifact's database under the viewer's private path.
   removes are tagged and can be picked in one click.
 - **History**: every check run, and everyone removed, finished, skipped, completed or re-added, with the
   reason recorded at the time (a typed reason, or the person's own note or rule reason). Searchable.
-- **Navigation** is grouped: Clean sequences (Run a check, Review, Apply, Skip steps, History),
-  Prompts (Prompt library, Generator), Setup (Rules, Settings).
+- **Navigation** is grouped: Clean sequences (Run a check, Review, Apply, Skip steps, History), Calls
+  (Follow-ups), Prompts (Prompt library, Sequence Generator), Setup (Rules, Settings,
+  Documentation).
 - **Prompt library**: pick one of the rep's sequences on the left; the right shows it as its steps in
   order. Calls and LinkedIn are thin rows; each email step is one collapsed row ("Step 2 · Automatic
   email · after 1 hour · 2 variants (A/B) · live since Nov 1 · 1 draft"). Open a step for variant tabs
@@ -102,17 +103,10 @@ Artifact's database under the viewer's private path.
   compact angle cards with the full audience on hover); the generated version on the wider right, with a
   header that stays put while you scroll: what it's aimed at, From, Touch, Length and Close as chips, then
   Edit / Copy all / Push to Apollo / Save as draft. Prompts read in normal type, wrapped.
-- **Sequence builder (v54, beta; simplified in v55)**: one column, three numbered stages, one line per step (click to edit, one open at a time). Prompts > Sequence builder. Pick areas (Generator angles), From, Length,
-  Close and a starting prompt, then a step shape (`SB.PRESETS`: mixed 6 steps, email only 4, call led 5) or
-  "Copy steps from" a live sequence (its steps and waits only, from the Prompt library's step list). Each email
-  step gets `G.generate` output for its own touchpoint (`SB.touchFor`: first, second, third, final; renumbered
-  when steps move unless set by hand), with per-step hand edits. Saved as `seqdraft__<id>` in the page's db.
-  `SB.toApolloPayload` builds the exact `apollo_sequences_create` input (prompt templates on email steps,
-  LinkedIn notes as touch bodies, always `active: false`, no contacts) and `SB.checkPayload` guards it.
-  `CREATE_ENABLED = false` in `src/app.js`: Prepare for Apollo logs the payload to the Generation audit as
-  "Sequence prepared, not sent" and calls nothing. Turning it on needs `apollo_sequences_create` in the
-  manifest and Jack's explicit OK, and the first live create should be checked against Apollo by hand (the
-  placeholder `body_html` Apollo requires next to a prompt template is unverified).
+- **Sequence builder (v54 to v74, removed in v75)**: the beta tab is gone; whole sequences are built in the
+  Sequence Generator ("Make it a sequence"). `src/seqbuild.js`, its unit tests and the screen code
+  stay in place, unreachable, so the tab can come back if wanted. Saved builder drafts (`seqdraft__<id>`) stay stored
+  and untouched; the old screen code in `src/app.js` is unreachable. `CREATE_ENABLED` stays `false`.
 - **Apollo credits & call budget (v53)**: `collect.js` refuses known credit tools (`CREDIT_TOOL_RE`) and any
   Apollo tool not in `APOLLO_ALLOWED` (the manifest list). A response carrying an `mcp_credits` spend trips
   `creditTrip`: Apollo reads stop for that check and the app shows a banner. Duplicate lookups reuse a "no
@@ -130,6 +124,20 @@ Artifact's database under the viewer's private path.
   Length, close or subject); the output shows A, B, or A vs B (diff plus a copy check on both); Save makes two
   linked drafts (`abPair`, `abVariant`, `abTesting`) shown together in Drafts; the audit logs both. The left
   menu collapses to an icon rail (`«`), remembered per browser.
+- **Compare, saved references, layout (v75)**: on a step with a B or C, the A/B/C bar has **Compare**:
+  the versions side by side, each with its tone (and who it suits), how it sounds, its delivery, how much
+  of A it keeps (`G.sameAs`) and every sentence that differs from A. **Saved references**
+  (`src/references.js`, `window.SH_REFERENCES`) are prompts kept to build new ones from; they show as a
+  Saved references group in Start from and the paragraph picker, and `promptById` finds them. The first is
+  Carly's New Year close out covering ongoing Microsoft support and platforms like Dynamics. **Layout**
+  (`layoutPass` in `src/app.js`): a fold arrow on every card, Generator setup section and prompt box,
+  resizable prompt boxes, and a draggable split between the Generator's columns (double click resets,
+  arrow keys move it), all kept in `localStorage` (`sh-layout-v1`). **Benchmarks** check each step against
+  its own Close and Touch (`benchmarkSequence(steps, area, meta)`), so a step set to end on a statement is
+  never flagged for having no question. Close outs that add areas name the first email's area once, then
+  "as well as" the new ones. **Polish**: on a later step the header chips show that step's own settings, the left
+  side reads "Tune the first email" and hides the single-email A/B pair, step settings read "As step 1 (…)",
+  and benchmarks list what to look at first with the met ones folded.
 - **A/B/C tests and tone (v74)**: per step `vars` {B, C} of {delivery, tone, ov} (`firstVars` for step 1), built by `G.variantOf` over the step's A (`DELIVERIES`, `TONES`, `applyTone`), checked by `G.benchmarkVariant` (keeps at least 75% by `G.sameAs`, changes at least 4 spots). Saved drafts carry `seqVariant`/`seqVarDelivery`/`seqVarTone`/`seqTone`.
 - **Per-step settings (v73)**: each later step has `angleIds` (several areas, `stepAngles` in `followOn`) and `set` {sender, touch, timing, length, cta}, applied by `G.adjustStep` on top of `followOn`/`retouchSystem`. Saved as `seqAngleIds`/`seqSettings`. `LATER_OPENS` varies later openings for long sequences.
 - **Sequence Generator (v72)**: "Make it a sequence" turns the Generator's version into step 1 and builds each later email from it with `followOn` (`src/generator.js`): the same paragraphs, merge fields and rules, with the touch sentence, focus, open, Mention line, a new assumption (`MATERIAL[...].next` then `.later`) and the close moved on per step. The last step is the close out (statement, no question, rules adjusted). A step's own angle (`stepAngle`) ties back to step 1's area. `retouchSystem` swaps the system prompt's Touchpoint line. State is `S.gen.seq`; "Copy for Apollo" (each prompt copied on its own, ticked) and "Save sequence" (one draft per step, linked by `seqSet`/`seqStep`, plus `seqAngleId`/`seqDirection`). Saving stays in the Generator (`saveGenToLibrary`); `openInGenerator` reopens a draft or a whole saved sequence from the Prompt library (`S.gen.from`), and the next save updates those drafts in place. The Sequence builder uses the same `followOn` for later email steps (`SB.buildStep`). `benchmark` / `benchmarkSequence` define what a build must include; `scripts/benchmark.js` runs every style and is part of `npm test`.
@@ -211,7 +219,9 @@ rules 13 and 14 (shown on the Run a check screen).
   then `npm run build:embed` there writes `src/followups.bundle.js` (generated, committed so `node build.js`
   needs no dependencies). `npm test` there runs its own unit and browser suites against its standalone page.
 - `test/prompts.test.js`: Prompts model tests (retire not overwrite, renames, failed reads, A/B, seeds).
-- `src/generator.js` / `test/generator.test.js`: the Generator model and its tests (one focus block, no stacking, copy check, angle merge).
+- `src/generator.js` / `test/generator.test.js`: the Sequence Generator model and its tests (focus block, area rewording, follow-on steps, per-step settings, A/B/C variants and tone, benchmarks).
+- `src/references.js`: saved reference prompts listed in Start from.
+- `scripts/benchmark.js`: runs every seed and angle through the Generator and checks the house rules; part of `npm test`.
 - `src/seqbuild.js` / `test/seqbuild.test.js`: the Sequence builder model (presets, touchpoints, the Apollo payload and its checks).
 - `test/rules.test.js`: unit tests, one per rule and per source, including the traps. Made-up data only.
 - `test/e2e/*.js`: browser tests. Each serves the built page with a fake `window.claude` (made-up data

@@ -998,3 +998,7 @@ h2 .info, h3 .info { font-size: 10px; }
 @media (max-width: 900px) { .gen-cmp { grid-template-columns: 1fr; } }
 .ui-fold-head > h1, .ui-fold-head > h2, .ui-fold-head > h3, .ui-fold-head > div:first-of-type { margin-right: auto; text-align: left; }
 .ui-fold-head > .ui-fold + * { margin-left: 0; }
+.gen-seq-var-row .field { flex: 1 1 200px; max-width: 300px; min-width: 0; }
+.gen-seq-var-row .field select { width: 100%; }
+.gen-bench-met { margin: 4px 0 0; }
+.gen-bench-met > summary { cursor: pointer; padding: 2px 0; }
