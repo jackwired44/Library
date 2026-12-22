@@ -970,3 +970,6 @@ h2 .info, h3 .info { font-size: 10px; }
 .gen-seq-chip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 4px 3px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); font-size: 13px; }
 .gen-seq-chip .link { padding: 0 6px; font-size: 15px; line-height: 1; }
 .gen-seq-chips select { width: auto; min-width: 200px; }
+.gen-seq-var { display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--line); border-radius: var(--r); padding: 8px 12px; }
+.gen-seq-var-row { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 12px; }
+.gen-seq-var-row .field { min-width: 220px; }

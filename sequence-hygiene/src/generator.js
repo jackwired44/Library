@@ -831,6 +831,80 @@
   /** The same system prompt for another touchpoint: its Touchpoint line swapped, everything else as is. */
   /** The system prompt for a later step: its own touchpoint line (swapped, or added before the end of
    * the focus block when the prompt has none) and, on the close out, an ending with no question. */
+  // ----- Tone and A/B/C delivery tests, per step -----
+  // Tone: how it sounds, picked for the persona. One line in the system prompt, never in the user prompt's outline.
+  const TONES = {
+    warm: { label: "Warm and friendly", persona: "Owners, office managers", line: "Tone: warm and friendly, like a helpful person they already like. Easy, kind words, never pushy." },
+    direct: { label: "Direct and brief", persona: "CFOs, busy executives", line: "Tone: direct and brief. Respect their time, get to the point in plain words, no warm up and no filler." },
+    consultative: { label: "Consultative", persona: "IT leaders, operations leads", line: "Tone: consultative. Sound like someone who has seen this many times and is offering a useful view, not selling." },
+    peer: { label: "Casual peer", persona: "Founders, small business owners", line: "Tone: casual, one business owner to another. Relaxed, plain, the way you would text a colleague." },
+    formal: { label: "Polished and formal", persona: "Senior executives, regulated industries", line: "Tone: polished and professional. Full sentences, no slang, calm and respectful." },
+    technical: { label: "Technical and specific", persona: "IT managers, system admins", line: "Tone: technical and specific. Name the Microsoft area plainly and talk about the work, not benefits." },
+  };
+  /** Set or swap the Tone line in a system prompt. "" leaves it as it is. */
+  function applyTone(sys, tone) {
+    const t0 = TONES[tone]; let s = String(sys || "");
+    if (!t0) return s;
+    const t = { line: `${t0.line} This replaces any tone or voice described above.` };
+    if (/^Tone:[^\n]*$/m.test(s)) return s.replace(/^Tone:[^\n]*$/m, t.line);
+    return /^### End of focus/m.test(s) ? s.replace(/^### End of focus/m, `${t.line}\n### End of focus`) : `${s.replace(/\s+$/, "")}\n\n${t.line}`;
+  }
+  // Delivery: how a B or C version says the same outline. Each changes the same few spots only: one
+  // line in the system prompt, one sentence after the opening, one after the assumption, and how the close is phrased.
+  const DELIVERIES = {
+    observation: { label: "Observation first", sys: "Delivery: leads with one plain observation about companies like theirs, then gets to who we are and why we are writing.", open: "For delivery, start the body with one short, plain observation about companies like theirs in their industry, then the introduction.", lead: "Then", second: "Say the assumption as a plain observation, the way you would say it to a peer.", mention: "Then mention that", assume: "share a plain observation, the way you would say it to a peer, about", end: "End with a short, curious question around", endFinal: "End with a short, easy closing statement around", rule4: "(4) write it as a plain observation from someone who knows the space. Vary sentence length" },
+    brief: { label: "Short and direct", sys: "Delivery: short and direct. Fewer words than usual, one idea per sentence, nothing extra.", open: "For delivery, keep it short and direct, with the introduction and the reason for writing in one sentence.", lead: "In a few words,", second: "Say the main point in one sentence, then one sentence on how we help.", mention: "In a few words, mention that", assume: "say in one sentence a reasonable assumption about", end: "End with one short, direct question around", endFinal: "End with a one-line closing statement around", rule4: "(4) short sentences, one idea each, nothing extra" },
+    value: { label: "Value first", sys: "Delivery: opens with the help we give, then who we are, then the reason for writing.", open: "For delivery, say in a few plain words what we help companies like theirs with before the introduction.", lead: "After that,", second: "Put how Wired CIO helps ahead of the main point.", mention: "After that, mention that", assume: "lead with how Wired CIO helps, then make a reasonable assumption about", end: "End with a short open question around", endFinal: "End with a short closing statement around", rule4: "(4) lead each paragraph with the help, then the reason. Vary sentence length" },
+    similar: { label: "Similar companies", sys: "Delivery: frames it around what we see with similar companies, never naming one and never inventing detail.", open: "For delivery, work in one plain line about what we see with similar companies, with no names and nothing made up.", lead: "In passing,", second: "Frame the main point as something we often see with companies like theirs.", mention: "In passing, mention that", assume: "say what we often see with companies like theirs around", end: "End with a short question, asked the way you would ask a peer, around", endFinal: "End with a short closing statement, in a peer's words, around", rule4: "(4) talk about what similar companies see, never name one. Vary sentence length" },
+    personal: { label: "Personal note", sys: "Delivery: reads as a personal note from the sender to this one person, plain and human.", open: "For delivery, add one short line on why the sender wanted to write to them specifically, based on their title or industry only.", lead: "In your own words,", second: "Keep the main point personal, as the sender's own read of their role.", mention: "In your own words, mention that", assume: "give your own honest read, as the sender, on", end: "End with a short, personal question around", endFinal: "End with a short, personal closing statement around", rule4: "(4) write it like a personal note to one person. Vary sentence length" },
+  };
+  const VARIANT_DEFAULTS = { B: "observation", C: "brief" };
+  /** A B or C version of a step: the same outline, delivered differently, optionally in its own tone.
+   * The same spots change for every delivery: the system Delivery line, a delivery sentence after the
+   * opening, how the Mention line, the assumption and the close are phrased, and writing rule (4). */
+  function variantOf(sys, usr, v) {
+    const o = v || {}, d = DELIVERIES[o.delivery];
+    let S_ = applyTone(sys, o.tone), U = String(usr || "");
+    if (!d) return { systemPrompt: S_, userPrompt: U };
+    S_ = /^Delivery:[^\n]*$/m.test(S_) ? S_.replace(/^Delivery:[^\n]*$/m, d.sys) : /^### End of focus/m.test(S_) ? S_.replace(/^### End of focus/m, `${d.sys}\n### End of focus`) : `${S_.replace(/\s+$/, "")}\n\n${d.sys}`;
+    let opened = false, said = false, assumed = false;
+    U = U.split("\n").map((line) => {
+      if (/^\(4\)/.test(line)) return d.rule4;
+      return line.split(/(?<=[.!?])\s+(?=[A-Z(])/).map((x) => {
+        if (!opened && OPEN_RE.test(x)) { opened = true; return `${x} ${d.open}`; }
+        if (!said && /^\s*Mention that\b/.test(x)) { said = true; return x.replace(/^(\s*)Mention that\b/, `$1${d.mention}`); }
+        if (!said && /^\s*Let them know\b/.test(x)) { said = true; return x.replace(/^(\s*)Let them know\b/, `$1${d.lead} let them know`); }
+        if (/make a reasonable assumption about\b/i.test(x)) { assumed = true; return x.replace(/make a reasonable assumption about\b/i, d.assume); }
+        if (/keep it to one short line about\b/i.test(x)) { assumed = true; return x.replace(/keep it to one short line about\b/i, `keep it to one short line, ${d.lead.replace(/,$/, "").toLowerCase()}, about`); }
+        if (END_RE.test(x)) return x.replace(/^(\s*)(?:End|Close|Finish) with (?:an? |one )?(?:short |simple )?(?:open(?: |-)?ending |open |short )?question around/i, `$1${d.end}`)
+          .replace(/^(\s*)(?:End|Close|Finish) with an? (?:short |brief )?closing(?: statement)? around/i, `$1${d.endFinal}`);
+        return x;
+      }).join(" ");
+    }).join("\n");
+    const tail = [opened ? "" : d.open, assumed ? "" : d.second].filter(Boolean).join(" ");
+    if (tail) U = /\n\n(?=Writing rules|Output only)/.test(U) ? U.replace(/\n\n(?=Writing rules|Output only)/, ` ${tail}\n\n`) : `${U.replace(/\s+$/, "")} ${tail}`;
+    return { systemPrompt: S_, userPrompt: U };
+  }
+  /** What a B or C version must do: keep the outline, change the delivery. */
+  function benchmarkVariant(a, v, delivery) {
+    const d = DELIVERIES[delivery] || {}, kept = sameAs(`${a.systemPrompt}\n${a.userPrompt}`, `${v.systemPrompt}\n${v.userPrompt}`);
+    const u = v.userPrompt || "", spots = [d.open, d.mention, `${d.lead} let them know`, d.assume, d.second, "keep it to one short line, ", d.end, d.endFinal, d.rule4].filter((x) => x && u.includes(x)).length;
+    const paras = (t) => String(t || "").split(/\n\n+/).length;
+    const merge = (t) => (String(t).match(/\{\{[^}]+\}\}/g) || []).join(" ");
+    return [
+      { id: "kept", label: `Keeps at least 75% of A (${Math.round(kept * 100)}%)`, ok: kept >= 0.75, why: "too much changed" },
+      { id: "changed", label: "Changes the delivery in at least 4 places", ok: spots >= 4 && kept < 1, why: `${spots} found` },
+      { id: "format", label: "Same paragraphs and merge fields as A", ok: paras(a.userPrompt) === paras(u) && merge(a.userPrompt) === merge(u), why: "the outline changed" },
+      { id: "delivery", label: "Delivery line in the system prompt", ok: !d.sys || String(v.systemPrompt).includes(d.sys), why: "missing" },
+    ];
+  }
+  /** How much of A a version keeps, by words in sentences left exactly as they were (0 to 1). */
+  function sameAs(a, b) {
+    const sents = (t) => String(t || "").split(/(?<=[.!?])\s+|\n+/).map((x) => x.trim()).filter(Boolean);
+    const B = new Set(sents(b)); let keep = 0, all = 0;
+    for (const x of sents(a)) { const n = x.split(/\s+/).length; all += n; if (B.has(x)) keep += n; }
+    return all ? keep / all : 1;
+  }
   /** Take timing wording out of a prompt (for a step set to no timing). */
   function stripTiming(text) {
     const tails = Object.values(TIMING_PLAN).flatMap((t) => [t.focus, t.ask, t.mention]).filter(Boolean);
@@ -843,7 +917,7 @@
    * "custom:60-75"), cta (a close). Returns { systemPrompt, userPrompt }. */
   function adjustStep(sys, usr, set, opts) {
     const o = set || {}, final = !!(opts && opts.final);
-    let S_ = String(sys || ""), U = String(usr || "");
+    let S_ = applyTone(sys, o.tone), U = String(usr || "");
     if (o.sender && SENDERS[o.sender]) {
       S_ = /^Sender:[^\n]*$/m.test(S_) ? S_.replace(/^Sender:[^\n]*$/m, SENDERS[o.sender]) : S_.replace(/^### End of focus/m, `${SENDERS[o.sender]}\n### End of focus`);
       S_ = swapSender(S_, o.sender).text; U = swapSender(U, o.sender).text;
@@ -1092,7 +1166,7 @@
     return [...byId.values()];
   }
 
-  const api = { benchmark, benchmarkSequence, MATERIAL, followOn, retouchSystem, nyWording, adjustStep, stripTiming, MOCK_CONTACTS, fillMerge, mockRequest, scoreDraft, AREAS, AREA_LABELS, areasOf, focusText, TOPIC_START, TOPIC_END, TIMINGS, TIMING_LABELS, TIMING_TAIL, timingLine, swapSender, scrubDynamics, NO_DYNAMICS, isDynamicsAngle, TOUCHES, TOUCH_LABELS, LINES, DEFAULT_ANGLES, LENGTHS, LENGTH_RANGES, lengthRange, lengthLine, wordLimitOf, CTAS, CTA_LABELS, SENDERS, HUMAN, CLOSE_DEFAULT, BANNED, FEAR, ONE_AREA, MANY_AREAS, FOCUS_START, FOCUS_END, focusBlock, generate, nameOf, copyCheck, splitParts, newAngle, mergeAngles };
+  const api = { benchmark, benchmarkSequence, MATERIAL, followOn, retouchSystem, nyWording, adjustStep, stripTiming, TONES, applyTone, DELIVERIES, VARIANT_DEFAULTS, variantOf, sameAs, benchmarkVariant, MOCK_CONTACTS, fillMerge, mockRequest, scoreDraft, AREAS, AREA_LABELS, areasOf, focusText, TOPIC_START, TOPIC_END, TIMINGS, TIMING_LABELS, TIMING_TAIL, timingLine, swapSender, scrubDynamics, NO_DYNAMICS, isDynamicsAngle, TOUCHES, TOUCH_LABELS, LINES, DEFAULT_ANGLES, LENGTHS, LENGTH_RANGES, lengthRange, lengthLine, wordLimitOf, CTAS, CTA_LABELS, SENDERS, HUMAN, CLOSE_DEFAULT, BANNED, FEAR, ONE_AREA, MANY_AREAS, FOCUS_START, FOCUS_END, focusBlock, generate, nameOf, copyCheck, splitParts, newAngle, mergeAngles };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.SH_GEN = api;
 })(typeof window !== "undefined" ? window : globalThis);

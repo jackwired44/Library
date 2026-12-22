@@ -391,3 +391,24 @@ test("a long campaign: 12 steps, each aimed at its own areas, every step connect
   assert.match(us[10], /focus on just seeing if they are considering one Microsoft partner|having one Microsoft partner/i, "a step aimed at an area step 1 covers narrows to it");
   assert.match(us[11], /No questions\./);
 });
+
+test("A/B/C tests: every delivery keeps at least 75% of A, changes it in at least 4 places, and tone is one line", () => {
+  const SE = require("../src/promptSeeds.js").SEEDS;
+  const A = (id) => G.DEFAULT_ANGLES.find((a) => a.id === id);
+  let n = 0;
+  for (const seed of SE) {
+    const f = G.generate(seed, [A("ms-partner"), A("m365-support")], { timing: "newYear" });
+    const steps = [f, { systemPrompt: G.retouchSystem(f.systemPrompt, "second"), userPrompt: G.followOn(f.userPrompt, { step: 2, angles: [A("ms-partner")] }) },
+      { systemPrompt: G.retouchSystem(f.systemPrompt, "final"), userPrompt: G.followOn(f.userPrompt, { step: 4, final: true, angles: [A("ms-partner")] }) }];
+    for (const st of steps) for (const d of Object.keys(G.DELIVERIES)) for (const tone of ["", ...Object.keys(G.TONES)].slice(0, 3)) {
+      const v = G.variantOf(st.systemPrompt, st.userPrompt, { delivery: d, tone });
+      assert.deepEqual(G.benchmarkVariant(st, v, d).filter((r) => !r.ok), [], `${seed.id} ${d} ${tone}`);
+      if (tone) assert.equal((v.systemPrompt.match(/^Tone:/gm) || []).length, 1);
+      n++;
+    }
+  }
+  assert.ok(n >= 900);
+  const t = G.applyTone("x\n### End of focus", "direct");
+  assert.match(t, /^Tone: direct and brief[^\n]*This replaces any tone or voice described above\.\n### End of focus$/m);
+  assert.equal(G.applyTone(t, "peer").match(/^Tone:/gm).length, 1);
+});
