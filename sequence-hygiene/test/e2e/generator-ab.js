@@ -179,11 +179,25 @@ const mock = () => {
   await pg.selectOption(".gen-seq-var select[data-act='gen-seq-tone']", "direct");
   ok(await pg.isVisible(".gen-seq-step pre:has-text('Delivery: reads as a personal note')") && await pg.isVisible(".gen-seq-step pre:has-text('Tone: direct and brief')"), "B's delivery and tone can be changed");
   await pg.click("button[data-act='gen-seq-var-add'][data-v='C']");
-  ok(await pg.locator(".gen-seq-var .seg-btn").count() === 3, "a C test can be added too");
+  ok(await pg.locator(".gen-seq-var .seg-btn[data-v='C']").count() === 1 && await pg.locator(".gen-seq-var .seg-btn[data-v='cmp']").count() === 1, "a C test can be added too, and the versions compared");
+  await pg.click(".gen-seq-var .seg-btn:has-text('Compare')");
+  ok(await pg.locator(".gen-cmp-col").count() === 3 && await pg.isVisible(".gen-cmp-col:has-text('Direct and brief')") && await pg.isVisible(".gen-cmp-col:has-text('Changed in the user prompt')") && await pg.isVisible(".gen-cmp-col .diff-add"), "Compare shows A, B and C side by side with tone, delivery and what changed");
   await pg.click(".gen-seq-var .seg-btn:has-text('A · as built')");
   ok(!(await pg.isVisible(".gen-seq-step pre:has-text('Delivery:')")), "A stays as built");
   if (!(await pg.isVisible(".gen-seq-copy-list"))) await pg.click("button[data-act='gen-seq-list']");
   ok(await pg.locator(".gen-seq-copy-list li").count() === 7 && await pg.isVisible(".gen-seq-copy-list li:has-text('Follow up · B')"), "Copy for Apollo lists B and C under their step");
+  // Layout: fold a section, and drag the split.
+  const aim = pg.locator(".gen-setup .gen-step").nth(1);
+  await aim.locator(".ui-fold").first().click();
+  ok(!(await aim.locator(".gen-angle").first().isVisible()), "a setup section folds away");
+  await aim.locator(".ui-fold").first().click();
+  ok(await aim.locator(".gen-angle").first().isVisible(), "and opens again");
+  const w0 = await pg.$eval(".gen-setup", (e) => e.getBoundingClientRect().width);
+  const sp = await pg.$eval(".gen-split", (e) => { const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: Math.min(r.bottom - 20, Math.max(r.top + 20, innerHeight / 2)) }; });
+  await pg.mouse.move(sp.x, sp.y); await pg.mouse.down(); await pg.mouse.move(sp.x - 120, sp.y, { steps: 5 }); await pg.mouse.up();
+  const w1 = await pg.$eval(".gen-setup", (e) => e.getBoundingClientRect().width);
+  ok(w1 < w0 - 60, `dragging the split resizes the columns (${Math.round(w0)} to ${Math.round(w1)})`);
+  await pg.dblclick(".gen-split");
   // Saving keeps the sequence together in the Prompt library, and it opens back with every step.
   const setCount = () => pg.evaluate(async () => { const un = async (d) => { if (!d || typeof d.z !== "string") return d && Array.isArray(d.items) ? d.items : [d]; const bin = atob(d.z), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return JSON.parse(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream("gzip"))).text()); }; const all = (await Promise.all(Object.values(JSON.parse(sessionStorage.getItem("mockdb") || "{}")).map(un))).flat().filter((d) => d && d.seqSet && !d.archivedAt); return { n: all.length, sets: new Set(all.map((d) => d.seqSet)).size, steps: all.map((d) => d.seqStep).sort().join(",") }; });
   await pg.click("button[data-act='gen-save']:has-text('Save sequence · 7 drafts')");
@@ -197,7 +211,7 @@ const mock = () => {
   await pg.waitForSelector(".gen-seq-tab");
   ok(await pg.locator(".gen-seq-tab").count() === 5 && await pg.isVisible("button[data-act='gen-save']:has-text('Save changes')"), "Open sequence in Generator brings back all five steps");
   await pg.click(".gen-seq-tab:nth-of-type(2)");
-  ok(await pg.locator(".gen-seq-var .seg-btn").count() === 3 && await pg.isVisible(".gen-seq-var .seg-btn:has-text('B · Personal note')"), "and each step's A/B tests");
+  ok(await pg.locator(".gen-seq-var .seg-btn[data-v='C']").count() === 1 && await pg.isVisible(".gen-seq-var .seg-btn:has-text('B · Personal note')"), "and each step's A/B tests");
   await pg.click(".gen-seq-tab:nth-of-type(2)");
   await pg.fill("#gen-seq-dir", "we also train their team"); await pg.press("#gen-seq-dir", "Tab");
   await pg.click("button[data-act='gen-save']");
