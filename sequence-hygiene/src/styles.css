@@ -556,6 +556,9 @@ table { border-collapse: collapse; width: 100%; }
 .out-list summary { cursor: pointer; line-height: 1.5; }
 .out-list[open] summary { margin-bottom: 10px; }
 .out-list .why { max-width: 360px; }
+.out-list .pick { width: 28px; }
+.bring-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 8px 0 10px; }
+.vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .out-search { margin: 0 0 10px; max-width: 360px; }
 .out-note { margin: 10px 0; }
 

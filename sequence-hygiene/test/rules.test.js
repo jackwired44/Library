@@ -571,3 +571,28 @@ test("dateWindow: last N days, months and custom ranges", () => {
   assert.equal(R.dateWindow({ preset: "custom" }, now), null);
   assert.equal(R.inWindow(0, w30), false);
 });
+
+test("bring back: finished and stopped people can come back; opt-outs and bounces never do", () => {
+  assert.equal(R.bringBackBlock({ status: "finished", reason: "Finished all steps" }), null);
+  assert.equal(R.bringBackBlock({ status: "stopped", reason: "manually finished" }), null);
+  assert.equal(R.bringBackBlock({ status: "removed", reason: "" }), null);
+  assert.equal(R.bringBackBlock({ status: "bounced" }), "Their email bounced");
+  assert.equal(R.bringBackBlock({ status: "unsubscribed" }), "They unsubscribed");
+  assert.equal(R.bringBackBlock({ status: "finished", unsubscribed: true }), "They unsubscribed");
+  for (const reason of ["contact_unsubscribed", "Do not contact", "opted out", "email bounce", "marked as spam"]) assert.ok(R.bringBackBlock({ status: "finished", reason }), reason);
+});
+
+test("bring back: Apollo's skipped ids are read as a list or grouped by reason", () => {
+  assert.equal(R.skippedContacts({ skipped_contact_ids: ["a1"] }).get("a1"), "opt-out or enrollment rule");
+  const m = R.skippedContacts({ skipped_contact_ids: { contacts_email_unsubscribed: ["a1"], enrollment_criteria_active_in_other_sequence: ["a2"] } });
+  assert.equal(m.get("a1"), "email unsubscribed");
+  assert.equal(m.get("a2"), "active in other sequence");
+  assert.equal(R.skippedContacts({}).size, 0);
+});
+
+test("totals: the last touch says what it was", () => {
+  const p = one(person({ calls: [call({ outcomeId: O.noAnswer, at: "2026-11-01T15:00:00Z" })], meetings: [{ at: "2026-11-05T15:00:00Z", title: "Intro" }] }));
+  assert.equal(p.totals.lastTouchKind, "Meeting");
+  const q = one(person({ calls: [call({ outcomeId: O.noAnswer, at: "2026-11-20T15:00:00Z" })] }));
+  assert.equal(q.totals.lastTouchKind, "Call");
+});

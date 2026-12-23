@@ -541,10 +541,12 @@
     }
     const meetings = (p.meetings || []).length;
     const sent = emails.filter((e) => e.delivered || e.status === "completed").length;
-    const times = [
-      ...calls.map((c) => c.call.at), ...emails.map((e) => e.at), ...(p.meetings || []).map((m) => m.at),
-      ...(p.outlookMail || []).map((m) => m.at), ...others.map((e) => e.addedAt),
-    ].map(toMs).filter((x) => x && x <= ctx.now);
+    const tagged = [
+      ...calls.map((c) => [c.call.at, "Call"]), ...emails.map((e) => [e.at, "Email"]), ...(p.meetings || []).map((m) => [m.at, "Meeting"]),
+      ...(p.outlookMail || []).map((m) => [m.at, "They wrote"]), ...others.map((e) => [e.addedAt, "Added to a sequence"]),
+    ].map(([at, kind]) => [toMs(at), kind]).filter(([x]) => x && x <= ctx.now);
+    const times = tagged.map(([x]) => x);
+    const lastKind = tagged.length ? tagged.reduce((a, b) => (b[0] > a[0] ? b : a))[1] : "";
     const first = times.length ? Math.min(...times) : null;
     const last = times.length ? Math.max(...times) : null;
     let furthest = null;
@@ -566,7 +568,7 @@
       linkedin, meetings,
       touchpoints: calls.length + sent + linkedin + meetings,
       firstTouch: first ? new Date(first).toISOString() : null,
-      lastTouch: last ? new Date(last).toISOString() : null,
+      lastTouch: last ? new Date(last).toISOString() : null, lastTouchKind: lastKind,
       daysSince: last ? Math.floor((ctx.now - last) / DAY) : null,
       furthest,
       furthestLabel: furthest ? `step ${furthest.step}${furthest.total ? ` of ${furthest.total}` : ""}` : "",
@@ -898,11 +900,33 @@
   }
   const inBatch = (addedAt, batch) => { const ms = toMs(addedAt); return !!ms && ms >= toMs(batch.from) && ms <= toMs(batch.to); };
 
+  // Who can be brought back into a sequence they left. Opt-outs and bounces never come back:
+  // Apollo refuses them anyway, and they asked not to be contacted.
+  const NO_BRING_BACK_STATUS = { bounced: "Their email bounced", unsubscribed: "They unsubscribed" };
+  const NO_BRING_BACK_RE = /unsubscrib|opt(?:ed)?[\s_-]?out|do[\s_-]?not[\s_-]?contact|\bdnc\b|bounce|spam|complain/i;
+  function bringBackBlock(x) {
+    if (!x) return "Not found";
+    const st = lc(x.status);
+    if (NO_BRING_BACK_STATUS[st]) return NO_BRING_BACK_STATUS[st];
+    if (x.unsubscribed) return "They unsubscribed";
+    if (NO_BRING_BACK_RE.test(x.reason || "")) return "Apollo's reason is an opt-out or bounce";
+    return null;
+  }
+
+  // Apollo's skipped_contact_ids comes back as a list of ids, or as { reason: [ids] }. Returns id -> readable reason.
+  function skippedContacts(payload) {
+    const out = new Map(), sk = payload && payload.skipped_contact_ids;
+    const label = (r) => String(r || "").replace(/^contacts_|^enrollment_criteria_/, "").replace(/_/g, " ") || "opt-out or enrollment rule";
+    if (Array.isArray(sk)) for (const id of sk) out.set(id, "opt-out or enrollment rule");
+    else if (sk && typeof sk === "object") for (const [r, ids] of Object.entries(sk)) for (const id of [].concat(ids || [])) out.set(id, label(r));
+    return out;
+  }
+
   const api = {
     findBatches, inBatch,
     followUpMarks, lastDisposition, whyLabel, whyKeys, dateWindow, inWindow,
     lc, normEmail, emailDomain, normDomain, companyKey, nameKey, isFree, toMs, fmtDur,
-    adaptApolloContact, adaptApolloCall, adaptApolloMessage, adaptOutlookMail, adaptTeamsMessage, adaptCalendarEvent, adaptEchoMeeting,
+    bringBackBlock, skippedContacts, adaptApolloContact, adaptApolloCall, adaptApolloMessage, adaptOutlookMail, adaptTeamsMessage, adaptCalendarEvent, adaptEchoMeeting,
     adaptSwitchboardCompany, dealState, dealReason, shortDate, adaptHubspotCompany, adaptHubspotDeal, adaptHubspotContact, splitCallNote,
     analyzeCallSummary, classifyCall, productFit, productsOf, callSeqsOf, hasKeyword, evaluateRun, touchpoints, planActions, otherEnrollments, otherChoice, toCsv,
     adaptApolloTask, groupTasksByStep, callsFromSummary, TASK_TYPE_LABEL,

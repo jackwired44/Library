@@ -51,7 +51,7 @@
     sourcesOpen: (() => { try { return localStorage.getItem("sourcesOpen") !== "0"; } catch { return true; } })(),
     sideMini: (() => { try { return localStorage.getItem("sideMini") === "1"; } catch { return false; } })(),
     pastOpen: (() => { try { return localStorage.getItem("pastOpen") !== "0"; } catch { return true; } })(), archivedOpen: false,
-    newRun: { seqId: "", product: "", steps: [], batch: null, groupId: null }, batchPeek: null, multi: null, queue: [], applying: false, live: null, selAcross: false, saved: "", pendingDelete: null, ruleOpen: new Set(), readd: new Set(),
+    newRun: { seqId: "", product: "", steps: [], batch: null, groupId: null }, batchPeek: null, multi: null, queue: [], applying: false, live: null, selAcross: false, saved: "", pendingDelete: null, ruleOpen: new Set(), readd: new Set(), bringBack: new Set(),
     bulk: { action: "remove", moveTo: "", note: "", mode: "finish", others: "leave", keepOnly: "" },
     // Skip steps screen: open tasks of one sequence, grouped by step.
     // Prompts screen: Apollo's email prompts per sequence, every wording they replaced, and drafts. Read only.
@@ -788,7 +788,8 @@
         const live = people.filter((p) => !p.targetStatus || ["active", "paused"].includes(p.targetStatus));
         meta.counts.alreadyOut = people.length - live.length;
         // Keep who was already out and Apollo's own reason, so Review can show why instead of just a count.
-        const out = people.filter((p) => !live.includes(p)).map((p) => ({ name: p.name, company: p.company, email: p.email, link: p.link, status: p.targetStatus, reason: p.targetReason, at: p.targetFinishedAt, step: p.targetStep }));
+        const out = people.filter((p) => !live.includes(p)).map((p) => ({ name: p.name, company: p.company, email: p.email, link: p.link, status: p.targetStatus, reason: p.targetReason, at: p.targetFinishedAt, step: p.targetStep,
+          contactId: p.apolloId || null, mailbox: p.targetMailbox || null, lastActivity: p.lastActivity || null, unsubscribed: !!p.unsubscribed }));
         d.alreadyOut = out;
         meta.chunks.o = out.length ? await saveChunks("o", meta.id, out) : 0;
         if (meta.counts.alreadyOut) logLine(`${plural(meta.counts.alreadyOut, "contact")} already finished or out of the sequence, not checked again`);
@@ -1044,7 +1045,7 @@
   }
   // Per-bucket counts live on the run record, so the group switcher in Review can show them without opening each check.
   function bucketCountsOf(people, actionLog) {
-    const out = (p) => OUT_HERE(p.targetStatus) || !!actionLog.filter((l) => l.ok && l.uid === p.uid && (l.action.startsWith("removed (") || l.action === "re-added")).pop()?.action.startsWith("removed (");
+    const out = (p) => { const last = actionLog.filter((l) => l.ok && l.uid === p.uid && (l.action.startsWith("removed (") || l.action === "re-added")).pop(); return last ? last.action.startsWith("removed (") : OUT_HERE(p.targetStatus); };
     const b = {};
     for (const k of BUCKETS) b[k] = people.filter((p) => p.bucket === k && !out(p)).length;
     return b;
@@ -1325,11 +1326,36 @@
   }
   // Out of the checked sequence: Apollo shows them finished/removed (live status), or this tool finished or removed them.
   // They leave the four buckets and stay in the "Finished or out" list.
-  const isOut = (p) => OUT_HERE(p.targetStatus) || isRemoved(p.uid);
+  // The latest write from here wins: brought back (re-added) means in, whatever Apollo said at the check.
+  function broughtBack(uid) {
+    const last = S.actionLog.filter((l) => l.ok && l.uid === uid && (l.action.startsWith("removed (") || l.action === "re-added")).pop();
+    return !!last && last.action === "re-added";
+  }
+  const isOut = (p) => !broughtBack(p.uid) && (OUT_HERE(p.targetStatus) || isRemoved(p.uid));
   function outEntry(p) {
     const lg = S.actionLog.filter((l) => l.ok && l.uid === p.uid && l.action.startsWith("removed (")).pop();
-    if (lg && !OUT_HERE(p.targetStatus)) return { uid: p.uid, name: p.name, company: p.company, email: p.email, link: p.link, status: lg.action === "removed (remove)" ? "removed" : "finished", reason: `${lg.action === "removed (remove)" ? "Removed" : "Finished"} by Sequence Control${lg.reason ? `: ${lg.reason}` : ""}`, at: lg.at, step: p.targetStep, here: true };
-    return { uid: p.uid, name: p.name, company: p.company, email: p.email, link: p.link, status: p.targetStatus || (lg ? "finished" : "out"), reason: p.targetReason || (lg ? "Finished by Sequence Control" : ""), at: p.targetFinishedAt || (lg && lg.at) || null, step: p.targetStep, here: true };
+    const more = { key: p.uid, contactId: p.targetContactId || p.apolloId || null, mailbox: (lg && lg.mailbox) || p.targetMailbox || null,
+      lastTouch: (p.totals && p.totals.lastTouch) || p.lastActivity || null, lastTouchKind: (p.totals && p.totals.lastTouchKind) || "", unsubscribed: !!p.unsubscribed, byTool: !!lg };
+    if (lg && !OUT_HERE(p.targetStatus)) return { uid: p.uid, name: p.name, company: p.company, email: p.email, link: p.link, status: lg.action === "removed (remove)" ? "removed" : "finished", reason: `${lg.action === "removed (remove)" ? "Removed" : "Finished"} by Sequence Control${lg.reason ? `: ${lg.reason}` : ""}`, at: lg.at, step: p.targetStep, here: true, ...more };
+    return { uid: p.uid, name: p.name, company: p.company, email: p.email, link: p.link, status: p.targetStatus || (lg ? "finished" : "out"), reason: p.targetReason || (lg ? "Finished by Sequence Control" : ""), at: p.targetFinishedAt || (lg && lg.at) || null, step: p.targetStep, here: true, ...more };
+  }
+  // People out before the check carry no uid: they are keyed by their Apollo contact id.
+  const beforeKey = (x) => (x.contactId ? `o:${x.contactId}` : "");
+  function beforeEntries() {
+    return ((S.data && S.data.alreadyOut) || []).map((x) => ({ ...x, key: beforeKey(x), uid: beforeKey(x) || null, lastTouch: x.lastActivity || null, lastTouchKind: "" }))
+      .filter((x) => !(x.key && broughtBack(x.key)));
+  }
+  // Everyone in the Finished or out list, by key, with why they can't come back (null when they can).
+  function outEntries() {
+    const since = S.result ? S.result.people.filter(isOut).map(outEntry) : [];
+    return since.concat(beforeEntries());
+  }
+  function bringBackWhyNot(x) {
+    const block = R.bringBackBlock(x);
+    if (block) return block;
+    if (!x.contactId) return "No Apollo contact id on record. Run the check again to bring them back.";
+    if (!x.mailbox) return "No original mailbox on record";
+    return null;
   }
   function applyProgress(n) {
     S.applying.done += n;
@@ -1420,6 +1446,40 @@
     }
     await recordHistory(S.actionLog.filter((l) => l.action === "re-added" && uids.includes(l.uid)).slice(-uids.length).map((l) => ({ at: l.at, name: l.name, contactId: l.contactId, action: "re-added", ok: l.ok, msg: l.msg || "", reason: "Re-added after removal", sequenceId: meta.targetId, sequenceName: meta.targetName, runId: meta.id, via: "Apply" })));
     S.applying = false; await saveDecisions(); render();
+  }
+
+  // Bring people back into the checked sequence as active: anyone finished or taken out, by this tool or in Apollo.
+  // Only after the confirm screen and its tick. Apollo starts them at step 1 and still refuses opt-outs.
+  async function bringBack(keys) {
+    if (S.demo) { S.toast = "This is example data. Nothing was written."; S.confirm = null; render(); return; }
+    const meta = S.data.meta, all = outEntries();
+    const items = keys.map((k) => all.find((x) => x.key === k)).filter(Boolean);
+    const col = new C.Collector({ mcp: S.mcp, store: S.store, cfg: S.cfg });
+    const logStart = S.actionLog.length;
+    S.applying = { kind: "bringBack", done: 0, total: items.length, label: "Bringing back" }; S.confirm = null; S.confirmAck = false; render();
+    const push = (x, ok, msg) => S.actionLog.push({ at: new Date().toISOString(), uid: x.key, name: x.name, company: x.company || "", email: x.email || "", contactId: x.contactId, mailbox: x.mailbox, action: "re-added", ok, msg, reason: "Brought back by Jack", via: "bring back" });
+    const groups = {};
+    for (const x of items) { const why = bringBackWhyNot(x); if (why) push(x, false, why); else (groups[x.mailbox] = groups[x.mailbox] || []).push(x); }
+    try {
+      for (const [mailbox, group] of Object.entries(groups)) {
+        for (let i = 0; i < group.length; i += 50) {
+          const b = group.slice(i, i + 50);
+          try {
+            const res = await C.addToSequence(col, b.map((x) => x.contactId), meta.targetId, mailbox, "active");
+            const skipped = R.skippedContacts((res && res.payload) || {});
+            for (const x of b) skipped.has(x.contactId) ? push(x, false, `Apollo didn't add them: ${skipped.get(x.contactId)}`) : push(x, true, "Back in as active at step 1");
+          } catch (e) { b.forEach((x) => push(x, false, e.message)); }
+          applyProgress(b.length);
+        }
+      }
+    } finally {
+      const fresh = S.actionLog.slice(logStart);
+      await saveDecisions();
+      await recordHistory(fresh.map((l) => ({ at: l.at, name: l.name, company: l.company, email: l.email, contactId: l.contactId, action: "re-added", ok: l.ok, msg: l.msg || "", reason: l.reason, sequenceId: meta.targetId, sequenceName: meta.targetName, runId: meta.id, via: "Bring back" })));
+      const okN = fresh.filter((l) => l.ok).length, badN = fresh.length - okN;
+      S.toast = `Brought back to active: ${peopleN(okN)}${badN ? ` · ${badN} not added (see What was written on Apply)` : ""}.`;
+      S.applying = false; saveBucketCounts(); render();
+    }
   }
 
   // ---------- skip steps ----------
@@ -1996,20 +2056,33 @@
     return /[_]/.test(t) || t === t.toLowerCase() ? t.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()) : t;
   }
   function alreadyOutPanel() {
-    const before = (S.data && S.data.alreadyOut) || [];
-    const since = S.result ? S.result.people.filter(isOut).map(outEntry) : [];
-    const list = since.concat(before);
-    const n = since.length + ((S.data && S.data.meta.counts && S.data.meta.counts.alreadyOut) || 0);
-    if (!n) return "";
-    if (!list.length) return `<p class="muted small out-note">${plural(n, "contact")} were already finished or out of this sequence in Apollo and weren't checked. This check ran before reasons were saved; run it again to see why.</p>`;
+    const list = outEntries();
+    const sinceN = list.filter((x) => x.here).length;
+    const back = S.actionLog.filter((l) => l.ok && l.action === "re-added" && l.via === "bring back");
+    const backN = new Set(back.map((l) => l.uid)).size;
+    const savedBefore = (S.data && S.data.alreadyOut) || [];
+    const n = sinceN + Math.max(0, ((S.data && S.data.meta.counts && S.data.meta.counts.alreadyOut) || 0) - (savedBefore.length - beforeEntries().length));
+    if (!n && !backN) return "";
+    if (!list.length && !backN) return `<p class="muted small out-note">${plural(n, "contact")} were already finished or out of this sequence in Apollo and weren't checked. This check ran before reasons were saved; run it again to see why.</p>`;
     const byStatus = list.reduce((m, x) => m.set(x.status || "out", (m.get(x.status || "out") || 0) + 1), new Map());
     const q = (S.outQ || "").trim().toLowerCase();
     const rows = q ? list.filter((x) => `${x.name} ${x.company} ${x.email} ${x.reason} ${x.status}`.toLowerCase().includes(q)) : list;
-    return `<details class="out-list" ${S.outOpen ? "open" : ""} data-act="out-toggle"><summary><strong>Finished or out of the sequence: ${list.length}</strong> <span class="muted">${[...byStatus].map(([k, v]) => `${v} ${esc((OUT_STATUS[k] || k).toLowerCase())}`).join(" · ")}.${since.length ? ` ${plural(since.length, "contact")} finished or taken out since the check ran${S.data.meta.liveAt ? ` (live ${esc(timeAgo(S.data.meta.liveAt))})` : ""}.` : ""} They stay here, out of the buckets. Open to see who and why.</span></summary>
+    const sel = [...S.bringBack].filter((k) => list.some((x) => x.key === k && !bringBackWhyNot(x)));
+    const name = (x) => esc(x.name || x.email || "Unknown");
+    const pick = (x) => {
+      const why = bringBackWhyNot(x);
+      if (!x.key) return `<td></td>`;
+      return `<td class="pick"><input type="checkbox" data-act="bring-pick" data-key="${esc(x.key)}" aria-label="Bring back ${name(x)}" ${why ? `disabled title="${esc(why)}"` : ""} ${!why && S.bringBack.has(x.key) ? "checked" : ""}></td>`;
+    };
+    const lastCell = (x) => (x.lastTouch ? `${esc(fmtDate(x.lastTouch))}${x.lastTouchKind ? `<div class="sub">${esc(x.lastTouchKind)}</div>` : ""}` : "—");
+    const canN = list.filter((x) => x.key && !bringBackWhyNot(x)).length;
+    return `<details class="out-list" ${S.outOpen ? "open" : ""} data-act="out-toggle"><summary><strong>Finished or out of the sequence: ${list.length}</strong> <span class="muted">${[...byStatus].map(([k, v]) => `${v} ${esc((OUT_STATUS[k] || k).toLowerCase())}`).join(" · ")}.${sinceN ? ` ${plural(sinceN, "contact")} finished or taken out since the check ran${S.data.meta.liveAt ? ` (live ${esc(timeAgo(S.data.meta.liveAt))})` : ""}.` : ""} They stay here, out of the buckets. Open to see who, why and when they were last contacted, or to bring someone back.</span></summary>
       ${list.length > 8 ? `<label class="search out-search">${icon("search")}<input id="out-q" data-act="out-q" value="${esc(S.outQ || "")}" placeholder="Search name, company or reason" aria-label="Search people already out"></label>` : ""}
-      <div class="table-wrap"><table class="mini"><thead><tr><th>Person</th><th>Status in Apollo</th><th>Why (Apollo's reason)</th><th>When</th></tr></thead><tbody>
-      ${rows.slice(0, 500).map((x) => `<tr><td><strong>${x.uid ? `<button class="person" data-act="open" data-uid="${esc(x.uid)}">${esc(x.name || x.email || "Unknown")}</button>` : x.link ? `<a href="${esc(x.link)}" target="_blank" rel="noopener">${esc(x.name || x.email || "Unknown")}</a>` : esc(x.name || x.email || "Unknown")}</strong>${x.company ? `<div class="sub">${esc(x.company)}</div>` : ""}</td><td>${esc(OUT_STATUS[x.status] || x.status || "Out")}${x.here ? ` <span class="tag ok">Since check</span>` : ""}${x.step != null ? `<div class="sub">at step ${esc(x.step)}</div>` : ""}</td><td class="why">${x.reason ? esc(readableReason(x.reason)) : `<span class="muted">Apollo gave no reason</span>`}</td><td class="nowrap">${x.at ? esc(fmtDate(x.at)) : "—"}</td></tr>`).join("")}
-      </tbody></table></div>${rows.length > 500 ? `<p class="muted small">Showing 500 of ${rows.length}. Search to narrow it.</p>` : ""}</details>`;
+      ${canN ? `<div class="bulkbar bring-bar"><span>${sel.length ? `${plural(sel.length, "contact")} picked` : "Pick anyone to put back in this sequence as active."}</span><button class="btn" data-act="ask-confirm" data-kind="bringBack" ${sel.length && !S.applying ? "" : "disabled"}>Bring back ${sel.length || ""} to active…</button>${sel.length ? `<button class="link" data-act="bring-clear">Clear</button>` : ""}</div>` : ""}
+      <div class="table-wrap"><table class="mini out-table"><thead><tr><th class="pick"><span class="vh">Bring back</span></th><th>Person</th><th>Status in Apollo</th><th>Why (Apollo's reason)</th><th>Finished</th><th>Last contacted</th></tr></thead><tbody>
+      ${rows.slice(0, 500).map((x) => `<tr data-key="${esc(x.key || "")}">${pick(x)}<td><strong>${x.here ? `<button class="person" data-act="open" data-uid="${esc(x.uid)}">${name(x)}</button>` : x.link ? `<a href="${esc(x.link)}" target="_blank" rel="noopener">${name(x)}</a>` : name(x)}</strong>${x.company ? `<div class="sub">${esc(x.company)}</div>` : ""}</td><td>${esc(OUT_STATUS[x.status] || x.status || "Out")}${x.here ? ` <span class="tag ok">Since check</span>` : ""}${x.step != null ? `<div class="sub">at step ${esc(x.step)}</div>` : ""}${bringBackWhyNot(x) && x.key ? `<div class="sub muted">Can't bring back: ${esc(bringBackWhyNot(x))}</div>` : ""}</td><td class="why">${x.reason ? esc(readableReason(x.reason)) : `<span class="muted">Apollo gave no reason</span>`}</td><td class="nowrap">${x.at ? esc(fmtDate(x.at)) : "—"}</td><td class="nowrap">${lastCell(x)}</td></tr>`).join("")}
+      </tbody></table></div>${rows.length > 500 ? `<p class="muted small">Showing 500 of ${rows.length}. Search to narrow it.</p>` : ""}
+      ${backN ? `<p class="muted small">Brought back to active from here: ${esc([...new Map(back.map((l) => [l.uid, l])).values()].map((l) => `${l.name} (${fmtDate(l.at)})`).join(", "))}. Anyone who was in this check is back in Review.</p>` : ""}</details>`;
   }
 
   // Badges for other sequences: active now is a warning, past ones are listed on hover.
@@ -2255,6 +2328,15 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
     const last = okLog.filter((l) => l.action === `finished in ${seqName(sid)}` || l.action === `removed from ${seqName(sid)}`).pop();
     return last ? { label: last.action.startsWith("removed") ? "Removed" : "Finished", at: last.at } : null;
   }
+  // For someone finished or out: when, why, when they were last contacted, and a way back in.
+  function outPanel(p) {
+    if (!isOut(p)) return "";
+    const x = outEntry(p), why = bringBackWhyNot(x);
+    return `<section class="panel-s out-panel"><h3>Finished or out of this sequence</h3>
+      <div class="stats">${stat("Status", OUT_STATUS[x.status] || x.status || "Out")}${stat("Finished", x.at ? fmtDate(x.at) : "—")}${stat("Last contacted", x.lastTouch ? `${fmtDate(x.lastTouch)}${x.lastTouchKind ? ` (${x.lastTouchKind})` : ""}` : "—")}</div>
+      <p class="sub">Why: ${esc(readableReason(x.reason) || "Apollo gave no reason")}</p>
+      ${why ? `<p class="muted small">Can't bring back: ${esc(why)}</p>` : `<button class="btn" data-act="bring-one" data-key="${esc(x.key)}" ${S.applying ? "disabled" : ""}>Bring back to active…</button>`}</section>`;
+  }
   function sequencesPanel(p, d) {
     const others = R.otherEnrollments(p);
     const past = (p.totals && p.totals.pastSequences) || [];
@@ -2288,7 +2370,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
             <button class="seg-btn ${d.mode !== "remove" ? "on" : ""}" data-act="dmode" data-uid="${esc(p.uid)}" data-v="finish">Finish</button><button class="seg-btn seg-danger ${d.mode === "remove" ? "on" : ""}" data-act="dmode" data-uid="${esc(p.uid)}" data-v="remove">Remove</button></div>
             <p class="sub">${d.mode === "remove" ? "Deletes the enrollment and its history in this sequence. Can't be undone." : "Stops their remaining steps. They show as finished and their history stays."}</p></div>` : ""}
           <label class="field"><span>Note</span><textarea id="d-note" class="input" rows="2" data-act="dfield" data-uid="${esc(p.uid)}" data-k="note">${esc(d.note || "")}</textarea></label></section>
-        ${sequencesPanel(p, d)}
+        ${outPanel(p)}${sequencesPanel(p, d)}
         <section class="panel-s"><h3>Why</h3>${p.findings.length ? `<ul class="findings">${p.findings.map((f) => `<li class="f-${f.effect}"><div class="f-top"><span class="rule-chip">${f.rule}</span><strong>${esc(R.RULE_LABEL[f.rule])}</strong><span class="eff e-${f.effect}">${f.effect === "remove" ? "Finish" : f.effect === "conflict" ? "Conflict" : "Review"}</span></div><p>${esc(f.reason)}</p><div class="sub">${whenOf(f) ? `<strong class="why-when">${esc(whenOf(f))}</strong> · ` : ""}${esc(f.source)}${f.basis ? ` · matched on ${esc(f.basis)}` : ""}${safeUrl(f.link) ? ` · ${link(f.link, "Open record")}` : ""}</div></li>`).join("")}</ul>` : `<p class="muted">Nothing found in any checked source.</p>`}
           ${(p.notChecked || []).length ? `<p class="sub">Not checked: ${esc(p.notChecked.join(", "))}</p>` : ""}</section>
         <section class="panel-s"><h3>Totals</h3><div class="stats">
@@ -2340,11 +2422,14 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
     const removing = (k === "removeHere" || k === "finishElsewhere") ? items.filter((x) => x.mode === "remove").length : 0;
     if (k === "moveTo") { items = pl.moveTo.map((x) => ({ ...x, extra: seqName(x.sequenceId) })); title = `Add ${plural(items.length, "contact")} to another sequence`; verb = "Add them"; }
     if (k === "reAdd") { items = S.result.people.filter((p) => S.readd.has(p.uid)); title = `Re-add ${items.length} to “${meta.targetName}”`; verb = "Re-add them"; }
+    const bringing = k === "bringBack";
+    if (bringing) { const all = outEntries(); items = [...S.bringBack].map((key) => all.find((x) => x.key === key)).filter((x) => x && !bringBackWhyNot(x)).map((x) => ({ ...x, extra: "Active, step 1", note: `${readableReason(x.reason) || "No reason from Apollo"}${x.at ? ` · finished ${fmtDate(x.at)}` : ""}${x.lastTouch ? ` · last contacted ${fmtDate(x.lastTouch)}` : ""}` })); title = `Bring back ${plural(items.length, "contact")} to “${meta.targetName}”`; verb = "Bring them back"; }
     return `<div class="scrim" data-act="cancel-confirm"></div><div class="confirm" role="alertdialog" aria-modal="true" aria-label="${esc(title)}"><div class="confirm-ic">${icon("alert")}</div><h2>${esc(title)}</h2><p>This writes to your live Apollo account. Everyone affected:</p>
       <ul class="names scroll">${items.map((x) => `<li><span class="avatar sm">${esc(initials(x.name))}</span><div>${esc(x.name)}<div class="sub">${esc(x.company || "")} · ${esc(x.email || "")}${x.extra ? ` → ${esc(x.extra)}` : ""}</div>${x.note || x.reason ? `<div class="sub why-line">Why: ${esc(x.note || x.reason)}</div>` : ""}</div></li>`).join("")}</ul>
       ${removing ? `<label class="inline ack"><input type="checkbox" data-act="confirm-ack" ${S.confirmAck ? "checked" : ""}> I understand ${plural(removing, "enrollment")} will be <strong>deleted</strong> in Apollo, history included, and can't be undone.</label>` : ""}
+      ${bringing ? `<label class="inline ack"><input type="checkbox" data-act="confirm-ack" ${S.confirmAck ? "checked" : ""}> I understand they go back in as <strong>active at step 1</strong>, from their original mailbox, and the sequence will contact them again.</label>` : ""}
       ${k === "removeHere" || k === "finishElsewhere" ? `<label class="field"><span>Reason (optional, saved to History and sent to Apollo as the finish reason)</span><input class="input" type="text" data-act="apply-reason" value="${esc(S.applyReason)}" maxlength="200" placeholder="Leave blank to keep each person's own reason above"></label>` : ""}
-      <div class="card-foot"><button class="btn ghost" data-act="cancel-confirm">Cancel</button><button class="btn danger" data-act="do-confirm" ${removing && !S.confirmAck ? "disabled" : ""}>${esc(verb)}</button></div></div>`;
+      <div class="card-foot"><button class="btn ghost" data-act="cancel-confirm">Cancel</button><button class="btn danger" data-act="do-confirm" ${(removing || bringing) && (!S.confirmAck || !items.length) ? "disabled" : ""}>${esc(verb)}</button></div></div>`;
   }
 
   // ----- Skip steps -----
@@ -3877,6 +3962,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
     ["v37", "Dec 8, 2026", ["Generator: How it closes is a choice under Tune: Open statement, Statement + question, Question (the default), Soft offer, or Propose a call. The rules panel shows the exact wording each one adds.", "Generator: Length is defined in words. Short is 50 to 70 words in two short paragraphs, Standard is 70 to 90 words in three, and both replace any word count the starting prompt sets. As is keeps the starting prompt's own limit and shows it, read from the prompt itself."]],
     ["v36", "Dec 8, 2026", ["Generator: Copy system prompt and Copy full user prompt buttons on the generated version, alongside Copy all.", "Generator: the generated version now shows read only. Edit opens edit mode: the subject and system prompt as text, and the user prompt by paragraph (edit, swap, remove, add) or as one block. Hand edits are what Copy and Save as draft use, and what the Generation audit records. Changing the angle or Tune doesn't overwrite them; Rebuild from settings drops them."]],
     ["v35", "Dec 8, 2026", ["Generator: a Generation audit under the Generator. Every time a version is saved as a draft or copied, an entry is kept with the date and time, who made it, what it was aimed at (each angle and its wording at the time), the starting prompt, the Tune settings, the subject, and the exact system and user prompts. Filter by what it was aimed at. Entries can't be edited or deleted."]],
+    ["v77", "Dec 23, 2026", ["Bring back to active: in the Finished or out list, pick anyone finished or taken out (by you here, or already in Apollo before the check) and bring them back into this sequence as active. Each person's panel has the same button. A confirm screen lists exactly who, and nothing is written until you tick that they go back in at step 1 from their original mailbox. Opt-outs, bounces and anyone with no mailbox on record can't be picked, and the row says why. Anyone who was in the check goes back to Review; History records each one.", "The Finished or out list shows the finished date, Apollo's reason and when each person was last contacted (with what it was, like a call or a meeting, when known)."]],
     ["v76", "Dec 23, 2026", ["Faster checks: HubSpot contacts are looked up 100 to a search instead of one search per person, and Teams is searched once per company domain instead of once per person (a personal domain like gmail is still searched person by person). Teams also stops queuing behind Outlook mail and calendar. In a timed test a 600-person check went from about 18 minutes to about 4. If a HubSpot batch fails, each person is searched on their own as before."]],
     ["v75", "Dec 22, 2026", ["Apply saves your choices (who was finished) before it writes History, so a reload right after Apply keeps them; History never lists the same write twice.", "Download the build: the Whole build zip is now every project file, 1:1 with the repo, including the Follow-ups bundle, so it rebuilds and passes its tests as unzipped. START-HERE.md covers every workflow, source, tool and rule, read from the live code, plus the exact capabilities to publish with.", "Sequence Generator polish: on a later step the header chips show that step's own settings; the left side reads Tune the first email and hides the single-email A/B pair; step settings read As step 1 (…); Tone and Delivery sit side by side; benchmarks list what to look at first, with the met ones folded, and a passing check no longer shows a failure note.", "The Sequence builder (beta) tab is gone: build sequences in the Sequence Generator with Make it a sequence. Its saved drafts stay stored and untouched.", "Saved references in the Generator: Start from and the paragraph picker both list a Saved references group. The first is the close out that covers ongoing Microsoft support and platforms like Dynamics.", "Compare on each step's A/B/C bar: A, B and C side by side, each with its tone (and who it suits), how it sounds, its delivery, how much of A it keeps, and every sentence that differs from A in the user and system prompts.", "Fold any section: a small arrow on each card, each Generator setup section and each prompt box hides or shows it. Prompt boxes can be resized by dragging their corner. The Generator's two columns have a handle between them to drag either side wider (double click resets, arrow keys work too). All of this is remembered in this browser."]],
     ["v74", "Dec 22, 2026", ["Sequence benchmarks check each step against its own Close and Touch: a step set to end on a statement, soft offer or call is checked for that, not for a question, and a step set to Close out is checked as one wherever it sits.", "Sequence Generator: every step can have A/B/C tests. A is the step as built. + B test and + C test make versions with the same outline (format, merge fields, rules, area, touch and timing) delivered another way: Observation first, Short and direct, Value first, Similar companies or Personal note. Each changes the same few spots, a Delivery line in the system prompt, a delivery sentence after the opening, how the Mention line, assumption and close are phrased, and writing rule (4), and keeps at least 75% of A (checked on every version, 87% to 97% across every starting prompt).", "Tone for the persona: Warm and friendly, Direct and brief, Consultative, Casual peer, Polished and formal or Technical and specific, per step and per version. It is one Tone line in the system prompt that replaces the voice set above it.", "Copy for Apollo lists each step's B and C under it, to paste in as that step's A/B variants. Save sequence saves every version, and they come back when the sequence is reopened."]],
@@ -4535,7 +4621,10 @@ ${["START-HERE.md", ...files].map((n) => `- ${n}`).join("\n")}
       case "skip-all-overdue": for (const x of S.skip.loaded.tasks) if (x.overdue) S.skip.sel.add(x.id); break;
       case "skip-stop": if (S.skip.running) S.skip.running.stop = true; return;
       case "cancel-confirm": S.confirm = null; break;
-      case "do-confirm": { const k = S.confirm; if (k === "skipTasks" || k === "skipRemove" || k === "completeTasks") { await runSkip(k); return; } if (k === "reAdd") { const u = [...S.readd]; S.readd = new Set(); await reAdd(u); } else await execute(k); return; }
+      case "do-confirm": { const k = S.confirm; if (k === "skipTasks" || k === "skipRemove" || k === "completeTasks") { await runSkip(k); return; } if (k === "reAdd") { const u = [...S.readd]; S.readd = new Set(); await reAdd(u); } else if (k === "bringBack") { if (!S.confirmAck) return; const u = [...S.bringBack]; S.bringBack = new Set(); await bringBack(u); } else await execute(k); return; }
+      case "bring-pick": { const k = t.dataset.key; if (S.bringBack.has(k)) S.bringBack.delete(k); else S.bringBack.add(k); break; }
+      case "bring-clear": S.bringBack = new Set(); break;
+      case "bring-one": { S.bringBack = new Set([t.dataset.key]); S.confirm = "bringBack"; S.confirmAck = false; break; }
       case "readd-pick": { const u = t.dataset.uid; if (S.readd.has(u)) S.readd.delete(u); else S.readd.add(u); break; }
       case "cs": { const prod = t.dataset.prod, id = t.dataset.id; const arr = S.cfg.callSequences[prod] || (S.cfg.callSequences[prod] = []); const i = arr.indexOf(id); if (i >= 0) arr.splice(i, 1); else arr.push(id); cfgChanged({ reeval: false }); return; }
       case "rule-toggle": { const r = Number(t.dataset.r); const off = new Set((S.cfg.disabledRules || []).map(Number)); if (off.has(r)) off.delete(r); else off.add(r); S.cfg.disabledRules = [...off]; cfgChanged(); return; }
