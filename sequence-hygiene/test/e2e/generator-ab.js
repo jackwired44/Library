@@ -89,7 +89,7 @@ const mock = () => {
     const first = (/=== USER PROMPT ===[\s\S]*?Hi (\w+)/.exec(input) || /Name: (\w+)/.exec(input) || [, "there"])[1];
     const ny = /year (?:is )?wrapping up|going into the new year/.test(input);
     return { text: ny
-      ? `Hi ${first},\n\nIt's Jack from Wired CIO, getting back in touch after trying you by phone. The year is wrapping up and a new one is starting, so I wanted to get back in touch now.\n\nFor a team like yours, month end can drag on across separate tools. Business Central puts finance and inventory in one system, set up around how your team works.\n\nIs a new ERP like Business Central something you're looking at for the new year?`
+      ? `Hi ${first},\n\nIt's Jack from Wired CIO, getting back in touch after trying you by phone. Going into the new year, I wanted to get back in touch now.\n\nFor a team like yours, month end can drag on across separate tools. Business Central puts finance and inventory in one system, set up around how your team works.\n\nIs a new ERP like Business Central something you're looking at for the new year?`
       : `Hi ${first},\n\nJack from Wired CIO here. We help companies with Microsoft 365 licensing.\n\nWorth a call.\n\nBest,\nJack` };
   };
   window.claude = { use: async (n) => ({ mcp, db, user, downloads, sample }[n] || null) };

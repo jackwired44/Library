@@ -170,7 +170,7 @@ const mock = () => {
   await pg.hover(".gen-opts .info[aria-label='What Length means']");
   ok(await pg.isVisible(".info-tip:has-text('50 to 70 words, in two short paragraphs.')") && await pg.isVisible(".info-tip:has-text('70 to 90 words')") && await pg.isVisible(".info-tip:has-text(\"The starting prompt's own limit\")"), "the i next to Length explains Short, Standard and As is in words");
   ok(await pg.isVisible(".gen-out pre:has-text('between 50 and 70 words')"), "length option lands in the prompt");
-  ok(await pg.isVisible(".gen-line:has-text('Broad (generic)') button.gen-angle:has-text('Microsoft partner (whole ecosystem)')"), "broad angles are offered");
+  ok(await pg.isVisible(".gen-line:has-text('Broad (generic)') button.gen-angle:has-text('Microsoft partner (all of Microsoft)')"), "broad angles are offered");
   ok(!(await pg.isVisible(".gen-rules-b")), "rules panel starts collapsed");
   await pg.click("button[data-act='gen-rules']");
   ok(await pg.isVisible(".gen-rules-sec:has-text('Business Central / ERP') li:has-text(\"Who it's for: Owners, CFOs\")"), "rules panel lists the picked angle's audience");

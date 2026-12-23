@@ -264,7 +264,7 @@ test("mock drafts: merge fields fill, and the score catches an email that ignore
   const bc = G.DEFAULT_ANGLES.find((a) => a.id === "bc");
   const o = { timing: "newYear", length: "standard" };
   const built = G.generate({ userPrompt: "Write to {{contact.first_name}}." }, bc, o);
-  const good = "Hi Dana,\n\nIt's Jack from Wired CIO. The year is wrapping up and a new one is starting, so I wanted to get back in touch with you now about how your team closes the month.\n\nFor a wholesale controller, month end can drag on across separate tools. Business Central puts finance and inventory in one system, set up around how your team already works.\n\nIs a new ERP like Business Central something you're looking at for the new year?";
+  const good = "Hi Dana,\n\nIt's Jack from Wired CIO. Going into the new year, I wanted to get back in touch with you now about how your team closes the month.\n\nFor a wholesale controller, month end can drag on across separate tools. Business Central puts finance and inventory in one system, set up around how your team already works.\n\nIs a new ERP like Business Central something you're looking at for the new year?";
   const g = G.scoreDraft(good, built, o, c, "Jack");
   assert.equal(g.rating, 10, JSON.stringify(g.checks.filter((x) => !x.ok)));
   const bad = "Hi Dana,\n\nJack from Wired CIO here. We help companies get more from Microsoft 365 licensing and Azure.\n\nWorth a call sometime.\n\nBest,\nJack";
@@ -436,4 +436,164 @@ test("a close out aimed at areas the first email already covers never names them
   const line = /For this last email[^.]*\./.exec(u)[0];
   assert.equal((line.match(/one Microsoft partner for all of Microsoft/g) || []).length, 1, line);
   assert.match(line, /Managed IT|managed/i);
+});
+
+// ----- v79 fixes -----
+const SEEDS79 = require("../src/promptSeeds.js").SEEDS;
+const { REFERENCES } = require("../src/references.js");
+const A79 = (id) => G.DEFAULT_ANGLES.find((a) => a.id === id);
+
+test("v79: a Touch picked on a close out replaces its 'This is my last email' line, focus and open", () => {
+  const ref = REFERENCES.find((r) => /^Close out/.test(r.name || r.title || ""));
+  for (const touch of ["first", "second", "third"]) {
+    const o = { touch, timing: "newYear" };
+    const out = G.generate(ref, [A79("bc")], o);
+    const u = out.userPrompt;
+    assert.ok(!/This is my last email|For this last email|don't want to be a pest/i.test(u), `${touch}: ${u.slice(0, 600)}`);
+    assert.equal((u.match(/This email (?:is a cold outreach|is a follow up|follows two earlier)/g) || []).length, 1, touch);
+    assert.deepEqual(G.benchmark(ref, [A79("bc")], o, out).filter((r) => !r.ok), [], touch);
+    if (touch === "first") {
+      assert.ok(!/earlier emails|once more/.test(u.split("Writing rules")[0]), "a first email never refers to earlier emails");
+      const s2 = G.followOn(u, { step: 2, angles: [A79("bc")], timing: "newYear" });
+      assert.equal((s2.match(/This email is a follow up to my earlier email/g) || []).length, 1);
+      assert.ok(!/For this last email/.test(s2));
+    }
+  }
+  // Without the fix, the close out's own wording is flagged.
+  const left = { userPrompt: ref.userPrompt };
+  assert.ok(G.benchmark(ref, [A79("bc")], { touch: "first" }, left).some((r) => r.id === "touch-clean" && !r.ok));
+});
+
+test("v79: Close = Open statement, Soft offer or Propose a call reaches step 1's user prompt and the later steps on 'As step 1'", () => {
+  const seed = SEEDS79.find((x) => x.id === "apollo-jacks-dynamics-sequence-s2a");
+  const as = [A79("bc")];
+  for (const cta of ["statement", "soft", "call"]) {
+    const f = G.generate(seed, as, { sender: "jack", touch: "first", cta });
+    assert.ok(!/\bend with (?:an? |one )?(?:short )?(?:open ending |open |short )?question\b/i.test(f.userPrompt), `${cta}: step 1 still asks`);
+    assert.match(f.userPrompt, /End with a (?:short )?closing statement around[^\n]*No question\./);
+    assert.ok(f.systemPrompt.includes(G.CTAS[cta]));
+    assert.deepEqual(G.benchmark(seed, as, { sender: "jack", touch: "first", cta }, f).filter((r) => !r.ok), [], cta);
+    const s2 = G.adjustStep(G.retouchSystem(f.systemPrompt, "second"), G.followOn(f.userPrompt, { step: 2, angles: as, sender: "jack" }), {}, { final: false });
+    const s3 = G.adjustStep(G.retouchSystem(f.systemPrompt, "final"), G.followOn(f.userPrompt, { step: 3, final: true, angles: as, sender: "jack" }), {}, { final: true });
+    assert.ok(!/End with (?:a short )?open ending question/i.test(s2.userPrompt), `${cta}: step 2 still asks`);
+    assert.match(s2.userPrompt, /No question\./);
+    const bs = G.benchmarkSequence([f.userPrompt, s2.userPrompt, s3.userPrompt], "", [{ touch: "first", cta }, { touch: "second", cta: "" }, { touch: "final", cta: "" }]);
+    assert.deepEqual(bs.filter((r) => !r.ok), [], cta);
+    assert.ok(bs.some((r) => r.step === 2 && r.id === "close"), "step 2 is checked against the first email's Close");
+  }
+  // A question Close is unchanged.
+  const q = G.generate(seed, as, { sender: "jack", touch: "first", cta: "question" });
+  assert.match(q.userPrompt, /End with an open ending question around/);
+  const q2 = G.adjustStep(G.retouchSystem(q.systemPrompt, "second"), G.followOn(q.userPrompt, { step: 2, angles: as }), {}, { final: false });
+  assert.match(q2.userPrompt, /End with a short open ending question around/);
+});
+
+test("v79: a step's own Timing replaces step 1's new year wording", () => {
+  let checked = 0;
+  for (const seed of SEEDS79) {
+    const f = G.generate(seed, [A79("bc")], { sender: "jack", timing: "newYear", touch: "first" });
+    if (!/going into the new year/.test(f.userPrompt)) continue;
+    for (const timing of ["newQuarter", "budget"]) {
+      const u = G.followOn(f.userPrompt, { step: 2, angles: [A79("bc")], sender: "jack", timing });
+      assert.ok(!/new year/i.test(u.split(/Writing rules/i)[0]), `${seed.id} ${timing}: ${(u.match(/[^.]*new year[^.]*\./i) || [""])[0]}`);
+      assert.ok(u.includes(timing === "newQuarter" ? "going into the new quarter" : "while companies plan next year") || u.includes(timing === "newQuarter" ? "for the quarter ahead" : "as they plan next year"), `${seed.id} ${timing}: own timing`);
+      checked++;
+    }
+    const same = G.followOn(f.userPrompt, { step: 2, angles: [A79("bc")], sender: "jack", timing: "newYear" });
+    assert.match(same, /going into the new year/, `${seed.id}: same timing kept`);
+  }
+  assert.ok(checked >= 20, String(checked));
+});
+
+test("v79: long sequences never repeat a middle step's assumption", () => {
+  const seed = SEEDS79.find((x) => x.id === "apollo-jacks-dynamics-sequence-s2a");
+  for (const ids of [["bc"], ["lic"], ["ms-partner", "m365-support"]]) {
+    const as = ids.map(A79);
+    const f = G.generate(seed, as, { sender: "jack" });
+    for (const n of [5, 12]) {
+      const us = [f.userPrompt, ...Array.from({ length: n - 1 }, (_, i) => G.followOn(f.userPrompt, { step: i + 2, final: i === n - 2, angles: as, sender: "jack" }))];
+      assert.deepEqual(G.benchmarkSequence(us, "").filter((r) => !r.ok), [], `${ids} ${n}`);
+    }
+  }
+  const custom = G.newAngle({ name: "Teams Phone", pains: "Old desk phones" });
+  const f = G.generate(seed, [custom], {});
+  const us = [f.userPrompt, ...Array.from({ length: 6 }, (_, i) => G.followOn(f.userPrompt, { step: i + 2, final: i === 5, angles: [custom] }))];
+  assert.deepEqual(G.benchmarkSequence(us, "").filter((r) => !r.ok && r.id === "new-point"), []);
+});
+
+test("v79: rule (13)'s words are caught, the house list is caught in mock drafts, and the built-in wording uses none of them", () => {
+  const hits = G.copyCheck("No cyber talk, no risk, no danger, nothing cobbled together, no security risks.").map((h) => h.word).sort();
+  assert.deepEqual(hits, ["cobbled", "cyber", "danger", "risk", "security risks"]);
+  assert.deepEqual(G.copyCheck("We help with risk of downtime").map((h) => h.word), ["risk of"]);
+  const c = G.MOCK_CONTACTS[0];
+  const built = G.generate({ userPrompt: "Write to {{contact.first_name}}." }, A79("bc"), {});
+  const e = "Hi Dana,\n\nIt's Jack from Wired CIO. We simply connect your ERP to the rest of the Microsoft ecosystem.\n\nIs that just something you're looking at?";
+  const s = G.scoreDraft(e, built, {}, c, "Jack");
+  const chk = s.checks.find((x) => x.label === "No banned or pressure words");
+  assert.ok(chk && !chk.ok && /simply/.test(chk.detail) && /ecosystem/.test(chk.detail) && /just/.test(chk.detail), JSON.stringify(chk));
+  // Every word the generator writes on its own: angles, material and the shared lines.
+  const words = new RegExp(`\\b(${G.BANNED.concat(G.HOUSE).join("|")})\\b`, "i");
+  const own = [...G.DEFAULT_ANGLES.flatMap((a) => [a.name, a.audience, a.pains, a.outcomes, a.proof, a.cta]), ...Object.values(G.MATERIAL).flatMap((m) => Object.values(m)),
+    ...Object.values(G.SENDERS), ...Object.values(G.TOUCHES), ...Object.values(G.TIMINGS), ...Object.values(G.CTAS)];
+  for (const x of own) assert.ok(!words.test(x), `${(words.exec(x) || [""])[0]}: ${x.slice(0, 120)}`);
+  // The follow ups and close out add none on a prompt that had none.
+  const plain = "You work for Wired CIO. This email is a cold outreach. For this email focus on our reason for reaching out to be around Business Central.\n\nOpen with \"Hi {{contact.first_name}},\" then introduce yourself in the first sentence as Jack from Wired CIO. Mention that you reached out and thought it was worth following up.\n\nIn the second paragraph, make a reasonable assumption about their month end. End with an open ending question around whether Business Central is something they have ever thought about.";
+  for (let st = 2; st <= 8; st++) {
+    const u = G.followOn(plain, { step: st, final: st === 8, angles: [A79("bc")], timing: "newYear" });
+    assert.ok(!words.test(u), `step ${st}: ${(words.exec(u) || [""])[0]}`);
+    assert.ok(!/[\u2013\u2014]/.test(u));
+  }
+});
+
+test("v79: the follow ups and close out never ask for a phrase the system prompt tells the AI to avoid", () => {
+  const avoid = /Avoid these worn phrases: ([^.]*)\./.exec(G.HUMAN)[1].split(/,\s*/).map((x) => x.trim().toLowerCase());
+  for (const seed of SEEDS79.slice(0, 10)) {
+    const f = G.generate(seed, [A79("bc")], { sender: "jack" });
+    const final = G.followOn(f.userPrompt, { step: 4, final: true, angles: [A79("bc")], sender: "jack" });
+    const s2 = G.followOn(f.userPrompt, { step: 2, angles: [A79("bc")], sender: "jack" });
+    const endLine = (/End with a closing statement[^.]*\./.exec(final) || [""])[0].toLowerCase();
+    const open2 = (/Open with something similar to,[^.]*\./.exec(s2) || [""])[0].toLowerCase();
+    for (const w of avoid) {
+      assert.ok(!endLine.includes(w), `${seed.id}: close out end says "${w}"`);
+      assert.ok(!open2.includes(w.replace(/^reaching out$/, "reaching")), `${seed.id}: step 2 open says "${w}"`);
+    }
+  }
+});
+
+test("v79: a step's From = Both keeps each rep's voice by name in the Sender line", () => {
+  const seed = SEEDS79.find((x) => x.id === "apollo-jacks-dynamics-sequence-s2a");
+  for (const from of ["jack", "carly"]) {
+    const f = G.generate(seed, [A79("bc")], { sender: from });
+    const b = G.adjustStep(f.systemPrompt, f.userPrompt, { sender: "both" });
+    assert.equal((/^Sender:[^\n]*$/m.exec(b.systemPrompt) || [""])[0], G.SENDERS.both);
+    assert.match(b.systemPrompt, /If it is Jack: Plain, direct/);
+    assert.match(b.systemPrompt, /If it is Carly: Warm, kind/);
+    assert.match(b.userPrompt, /I, \{\{sender_first_name\}\},/);
+    const back = G.adjustStep(b.systemPrompt, b.userPrompt, { sender: from });
+    assert.equal((/^Sender:[^\n]*$/m.exec(back.systemPrompt) || [""])[0], G.SENDERS[from]);
+  }
+});
+
+test("v79: From swaps a possessive 'her' to 'his' or 'their', and an object 'her' to 'him' or 'them'", () => {
+  const t = "Carly is the person who has reached out, so the email is written from her own inbox. Carly wants them to hear from her directly. Carly signs her emails.";
+  assert.equal(G.swapSender(t, "jack").text, "Jack is the person who has reached out, so the email is written from his own inbox. Jack wants them to hear from him directly. Jack signs his emails.");
+  assert.equal(G.swapSender(t, "both").text, "{{sender_first_name}} is the person who has reached out, so the email is written from their own inbox. {{sender_first_name}} wants them to hear from them directly. {{sender_first_name}} signs their emails.");
+  assert.equal(G.swapSender("Carly is reaching out, so it reads as her sending it.", "jack").text, "Jack is reaching out, so it reads as him sending it.");
+  assert.equal(G.swapSender("Carly wrote to her.", "jack").text, "Jack wrote to him.");
+});
+
+test("v79: mock draft scoring fails the new year wordings the Timing rule rules out", () => {
+  const c = G.MOCK_CONTACTS[0], o = { timing: "newYear" };
+  const built = G.generate({ userPrompt: "Write to {{contact.first_name}}." }, A79("bc"), o);
+  const label = "Says going into the new year, never the year ending or starting";
+  for (const bad of ["With the year wrapping up and a new one starting, I wanted to introduce myself.", "As the year is closing, I wanted to introduce myself.", "With the new year coming up, I wanted to introduce myself.", "Before the end of the year, I wanted to introduce myself."]) {
+    const s = G.scoreDraft(`Hi Dana,\n\nIt's Jack from Wired CIO. ${bad}\n\nIs Business Central on your list for the new year?`, built, o, c, "Jack");
+    assert.ok(s.checks.some((x) => x.label === label && !x.ok), bad);
+  }
+  const good = G.scoreDraft("Hi Dana,\n\nIt's Jack from Wired CIO. Going into the new year, I wanted to introduce myself.\n\nIs Business Central on your list for the new year?", built, o, c, "Jack");
+  assert.ok(good.checks.every((x) => x.label !== label || x.ok));
+  assert.ok(good.checks.some((x) => x.label === "Brings in the new year" && x.ok));
+  // "a new one" on its own no longer counts as bringing in the new year.
+  const vague = G.scoreDraft("Hi Dana,\n\nIt's Jack from Wired CIO. I wanted to introduce myself, a new one for you.\n\nIs Business Central on your list?", built, o, c, "Jack");
+  assert.ok(vague.checks.some((x) => x.label === "Brings in the new year" && !x.ok));
 });
