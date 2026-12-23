@@ -257,3 +257,86 @@ test("Teams is searched once per company domain, and only people at that domain 
   await C.companySources(col, free, cfg, {}, {});
   assert.deepEqual(asked, ["a@gmail.com", "b@gmail.com"], "a personal domain is searched person by person");
 });
+
+// ---------- v79 (sources) ----------
+const R = globalThis.SH_RULES;
+const teamsAndMailCol = (asked) => ({ cfg, call: async (key, tool, input) => {
+  if (tool === "chat_message_search") {
+    asked.push(["teams", input.sender]);
+    const all = [
+      { id: "t1", from: { email: "pat@acme-corp.example", displayName: "Pat" }, summary: "Can we talk Business Central?", createdDateTime: "2026-12-01T00:00:00Z" },
+      { id: "t2", from: { email: "lee.b@gmail.com", displayName: "Lee" }, summary: "Send the quote please", createdDateTime: "2026-12-02T00:00:00Z" },
+      { id: "t3", from: { email: "stranger@gmail.com", displayName: "Stranger" }, summary: "Not them", createdDateTime: "2026-12-02T00:00:00Z" }];
+    return { payload: {}, blocks: all.filter((m) => input.sender.includes("@") ? m.from.email === input.sender || m.from.email.startsWith("stranger") : m.from.email.endsWith("@" + input.sender)) };
+  }
+  if (tool === "outlook_email_search") {
+    asked.push(["mail", input.sender]);
+    const all = [
+      { id: "o1", sender: "pat@acme-corp.example", from: { emailAddress: { address: "pat@acme-corp.example", name: "Pat" } }, subject: "Re: Dynamics", receivedDateTime: "2026-12-01T00:00:00Z" },
+      { id: "o2", sender: "lee.b@gmail.com", from: { emailAddress: { address: "lee.b@gmail.com", name: "Lee" } }, subject: "Re: pricing", receivedDateTime: "2026-12-02T00:00:00Z" }];
+    return { payload: {}, blocks: all.filter((m) => m.sender === input.sender) };
+  }
+  return { payload: {}, blocks: [] };
+} });
+
+test("Teams: the company domain is searched once, then each address off that domain by exact sender", async () => {
+  const asked = [];
+  const company = { key: "acme works", name: "Acme Works", domain: "acme.example", emails: new Set(["kim@acme.example", "pat@acme-corp.example", "lee.b@gmail.com"]), people: [] };
+  const f = await C.companySources(teamsAndMailCol(asked), company, cfg, {}, {});
+  assert.deepEqual(asked.filter((a) => a[0] === "teams").map((a) => a[1]), ["acme.example", "pat@acme-corp.example", "lee.b@gmail.com"]);
+  const teams = f.sources.filter((s) => s.source === "Teams");
+  assert.equal(teams.length, 2, "Pat at a second domain and Lee on gmail both count; the stranger does not");
+  assert.ok(teams.some((s) => /Pat messaged us/.test(s.reason)) && teams.some((s) => /Lee messaged us/.test(s.reason)));
+});
+
+test("Outlook: the company domain is searched, then each address off that domain, so their mail is read", async () => {
+  const asked = [];
+  const company = { key: "acme works", name: "Acme Works", domain: "acme.example", emails: new Set(["kim@acme.example", "pat@acme-corp.example", "lee.b@gmail.com"]),
+    people: [{ uid: "u1", email: "pat@acme-corp.example" }, { uid: "u2", email: "lee.b@gmail.com" }, { uid: "u3", email: "kim@acme.example" }] };
+  const f = await C.companySources(teamsAndMailCol(asked), company, cfg, {}, {});
+  assert.deepEqual(asked.filter((a) => a[0] === "mail").map((a) => a[1]), ["acme.example", "pat@acme-corp.example", "lee.b@gmail.com"]);
+  assert.equal((f.personMail.u1 || []).length, 1, "Pat's mail from the second domain is read");
+  assert.equal((f.personMail.u2 || []).length, 1, "Lee's gmail is read");
+});
+
+test("a personal email with no company name gets their own entry: Outlook and Teams are checked for them alone", async () => {
+  const people = [
+    { apolloId: "a1", email: "jo@gmail.com", domain: "gmail.com", company: "", companyKey: "", first: "Jo", last: "Test", name: "Jo Test" },
+    { apolloId: "a2", email: "kim@acme.example", domain: "acme.example", company: "Acme Works", companyKey: "acme works", first: "Kim", last: "Test", name: "Kim Test" }];
+  const comps = C.companiesOf(people, cfg);
+  const solo = comps.find((c) => c.id === "e:jo@gmail.com");
+  assert.ok(solo && solo.personOnly, "the gmail person is not skipped");
+  assert.deepEqual([...solo.emails], ["jo@gmail.com"]);
+  const asked = [];
+  const col = { cfg, call: async (key, tool, input) => {
+    asked.push(tool);
+    if (tool === "chat_message_search") return { payload: {}, blocks: [{ id: "t9", from: { email: "jo@gmail.com", displayName: "Jo" }, summary: "Following up on Azure", createdDateTime: "2026-12-03T00:00:00Z" }] };
+    return { payload: {}, blocks: [] };
+  } };
+  const f = await C.companySources(col, solo, cfg, { hubspot: { byKey: new Map([["", [{ id: "h", name: "Blank", lifecycle: "customer" }]]]), byDomain: new Map() } }, {});
+  assert.ok(asked.includes("outlook_email_search") && asked.includes("chat_message_search"));
+  assert.ok(!asked.includes("get_company") && !asked.includes("search_meetings"), "no company lookups with no company");
+  assert.equal(f.sources.length, 0, "nothing filed under a blank company");
+  assert.equal((f.personTeams.a1 || []).length, 1, "Jo's Teams message is kept as theirs");
+  const res = R.evaluateRun({ cfg, now: Date.parse("2026-12-10T00:00:00Z"), target: { id: "T", name: "T" }, sequences: {}, product: "m365",
+    people: [{ apolloId: "a1", uid: "a1", email: "jo@gmail.com", domain: "gmail.com", company: "", companyKey: "", name: "Jo Test", enrollments: [], deals: [], customText: "", teamsMessages: f.personTeams.a1 }], colleagues: [], companySources: [] });
+  assert.ok(res.people[0].findings.some((x) => x.source === "Teams" && /Messaged us on Teams/.test(x.reason)), "it becomes a finding for Jo");
+});
+
+test("guessProduct: whole words only, so Enterprise and Interpreting are not Dynamics", () => {
+  assert.equal(C.guessProduct("Microsoft 365 Enterprise"), "m365");
+  assert.equal(C.guessProduct("Enterprise Outbound"), "");
+  assert.equal(C.guessProduct("Interpreting Services Q1"), "");
+  assert.equal(C.guessProduct("Enterprise M365 Outreach"), "m365");
+  assert.equal(C.guessProduct("Dynamics Sequence"), "dynamics");
+  assert.equal(C.guessProduct("Dynamics 365 Sales"), "dynamics");
+  assert.equal(C.guessProduct("ERP Outbound"), "dynamics");
+  assert.equal(C.guessProduct("CRM and Microsoft 365"), "both");
+  assert.equal(C.guessProduct("M365//Dynamics//Licensing"), "both");
+});
+
+test("HubSpot pre-batch on a resumed recheck pass starts at the cursor, same as the pass itself", () => {
+  assert.deepEqual(C.peopleLeft(5, null, 2), [2, 3, 4]);
+  assert.deepEqual(C.peopleLeft(5, [4, 1, 3], 2), [3], "people already rechecked are not read again");
+  assert.deepEqual(C.peopleLeft(3, [2, 0], 0), [2, 0]);
+});

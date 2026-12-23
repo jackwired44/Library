@@ -389,16 +389,26 @@
   function trimCall(c) { return { ...c, summary: (c.summary || "").slice(0, 800) }; }
 
   // ---------- company-level sources ----------
+  // Who to ask Outlook and Teams about: the company domain once, plus every address in the company that is
+  // not on that domain (a personal email, or a second domain after a rebrand), each by its exact sender.
+  function senderPlan(company, freeDomain) {
+    const dom = !freeDomain && company.domain ? R.lc(company.domain) : null;
+    const addrs = [...new Set([...(company.emails || [])].filter(Boolean).map((e) => R.lc(e).trim()))]
+      .filter((e) => e && (!dom || !e.endsWith("@" + dom)));
+    return { dom, addrs };
+  }
   async function companySources(col, company, cfg, bulk, opts) {
     const light = opts && opts.light; // everyone at this company is already a remove: skip the slow per-company lookups
     // company: {key, name, domain, emails:Set, people:[{uid,nameKey,email}]}
-    const found = { sources: [], personMeetings: {}, personMail: {}, personClient: {}, personDeals: {}, checks: {} };
+    const found = { sources: [], personMeetings: {}, personMail: {}, personTeams: {}, personClient: {}, personDeals: {}, checks: {} };
     const freeDomain = R.isFree(company.domain, cfg);
+    // One person with a personal email and no company name: only their own mail, Teams and calendar apply.
+    const personOnly = !!company.personOnly;
     const sameCo = (name, domain) => (company.key && R.companyKey(name) === company.key) || (!freeDomain && domain && R.normDomain(domain) === company.domain);
 
     // Switchboard: deals, proposals, client rooms
     if (light) found.checks.Switchboard = { state: "checked", skipped: true };
-    else try {
+    else if (!personOnly) try {
       if (company.name) {
         const { payload } = await col.call("switchboard", "get_company", { company: company.name });
         for (const raw of (payload && payload.companies) || []) {
@@ -414,7 +424,8 @@
     } catch (e) { found.checks.Switchboard = failState(e); }
 
     // Echo: recorded sales and delivery meetings (from the bulk pull when there is one)
-    if (bulk && bulk.echo) {
+    if (personOnly) { /* no company to look up */ }
+    else if (bulk && bulk.echo) {
       for (const m of bulk.echo.get(company.key) || []) {
         if (m.track !== "Sales" && m.track !== "Delivery") continue;
         found.sources.push({ companyKey: company.key, domain: freeDomain ? null : company.domain, kind: m.track === "Delivery" ? "client" : "contact", reason: `Echo ${m.track.toLowerCase()} meeting "${m.title}"`, source: "Echo", at: m.at, link: m.link });
@@ -437,7 +448,8 @@
     } catch (e) { found.checks.Echo = failState(e); }
 
     // HubSpot: company lifecycle + deals (from the bulk pull when there is one)
-    if (bulk && bulk.hubspot) {
+    if (personOnly) { /* no company to look up */ }
+    else if (bulk && bulk.hubspot) {
       const hits = [...(bulk.hubspot.byKey.get(company.key) || []), ...(!freeDomain && company.domain ? bulk.hubspot.byDomain.get(company.domain) || [] : [])];
       for (const hc of [...new Map(hits.map((h) => [h.id, h])).values()]) {
         const client = hc.lifecycle === "customer";
@@ -472,7 +484,7 @@
 
     // Apollo calls and stages for anyone at the company (from the bulk reads)
     for (const [label, idx] of [["calls", bulk && bulk.calls], ["stages", bulk && bulk.stages]]) {
-      if (!idx) continue;
+      if (!idx || personOnly) continue;
       const hits = [...(idx.byKey.get(company.key) || []), ...(!freeDomain && company.domain ? idx.byDomain.get(company.domain) || [] : [])];
       for (const e of [...new Set(hits)]) found.sources.push({ ...e, companyKey: company.key, domain: freeDomain ? null : company.domain });
       found.checks[label === "calls" ? "Apollo calls (company)" : "Apollo stages (company)"] = { state: "checked" };
@@ -482,10 +494,10 @@
     if (light) found.checks.Outlook = { state: "checked", skipped: true };
     else try {
       const mailboxes = [null].concat(cfg.extraMailboxes || []);
-      const senders = freeDomain ? [...company.emails] : [company.domain];
+      const { dom, addrs } = senderPlan(company, freeDomain);
+      const senders = (dom ? [dom] : []).concat(addrs);
       for (const box of mailboxes) {
         for (const sender of senders) {
-          if (!sender) continue;
           const input = { sender, limit: 25 };
           if (box) input.mailboxOwnerEmail = box;
           const { blocks: bl } = await col.call("m365", "outlook_email_search", input);
@@ -506,14 +518,19 @@
     if (light) found.checks.Teams = { state: "checked", skipped: true };
     else try {
       // One search for the whole company domain (Teams' sender filter takes a domain), instead of one per person.
-      // A personal domain (gmail and the like) is searched person by person, so strangers there never count.
-      const senders = !freeDomain && company.domain ? [company.domain] : [...company.emails].filter(Boolean);
+      // Then each address off that domain (a personal one like gmail, or a second company domain) is searched
+      // by its exact sender, so strangers there never count.
+      const { dom, addrs } = senderPlan(company, freeDomain);
+      const senders = (dom ? [dom] : []).concat(addrs);
       for (const sender of senders) {
-        const byDomain = sender === company.domain && !freeDomain;
+        const byDomain = sender === dom;
         const { blocks: bl } = await col.call("m365", "chat_message_search", { query: "*", sender, limit: byDomain ? 25 : 10, offset: 0 });
         for (const raw of bl.filter((b) => b && b.id && b.from)) {
           const m = R.adaptTeamsMessage(raw);
-          if (byDomain ? !(m.from || "").endsWith("@" + company.domain) : m.from !== sender) continue;
+          if (byDomain ? !(m.from || "").endsWith("@" + dom) : m.from !== sender) continue;
+          // A person with no company to file under (a personal email and no company name) gets it as their own.
+          const solo = personOnly && company.people.find((pp) => pp.email && pp.email === m.from);
+          if (solo) { (found.personTeams[solo.uid] = found.personTeams[solo.uid] || []).push(m); continue; }
           found.sources.push({ companyKey: company.key, domain: freeDomain ? null : company.domain, kind: "contact", reason: `${m.fromName || m.from} messaged us on Teams: "${m.text.slice(0, 120)}"`, source: "Teams", at: m.at, link: m.link });
         }
       }
@@ -806,8 +823,40 @@
     return col.call("apollo", "apollo_tasks_skip", note ? { id: taskId, note } : { id: taskId }, { write: true });
   }
 
+  // ---------- grouping and guesses (pure, used by the page) ----------
+  // People grouped into the companies the company-level sources check. A personal email with no company
+  // name still gets an entry of its own, so their Outlook, Teams and calendar are checked.
+  function companiesOf(people, cfg) {
+    const map = new Map();
+    for (const p of people) {
+      const free = R.isFree(p.domain, cfg);
+      const id = !free && p.domain ? `d:${p.domain}` : p.companyKey ? `n:${p.companyKey}` : p.email ? `e:${p.email}` : null;
+      if (!id) continue;
+      if (!map.has(id)) map.set(id, { id, key: p.companyKey, name: p.company, domain: free ? "" : p.domain, emails: new Set(), people: [], ...(id.startsWith("e:") ? { personOnly: true } : {}) });
+      const c = map.get(id);
+      if (p.email) c.emails.add(p.email);
+      c.people.push({ uid: p.apolloId, nameKey: R.nameKey(p.first, p.last, p.name), email: p.email });
+    }
+    return [...map.values()];
+  }
+  // The product a sequence name points to. Whole words only: "erp" sits inside "Enterprise" and
+  // "Interpreting". "Dynamics 365" on its own is not Microsoft 365.
+  function guessProduct(name) {
+    const n = name || "";
+    const dyn = /\b(?:dynamics|d365|business central|erp|crm)\b/i.test(n);
+    if (dyn && /\bm365\b|\b365\b|azure|licens|copilot|office/i.test(n.replace(/\b(?:dynamics|d)\s*365\b/gi, ""))) return "both";
+    if (dyn) return "dynamics";
+    if (/m365|365|azure|licens|copilot|office/i.test(n)) return "m365";
+    return "";
+  }
+  // The people a pass still has to check: the pass's order (everyone, or the recheck list) from the cursor on.
+  function peopleLeft(count, retryList, cursor) {
+    return (retryList || Array.from({ length: count }, (_, k) => k)).slice(cursor || 0);
+  }
+
   root.SH_COLLECT = {
     SERVERS, MANIFEST, FOLLOWUPS_MANIFEST, ALWAYS_UNAVAILABLE, OWN_DOMAINS, Collector, pool, SourceDown, BudgetHit, Stopped, blocks,
     listSequences, sequenceContacts, apolloPerson, companySources, bulkEcho, bulkHubspot, bulkCalls, bulkCallsFromItems, bulkMessageFlags, bulkStageContacts, hubspotPerson, hubspotContactsByEmail, calendarIndex, removeOrStop, liveEnrollments, addToSequence, sequenceTasks, skipTask, completeTask, listUsers, sequenceDetail, CREDIT_TOOL_RE, APOLLO_ALLOWED, creditsSpent,
+    companiesOf, guessProduct, peopleLeft, senderPlan,
   };
 })(typeof window !== "undefined" ? window : globalThis);
