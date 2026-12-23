@@ -119,10 +119,28 @@ export const KNOWN_REPS: ApolloUser[] = [
 //   anyone on the team, so Carly's Apollo emails show up here).
 // - The viewer's own Outlook (emails they sent to the person's address).
 //   Another rep's Outlook mailbox isn't visible from this connector.
+// An Outlook hit counts as an email we sent only when it went out: never a
+// draft (isDraft, a Drafts folder, or the draft this tool made for the row).
+export function isOurSentEmail(m: Record<string, unknown>, email: string, skipIds: (string | null | undefined)[] = []): boolean {
+  const at = (m.sentDateTime || m.receivedDateTime) as string | undefined;
+  const sender = String(m.sender || "").toLowerCase();
+  if (!at || !sender || sender === email.toLowerCase()) return false; // their own emails aren't ours
+  if (m.isDraft === true || m.isDraft === "true") return false;
+  const folder = [m.parentFolder, m.parentFolderName, m.folder, m.folderName]
+    .map((f) => (f && typeof f === "object" ? (f as { displayName?: unknown; name?: unknown }).displayName ?? (f as { name?: unknown }).name : f))
+    .filter((f) => typeof f === "string")
+    .join(" ");
+  if (/\bdrafts?\b/i.test(folder)) return false;
+  const ids = skipIds.filter((x): x is string => !!x);
+  if (ids.length && [m.id, m.messageId, m.message_id, m.webLink].some((x) => typeof x === "string" && ids.includes(x))) return false;
+  return true;
+}
+
 export async function loadEmailHistory(
   contactId: string | null,
   email: string,
-  users: ApolloUser[]
+  users: ApolloUser[],
+  skipIds: (string | null | undefined)[] = []
 ): Promise<EmailHistory> {
   const mcp = await getMcp();
   const out: EmailHistory = { checkedAt: new Date().toISOString(), emails: [], errors: [] };
@@ -155,9 +173,8 @@ export async function loadEmailHistory(
       else {
         const res = await mcp.callTool(h.server, h.tool, { recipient: email, limit: 25 });
         for (const m of outlookResultItems(res)) {
-          const at = (m.sentDateTime || m.receivedDateTime) as string | undefined;
-          const sender = String(m.sender || "").toLowerCase();
-          if (!at || !sender || sender === email.toLowerCase()) continue; // their own emails aren't ours
+          if (!isOurSentEmail(m, email, skipIds)) continue;
+          const at = (m.sentDateTime || m.receivedDateTime) as string;
           const link = typeof m.webLink === "string" && m.webLink.startsWith("https://") ? m.webLink : undefined;
           const summary = typeof m.summary === "string" ? m.summary.replace(/\s+/g, " ").trim().slice(0, 400) : undefined;
           out.emails.push({ at, subject: typeof m.subject === "string" ? m.subject : undefined, by: String(m.senderName || m.sender), source: "outlook", webLink: link, summary: summary || undefined });
@@ -493,6 +510,17 @@ interface Probe {
   missingFix: string;
 }
 
+// Mail.ReadWrite covers Mail.Read. Scopes may come fully qualified
+// (https://graph.microsoft.com/Mail.ReadWrite), so compare the last part.
+export function missingMailScopes(granted: unknown[]): string[] {
+  const have = new Set((Array.isArray(granted) ? granted : []).map((x) => String(x).split("/").pop()!.toLowerCase()));
+  const write = have.has("mail.readwrite");
+  const out: string[] = [];
+  if (!have.has("mail.read") && !write) out.push("Mail.Read");
+  if (!write) out.push("Mail.ReadWrite");
+  return out;
+}
+
 const PROBES: Probe[] = [
   {
     name: "Apollo",
@@ -512,8 +540,7 @@ const PROBES: Probe[] = [
     tool: "get_granted_scopes",
     args: {},
     read: (p) => {
-      const scopes = ((p.grantedScopes || p.scopes || []) as string[]).map(String);
-      const need = ["Mail.Read", "Mail.ReadWrite"].filter((x) => !scopes.includes(x));
+      const need = missingMailScopes((p.grantedScopes || p.scopes || []) as unknown[]);
       return need.length
         ? { ok: false, detail: `Missing ${need.join(", ")}`, fix: "Reconnect Microsoft 365 in claude.ai Settings, Connectors, and approve mail access." }
         : { ok: true, detail: "Mail read and drafts allowed" };

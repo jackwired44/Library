@@ -1286,8 +1286,17 @@ export async function loadFollowUps(): Promise<FollowUp[]> {
   return loadRows<FollowUp>();
 }
 
+// What is stored for a row. The transcript is capped at what a draft ever
+// reads (MAX_TRANSCRIPT_CHARS), so one long call can't fill the private
+// store. The row in memory keeps the full text for this page load.
+export function storedFollowUp(f: FollowUp): FollowUp {
+  const t = f.trellusTranscript;
+  if (!t || t.length <= MAX_TRANSCRIPT_CHARS) return f;
+  return { ...f, trellusTranscript: t.trim().slice(0, MAX_TRANSCRIPT_CHARS) };
+}
+
 export async function saveFollowUp(f: FollowUp): Promise<void> {
-  await saveRow(f);
+  await saveRow(storedFollowUp(f));
 }
 
 // Undo a Sent or Skip: back to owed (or drafted, when a draft exists).
@@ -1396,7 +1405,10 @@ export function detailSources(r: FollowUp): DetailSourceText[] {
   const call = (r.trellusTranscript || "").trim() || draftSource(r);
   if (call) out.push({ source: "call", at: r.callAt, text: call.slice(0, MAX_DETAIL_SOURCE_CHARS) });
   if (r.status === "sent") {
-    const sent = [r.sentSubject || r.draftSubject, r.draftBody || r.sentSummary].filter(Boolean).join("\n").trim();
+    // The email that went out wins: the Outlook copy (sentSummary) when we
+    // have it, the local draft only for a manual Sent with no Outlook copy.
+    const body = (r.sentSummary || "").trim() || r.draftBody;
+    const sent = [r.sentSubject || r.draftSubject, body].filter(Boolean).join("\n").trim();
     if (sent) out.push({ source: "sent", at: r.sentAt || r.callAt, text: sent.slice(0, 6000) });
   }
   const callMs = Date.parse(r.callAt);
@@ -1456,15 +1468,20 @@ const SOURCES: DetailSource[] = ["call", "sent", "reply"];
 
 // Keep only what the sources really say: a quote that isn't found word for
 // word in a source of that kind is dropped, with its date.
-export function parseDetails(raw: unknown, sources: DetailSourceText[]): { next: { date: string; source: DetailSource; quote: string } | null; details: KeyDetail[] } {
+// `parsed` is false when no JSON object came back at all, so a failed read
+// can be told apart from one that found nothing.
+export function parseDetails(raw: unknown, sources: DetailSourceText[]): { parsed: boolean; next: { date: string; source: DetailSource; quote: string } | null; details: KeyDetail[] } {
   const obj = (typeof raw === "string" ? safeJson(raw) : raw) as Record<string, unknown> | null;
-  const out = { next: null as { date: string; source: DetailSource; quote: string } | null, details: [] as KeyDetail[] };
-  if (!obj || typeof obj !== "object") return out;
-  const textFor = (src: DetailSource) => sources.filter((s) => s.source === src).map((s) => normForMatch(s.text)).join(" \n ");
+  const out = { parsed: false, next: null as { date: string; source: DetailSource; quote: string } | null, details: [] as KeyDetail[] };
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return out;
+  out.parsed = true;
+  // Whole words only, padded with spaces, so "on the 1" never matches
+  // inside "on the 15th". At least 3 words, as the prompt asks.
+  const textFor = (src: DetailSource) => ` ${sources.filter((s) => s.source === src).map((s) => normForMatch(s.text)).join(" ")} `;
   const verified = (src: unknown, quote: unknown): src is DetailSource => {
     if (typeof quote !== "string" || !SOURCES.includes(src as DetailSource)) return false;
     const q = normForMatch(quote);
-    return q.split(" ").length >= 2 && textFor(src as DetailSource).includes(q);
+    return !!q && q.split(" ").length >= 3 && textFor(src as DetailSource).includes(` ${q} `);
   };
   const isDate = (d: unknown): d is string => typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d) && !isNaN(new Date(`${d}T12:00:00`).getTime());
   const n = obj.next_follow_up as Record<string, unknown> | null | undefined;
@@ -1490,8 +1507,12 @@ function safeJson(s: string): unknown {
 }
 
 // Apply a read. A next follow-up the rep set by hand is never replaced.
+// A read that came back empty (no JSON, or every quote failed the check)
+// never wipes details already stored, and isn't stamped as read, so it is
+// tried again next time.
 export function applyDetails(r: FollowUp, read: ReturnType<typeof parseDetails>, sig: string, at: Date = new Date()): FollowUp {
-  const next: FollowUp = { ...r, keyDetails: read.details, detailsSig: sig, detailsReadAt: at.toISOString() };
+  const keep = !read.parsed || (!read.details.length && !!r.keyDetails?.length);
+  const next: FollowUp = keep ? { ...r } : { ...r, keyDetails: read.details, detailsSig: sig, detailsReadAt: at.toISOString() };
   if (r.nextFollowUpSource !== "manual" && read.next && r.status === "sent") {
     next.nextFollowUpAt = read.next.date;
     next.nextFollowUpSource = read.next.source;

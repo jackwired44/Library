@@ -247,10 +247,17 @@ export default function FollowUps({ onMarkedSent }: Props) {
     let auto = 0, emailed = 0;
     const problems = new Set<string>();
     for (let i = 0; i < todo.length; i++) {
-      const r = todo[i];
+      const r0 = todo[i];
       try {
-        const h = await loadEmailHistory(r.apolloContactId, r.email, usersNow);
+        const before = rowsRef.current.find((x) => x.callId === r0.callId) || r0;
+        const h = await loadEmailHistory(before.apolloContactId, before.email, usersNow, [before.outlookDraftId, before.outlookWebLink]);
         h.errors.forEach((e) => problems.add(e));
+        // Re-read the row: a draft, a Create Outlook draft or a Sent made
+        // while this was loading must not be written over.
+        const r = rowsRef.current.find((x) => x.callId === r0.callId) || r0;
+        if (r.outlookDraftId && r.outlookDraftId !== before.outlookDraftId) {
+          h.emails = h.emails.filter((e) => !e.webLink || e.webLink !== r.outlookWebLink);
+        }
         const next = applyEmailHistory(r, h);
         if (h.emails.length) emailed++;
         if (next.status === "sent" && r.status !== "sent") auto++;
@@ -383,7 +390,9 @@ export default function FollowUps({ onMarkedSent }: Props) {
 
   const [quickLink, setQuickLink] = useState("");
   const [quickErr, setQuickErr] = useState<string | null>(null);
-  function persist(next: FollowUp) {
+  // Puts a row in memory and on screen, synchronously, so later reads of
+  // rowsRef see it before any await.
+  function putRow(next: FollowUp) {
     rowsRef.current = rowsRef.current.some((r) => r.callId === next.callId)
       ? rowsRef.current.map((r) => (r.callId === next.callId ? next : r))
       : [next, ...rowsRef.current];
@@ -394,7 +403,31 @@ export default function FollowUps({ onMarkedSent }: Props) {
       copy[i] = next;
       return copy;
     });
-    saveFollowUp(next).catch((e) => setLoadError(String(e?.message || e)));
+  }
+  // Rows whose last save failed (storage full, offline). Shown as not saved
+  // with a Retry, so a Sent that never stored doesn't look stored.
+  const [unsaved, setUnsaved] = useState<Set<string>>(new Set());
+  function saveTracked(next: FollowUp): Promise<void> {
+    return saveFollowUp(next).then(
+      () => setUnsaved((prev) => { if (!prev.has(next.callId)) return prev; const n = new Set(prev); n.delete(next.callId); return n; }),
+      (e) => {
+        setUnsaved((prev) => new Set(prev).add(next.callId));
+        setLoadError(`Couldn't save: ${String(e?.message || e)}`);
+      }
+    );
+  }
+  async function retryUnsaved() {
+    const ids = [...unsaved];
+    setLoadError(null);
+    for (const id of ids) {
+      const r = rowsRef.current.find((x) => x.callId === id);
+      if (r) await saveTracked(r);
+      else setUnsaved((prev) => { const n = new Set(prev); n.delete(id); return n; });
+    }
+  }
+  function persist(next: FollowUp) {
+    putRow(next);
+    void saveTracked(next);
     // A new transcript, a send or a reply: read the dates and details again.
     if (needsDetailsRead(next)) queueDetails(next.callId);
   }
@@ -435,6 +468,9 @@ export default function FollowUps({ onMarkedSent }: Props) {
             await afterDrafts();
             const read = parseDetails(await claudeTurn(() => sample.json(buildDetailsPrompt(r, sources), { modelTier: "default", cache: false })), sources);
             const latest = rowsRef.current.find((x) => x.callId === id) || r;
+            if (!read.parsed || (!read.details.length && latest.keyDetails?.length)) {
+              setDetailsNote("Claude's read of the dates and details came back empty, so the ones already here were kept. Use Read again to retry.");
+            }
             persist(applyDetails(latest, read, sig));
           }
         } catch (e) {
@@ -506,15 +542,25 @@ export default function FollowUps({ onMarkedSent }: Props) {
         return { ...r, supersededBy: { callId: n.id, at: n.start_time || "", outcome: toFollowUp(n, 1, res.facets).outcomeLabel } };
       };
       const grouped = latestCallPerContact(matched.filter(isNewest));
-      const byId = new Map(rows.map((r) => [r.callId, r]));
-      const fresh = grouped.map(({ call, count }) => mergeFollowUp(byId.get(call.id), toFollowUp(call, count, res.facets)));
-      const stale = rows.map(supersede).filter((r): r is FollowUp => !!r);
-      for (const f of [...fresh, ...stale]) await saveFollowUp(f);
-      setRows((prev) => {
-        const m = new Map(prev.map((r) => [r.callId, r]));
-        [...stale, ...fresh].forEach((f) => m.set(f.callId, f));
-        return [...m.values()];
-      });
+      // Merge against the rows as they are now, one at a time, never the
+      // rows from when the pull started: a draft or a Sent made during a
+      // long pull is kept.
+      const fresh: FollowUp[] = [];
+      for (const { call, count } of grouped) {
+        const f = mergeFollowUp(rowsRef.current.find((r) => r.callId === call.id), toFollowUp(call, count, res.facets));
+        putRow(f);
+        fresh.push(f);
+        await saveTracked(f);
+      }
+      const freshIds = new Set(fresh.map((f) => f.callId));
+      for (const id of rowsRef.current.map((r) => r.callId)) {
+        if (freshIds.has(id)) continue;
+        const cur = rowsRef.current.find((r) => r.callId === id);
+        const s = cur ? supersede(cur) : null;
+        if (!s) continue;
+        putRow(s);
+        await saveTracked(s);
+      }
       void checkEmailHistory(fresh, usersNow);
       const oldest = res.calls.length ? new Date(Math.min(...res.calls.map((c) => Date.parse(c.start_time || "") || Infinity))) : null;
       const who = uid ? usersNow.find((u) => u.id === uid)?.name || KNOWN_REPS.find((u) => u.id === uid)?.name || meNow?.name || "selected user" : "Jack + Carly";
@@ -629,6 +675,12 @@ export default function FollowUps({ onMarkedSent }: Props) {
         {pullNote && !pulling && <p className="fu-note" role="status">{pullNote}</p>}
         {pullError && <p className="fu-error" role="alert">{pullError}</p>}
         {loadError && <p className="fu-error" role="alert">{loadError}</p>}
+        {unsaved.size > 0 && (
+          <p className="fu-error" role="alert" data-testid="fu-unsaved">
+            {unsaved.size} follow-up{unsaved.size === 1 ? " isn't" : "s aren't"} saved. They show here until you reload.{" "}
+            <button type="button" className="btn btn-sm" onClick={() => void retryUnsaved()}>Retry save</button>
+          </p>
+        )}
       </section>
 
       <section className="fu-step" aria-label="Step 2, follow-ups">
