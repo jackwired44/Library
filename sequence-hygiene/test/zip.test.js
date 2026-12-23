@@ -18,3 +18,14 @@ test("zip opens in Python's zipfile with every file byte-for-byte", () => {
   for (const f of files) assert.strictEqual(got[f.name], f.text);
   assert.strictEqual(Object.keys(got).length, files.length);
 });
+
+test("the Whole build zip carries every file git tracks, 1:1", () => {
+  const { sourceFiles } = require("../scripts/sourceFiles.js");
+  const root = path.join(__dirname, "..");
+  const r = require("child_process").spawnSync("git", ["ls-files", "."], { cwd: root, encoding: "utf8" });
+  if (r.status !== 0) return; // unzipped copy with no git: nothing to compare against
+  const tracked = r.stdout.trim().split("\n").filter(Boolean).sort();
+  const embedded = sourceFiles(root);
+  assert.deepEqual(tracked.filter((f) => !embedded.includes(f)), [], "every tracked file is in the zip");
+  assert.deepEqual(embedded.filter((f) => !tracked.includes(f)), [], "nothing untracked sneaks into the zip");
+});

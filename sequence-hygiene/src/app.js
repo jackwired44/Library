@@ -475,7 +475,9 @@
     const by = S.actor ? S.actor.name : "";
     entries = entries.map((e) => ({ ...e, by: e.by || by, viewer: S.uid || null }));
     await loadHistory();
-    S.history = entries.concat(S.history).slice(0, HIST_MAX);
+    // The same write can already be here, folded in from the check's own log: keep this fuller copy, once.
+    const key = (h) => `${h.at}|${h.contactId}|${h.action}`, fresh = new Set(entries.map(key));
+    S.history = entries.concat(S.history.filter((h) => !fresh.has(key(h)))).slice(0, HIST_MAX);
     try { const n = await saveList("hist", S.history, HIST_PER); await S.store.set("histmeta", { kind: "histmeta", n, at: Date.now() }); }
     catch (e) { S.toast = `Written to Apollo, but the history couldn't be saved: ${e.message}`; }
   }
@@ -1385,6 +1387,8 @@
       }
     } finally {
       const fresh = S.actionLog.slice(logStart);
+      // Save the choices and the written log first: they hold who was finished, which a reload must not lose.
+      await saveDecisions();
       await recordHistory(fresh.map((l) => ({ at: l.at, name: l.name, company: l.company || "", email: l.email || "", contactId: l.contactId, action: l.action, ok: l.ok, msg: l.msg || "", reason: l.reason || "",
         sequenceId: meta.targetId, sequenceName: meta.targetName, runId: meta.id, via: "Apply" })));
       if (fresh.some((l) => l.ok)) S.lastApply = { at: new Date().toISOString(), runId: meta.id, name: meta.targetName };
@@ -3868,7 +3872,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
     ["v37", "Dec 8, 2026", ["Generator: How it closes is a choice under Tune: Open statement, Statement + question, Question (the default), Soft offer, or Propose a call. The rules panel shows the exact wording each one adds.", "Generator: Length is defined in words. Short is 50 to 70 words in two short paragraphs, Standard is 70 to 90 words in three, and both replace any word count the starting prompt sets. As is keeps the starting prompt's own limit and shows it, read from the prompt itself."]],
     ["v36", "Dec 8, 2026", ["Generator: Copy system prompt and Copy full user prompt buttons on the generated version, alongside Copy all.", "Generator: the generated version now shows read only. Edit opens edit mode: the subject and system prompt as text, and the user prompt by paragraph (edit, swap, remove, add) or as one block. Hand edits are what Copy and Save as draft use, and what the Generation audit records. Changing the angle or Tune doesn't overwrite them; Rebuild from settings drops them."]],
     ["v35", "Dec 8, 2026", ["Generator: a Generation audit under the Generator. Every time a version is saved as a draft or copied, an entry is kept with the date and time, who made it, what it was aimed at (each angle and its wording at the time), the starting prompt, the Tune settings, the subject, and the exact system and user prompts. Filter by what it was aimed at. Entries can't be edited or deleted."]],
-    ["v75", "Dec 22, 2026", ["Sequence Generator polish: on a later step the header chips show that step's own settings; the left side reads Tune the first email and hides the single-email A/B pair; step settings read As step 1 (…); Tone and Delivery sit side by side; benchmarks list what to look at first, with the met ones folded, and a passing check no longer shows a failure note.", "The Sequence builder (beta) tab is gone: build sequences in the Sequence Generator with Make it a sequence. Its saved drafts stay stored and untouched.", "Saved references in the Generator: Start from and the paragraph picker both list a Saved references group. The first is the close out that covers ongoing Microsoft support and platforms like Dynamics.", "Compare on each step's A/B/C bar: A, B and C side by side, each with its tone (and who it suits), how it sounds, its delivery, how much of A it keeps, and every sentence that differs from A in the user and system prompts.", "Fold any section: a small arrow on each card, each Generator setup section and each prompt box hides or shows it. Prompt boxes can be resized by dragging their corner. The Generator's two columns have a handle between them to drag either side wider (double click resets, arrow keys work too). All of this is remembered in this browser."]],
+    ["v75", "Dec 22, 2026", ["Apply saves your choices (who was finished) before it writes History, so a reload right after Apply keeps them; History never lists the same write twice.", "Download the build: the Whole build zip is now every project file, 1:1 with the repo, including the Follow-ups bundle, so it rebuilds and passes its tests as unzipped. START-HERE.md covers every workflow, source, tool and rule, read from the live code, plus the exact capabilities to publish with.", "Sequence Generator polish: on a later step the header chips show that step's own settings; the left side reads Tune the first email and hides the single-email A/B pair; step settings read As step 1 (…); Tone and Delivery sit side by side; benchmarks list what to look at first, with the met ones folded, and a passing check no longer shows a failure note.", "The Sequence builder (beta) tab is gone: build sequences in the Sequence Generator with Make it a sequence. Its saved drafts stay stored and untouched.", "Saved references in the Generator: Start from and the paragraph picker both list a Saved references group. The first is the close out that covers ongoing Microsoft support and platforms like Dynamics.", "Compare on each step's A/B/C bar: A, B and C side by side, each with its tone (and who it suits), how it sounds, its delivery, how much of A it keeps, and every sentence that differs from A in the user and system prompts.", "Fold any section: a small arrow on each card, each Generator setup section and each prompt box hides or shows it. Prompt boxes can be resized by dragging their corner. The Generator's two columns have a handle between them to drag either side wider (double click resets, arrow keys work too). All of this is remembered in this browser."]],
     ["v74", "Dec 22, 2026", ["Sequence benchmarks check each step against its own Close and Touch: a step set to end on a statement, soft offer or call is checked for that, not for a question, and a step set to Close out is checked as one wherever it sits.", "Sequence Generator: every step can have A/B/C tests. A is the step as built. + B test and + C test make versions with the same outline (format, merge fields, rules, area, touch and timing) delivered another way: Observation first, Short and direct, Value first, Similar companies or Personal note. Each changes the same few spots, a Delivery line in the system prompt, a delivery sentence after the opening, how the Mention line, assumption and close are phrased, and writing rule (4), and keeps at least 75% of A (checked on every version, 87% to 97% across every starting prompt).", "Tone for the persona: Warm and friendly, Direct and brief, Consultative, Casual peer, Polished and formal or Technical and specific, per step and per version. It is one Tone line in the system prompt that replaces the voice set above it.", "Copy for Apollo lists each step's B and C under it, to paste in as that step's A/B variants. Save sequence saves every version, and they come back when the sequence is reopened."]],
     ["v73", "Dec 22, 2026", ["Sequence Generator: every step has its own settings. Aimed at takes one or more areas as chips you add and remove (an area the first email already covers narrows the step to it; a new one leads the step and ties back). From (and so the voice), Touch, Timing, Length and Close can each be changed per step, or left as the first email's. Use the first email's settings puts a step back.", "Steps can be moved earlier or later, and a sequence can run as long as you like, for example a 12 step campaign across different service areas. Later steps vary how they open so no two in a row start the same way.", "A step's settings and areas are saved with its draft and come back when the sequence is opened from the Prompt library."]],
     ["v72", "Dec 22, 2026", ["The Generator is now the Sequence Generator. Build the first email, then Make it a sequence: the follow ups and the close out are built from it as tabs on the right, each with its own touchpoint. Every step keeps the first email's format. A follow up opens with \"not sure if you saw my last email\" (later \"tried you a couple of times\"), says it follows the earlier emails, makes a new point and asks a new question. The close out says you don't want to be a pest, keeps it brief, ends on a statement with no question, and its rules say so.", "Each step can take its own angle (for example licensing on step 3), which ties back to the first email's area, plus an optional line on what that email says. Add or remove steps and edit any step by hand. Copy for Apollo lists every step with a System prompt and a User prompt button, each copied on its own and ticked once done. Save sequence saves every step as a draft, in order. Nothing is sent to Apollo.", "Benchmarks on every build: what the prompt must include (same paragraphs, merge fields and rules, one focus sentence naming the area, nothing pitching another area, timing and touchpoint in their own lines, the sender, no banned words or dashes, the close) and, for a sequence, what connects the steps. 22,800 single-email builds and 1,520 sequences pass them all (npm test runs scripts/benchmark.js).", "The Generator scrolls with the page. Only the output's title and actions stay in view, and the prompts come before the checks.", "Prompt library and Generator work together. Saving stays in the Generator and says where it was filed, with Open in Prompt library. A saved sequence shows in the library as one group, step by step. Any draft or saved sequence has Open in Sequence Generator, which brings back its angle, settings and every step; Save changes then updates those same drafts (Save as new keeps them and adds new ones). Changing an angle or setting rebuilds from where it started. Steps removed from a saved sequence are archived, never deleted. Live prompts have Open in Sequence Generator too.", "New year timing always reads going into the new year, in the user and system prompts of every step, because a sequence sends over several weeks. Older wording (the year wrapping up, a new one starting) is rewritten when a prompt is opened or built on.", "Each later step's system prompt gets its own touchpoint line, even when the first email's has none, and names the step's own angle. The close out's system prompt ends on a statement with no question."]],
@@ -3927,11 +3931,24 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
     try { const el = document.getElementById("sh-source"); SOURCE = el ? JSON.parse(el.textContent) : []; } catch { SOURCE = []; }
     return SOURCE;
   }
-  const SHARED = /^(package\.json|README\.md|build\.js|src\/(config|app|shell|styles|zip)\.|test\/e2e\/run\.js)/;
+  const DOC_SCREENS = [
+    ["Run a check", "Pick a sequence, or tick several with Pick several (each gets its own check, run back to back, with a tab per sequence in Review), or queue them one at a time. Choose the product line (Dynamics 365, M365 / Azure, or both; remembered per sequence and editable later on Review). Optionally limit it to chosen steps or to the last batch added."],
+    ["Review", "Everyone sorted into Finish, Review, Keep and Conflicts with the reason and its date. Open anyone for every touchpoint. Filter by status, rule, source, step, other sequences, the Why & Date bar, and Follow up or disposition. Check live status in Apollo re-reads everyone (read only). People Apollo had already taken out are listed with Apollo's reason."],
+    ["Apply", "Writes your decisions to Apollo: take people out of this sequence (Finish keeps their history, Remove deletes the enrollment), Keep / Finish / Remove them in each of their other sequences, move or re-add them. Every write lists everyone first and asks; any Remove needs a confirm tick."],
+    ["Skip steps", "A sequence's open tasks grouped by step. Complete a step that was really done, skip it, or take people out."],
+    ["History", "Every check, and everyone removed, finished, skipped, completed or re-added, with the reason and who did it."],
+    ["Follow-ups", "Under Calls. Pull calls by rep, disposition and date, draft the follow-up from the full Trellus transcript, and save it as an Outlook draft on a click. Nothing is sent."],
+    ["Prompt library", "The live system and user prompt on every email step of the library's sequences, in folder cards with In use, Drafts and Archived tabs. A/B variants, older wordings with dates, and drafts edited side by side with live. Refresh from Apollo is read only."],
+    ["Sequence Generator", "Start from a live prompt, a draft, a saved reference or blank, aim it at one or more areas, and tune From, Touch, Timing, Length and Close. Make it a sequence builds every later step from the first, each with its own areas, settings and A/B/C tests (tone and delivery), and Compare shows how the versions differ. Copy for Apollo lists each prompt to paste one by one. Saves to the Prompt library as drafts. Nothing is sent anywhere."],
+    ["Rules and Settings", "Turn rules on or off and tune them; pick sources and live call sequences."],
+    ["Documentation", "This page, plus the source as zips for a new Claude Code session."],
+    ["Layout", "Fold any card, Generator section or prompt box with its arrow, resize prompt boxes from their corner, drag the Generator's middle handle to widen either column, and collapse the left menu. All remembered in this browser."],
+  ];
+  const SHARED = /^(package\.json|README\.md|build\.js|\.gitignore|scripts\/sourceFiles\.js|src\/(config|app|shell|styles|zip)\.|test\/zip\.test\.js|test\/e2e\/run\.js)/;
   const ZIP_SETS = [
-    { id: "whole", label: "Whole build", what: "Every screen, the rules, the tests and the build script" },
-    { id: "cleaner", label: "Cleaner only", what: "Run a check, Review, Skip steps, History: rules, collector, demo data and their tests", re: /^(src\/(rules|collect|demo)\.js|test\/(rules|collect)\.test\.js|test\/e2e\/(?!prompts\.js|run\.js|docs\.js|generator-ab\.js|seq-builder\.js).*)$/ },
-    { id: "prompts", label: "Prompts only", what: "Prompt library, drafts and the Sequence Generator, with their tests", re: /^(src\/(prompts|promptSeeds|references|generator|seqbuild)\.js|test\/(prompts|generator|seqbuild)\.test\.js|test\/e2e\/(prompts|generator-ab|seq-builder)\.js)$/ },
+    { id: "whole", label: "Whole build", what: "Every file of the project, 1:1: every screen, the rules, Follow-ups, the tests and the build script" },
+    { id: "cleaner", label: "Cleaner only", what: "Run a check, Review, Apply, Skip steps, History: rules, collector, demo data and their tests", re: /^(src\/(rules|collect|demo)\.js|test\/(rules|collect)\.test\.js|test\/e2e\/(?!prompts\.js|run\.js|docs\.js|generator-ab\.js|followups-tab\.js).*)$/ },
+    { id: "prompts", label: "Prompts only", what: "Prompt library, drafts, saved references and the Sequence Generator, with their tests", re: /^(src\/(prompts|promptSeeds|references|generator|seqbuild)\.js|scripts\/benchmark\.js|test\/(prompts|generator|seqbuild)\.test\.js|test\/e2e\/(prompts|generator-ab)\.js)$/ },
   ];
   function zipFiles(id) {
     const set = ZIP_SETS.find((z) => z.id === id);
@@ -3939,30 +3956,74 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
   }
   function startHere(id) {
     const set = ZIP_SETS.find((z) => z.id === id);
+    const files = zipFiles(id).map((f) => f.name);
+    const tools = new Map();
+    for (const m of [...C.MANIFEST, ...C.FOLLOWUPS_MANIFEST]) tools.set(m.server, [...new Set([...(tools.get(m.server) || []), ...m.tools])]);
+    const write = /remove_or_stop|add_contact_ids|tasks_skip|tasks_complete|create_draft/;
+    const groups = R.RULES.reduce((m, r) => m.set(r.group, (m.get(r.group) || []).concat(r)), new Map());
+    const caps = { mcp: { servers: [...tools].map(([server, t]) => ({ server, tools: t })) }, db: {}, user: {}, downloads: true, sample: {} };
     return `# Sequence Control: start here
 
-This zip is the source of Sequence Control (${set.label.toLowerCase()}), downloaded from its Documentation tab on ${new Date().toISOString().slice(0, 10)}.
-It is Jack's private tool for checking live Apollo sequences against Apollo, HubSpot, Echo, Switchboard and Outlook before outreach.
-${id === "whole" ? "" : `\nThis is a partial zip, for reading and editing one area. It will not build on its own: build.js needs every file in src/. Download "Whole build" to rebuild.\n`}
+This zip is the source of Sequence Control (${set.label.toLowerCase()}: ${set.what.charAt(0).toLowerCase() + set.what.slice(1)}), downloaded from its Documentation tab on ${new Date().toISOString().slice(0, 10)}.
+It is Jack's private tool for cleaning live Apollo sequences, keeping the prompt library for their AI emails, building new email sequences in the Sequence Generator, and drafting call follow-ups from Trellus transcripts.
+${id === "whole" ? `\nIt holds every file of the project, the same set git tracks (${files.length} files plus this one), including the generated src/followups.bundle.js, so it builds as is.\n` : `\nThis is a partial zip, for reading and editing one area. It will not build on its own: build.js needs every file in src/. Download "Whole build" to rebuild.\n`}
 ## For the new Claude Code session
 
-1. Read README.md first. It describes every screen and rule.
-2. Install nothing beyond Node and Playwright. Tests: \`npm test\` (rules) and \`npm run e2e\` (browser, fake connectors, made-up data). Run both before any publish.
+1. Read README.md first: every screen, the rules and every version's changes. Then this file's workflows below.
+2. Needs Node and Playwright with Chromium. Tests: \`npm test\` (unit tests, rules, prompts, Generator benchmarks) and \`npm run e2e\` (browser, fake connectors, made-up data). Run both before any publish.
 3. Build: \`npm run build\` writes dist/sequence-hygiene.html, one self-contained page.
-4. Publish it as a private claude.ai Artifact, updating the existing one, and pass the FULL capabilities set every time (mcp servers and tools, db, user, downloads). The list is in README.md. Leaving one out silently revokes it.
+4. Follow-ups is React + TypeScript in followups/. After changing it: \`cd followups && npm install && npm run build:embed\` rewrites src/followups.bundle.js, then \`npm run build\` here.
+5. Publish by updating the existing private claude.ai Artifact (https://claude.ai/artifact/BJKUzohgPfJYEeA5XJRdJa), passing the FULL capabilities set below every time. Leaving one out silently revokes it.
+
+## Workflows
+
+### Clean a sequence (Run a check, Review, Apply)
+
+${PHASES.slice(0, -1).map(([, l], i) => `${i + 1}. ${l}`).join("\n")}
+
+Then Review sorts everyone into a bucket with the reason and its date:
+
+${BUCKETS.map((b) => `- **${BUCKET_INFO[b].title}**: ${BUCKET_INFO[b].help}`).join("\n")}
+
+You pick Finish or Keep per person. Apply lists every person affected and writes nothing until you confirm. Finish stops them in Apollo and keeps their history (the default). Remove deletes the enrollment and needs a confirm tick.
+
+Apollo allows about 400 calls an hour per tool, shared across the whole account. If the limit is hit, the check still finishes into Review; waiting people are marked and rechecked on their own when it resets. A stopped check resumes where it left off.
+
+### Every screen
+
+${DOC_SCREENS.map(([k, v]) => `- **${k}**: ${v}`).join("\n")}
+
+## Sources
+
+| Source | What it's used for | Tools |
+|---|---|---|
+${[...tools].map(([server, t]) => `| ${server} | ${server === "Trellus" ? "Follow-ups: the full call transcript a follow-up is drafted from." : CONNECTOR_INFO[server] ? CONNECTOR_INFO[server].what : ""} | ${t.map((x) => (write.test(x) ? `${x} (write, only after you confirm)` : x)).join(", ")} |`).join("\n")}
+
+Checks read Trellus call summaries from Apollo call notes. Follow-ups reads the full Trellus transcript through the Trellus connector and never drafts from the summary. outlook_create_draft only saves an Outlook draft on a click; there is no send tool.
+${C.ALWAYS_UNAVAILABLE.map((u) => `\nNot readable: ${u.source}. ${u.reason}`).join("")}
+
+## Rules (${R.RULES.length})
+
+${[...groups].map(([g, rs]) => `### ${g}\n\n${rs.map((r) => `- **${r.id}. ${r.name}** (${EFFECT_LABEL[r.effect] || r.effect}): ${r.what}`).join("\n")}`).join("\n\n")}
+
+## Capabilities for every publish
+
+\`\`\`json
+${JSON.stringify(caps)}
+\`\`\`
 
 ## Rules that never change without Jack's OK
 
 - Never write to Apollo (stop, remove, add, skip, complete, edit prompts) without Jack's explicit OK for that exact list.
 - Never call an Apollo tool that spends credits. collect.js blocks them on purpose; keep it that way.
+- Push to Apollo is built in the Sequence Generator and switched off (PUSH_ENABLED = false in src/app.js). Create in Apollo is switched off too (CREATE_ENABLED = false). Turning either on needs Jack's explicit OK.
 - No prospect or client data in the code or its tests. Tests use made-up data only.
-- Keep it private. src/promptSeeds.js holds the live prompt wording.
+- Keep it private, behind claude.ai sign-in. src/promptSeeds.js holds the live prompt wording.
 - Don't run checks from a Claude session while Jack is running one in the tool: they share Apollo's hourly limit.
-- Push to Apollo is proposed and NOT built.
 
 ## Files in this zip
 
-${["START-HERE.md", ...zipFiles(id).map((f) => f.name)].map((n) => `- ${n}`).join("\n")}
+${["START-HERE.md", ...files].map((n) => `- ${n}`).join("\n")}
 `;
   }
 
@@ -3972,26 +4033,13 @@ ${["START-HERE.md", ...zipFiles(id).map((f) => f.name)].map((n) => `- ${n}`).joi
     const disabled = new Set(S.cfg.disabledRules || []);
     const groups = R.RULES.reduce((m, r) => m.set(r.group, (m.get(r.group) || []).concat(r)), new Map());
     const writeTools = /remove_or_stop|add_contact_ids|tasks_skip|tasks_complete/;
-    const screens = [
-      ["Run a check", "Pick a sequence, or tick several with Pick several (each gets its own check, run back to back, with a tab per sequence in Review), or queue them one at a time. Choose the product line (Dynamics 365, M365 / Azure, or both; remembered per sequence and editable later on Review). Optionally limit it to chosen steps or to the last batch added."],
-      ["Review", "Everyone sorted into Finish, Review, Keep and Conflicts with the reason and its date. Open anyone for every touchpoint. Filter by status, rule, source, step, other sequences, the Why & Date bar, and Follow up or disposition. Check live status in Apollo re-reads everyone (read only). People Apollo had already taken out are listed with Apollo's reason."],
-      ["Apply", "Writes your decisions to Apollo: take people out of this sequence (Finish keeps their history, Remove deletes the enrollment), Keep / Finish / Remove them in each of their other sequences, move or re-add them. Every write lists everyone first and asks; any Remove needs a confirm tick."],
-      ["Skip steps", "A sequence's open tasks grouped by step. Complete a step that was really done, skip it, or take people out."],
-      ["History", "Every check, and everyone removed, finished, skipped, completed or re-added, with the reason and who did it."],
-      ["Follow-ups", "Under Calls. Pull calls by rep, disposition and date, draft the follow-up from the full Trellus transcript, and save it as an Outlook draft on a click. Nothing is sent."],
-      ["Prompt library", "The live system and user prompt on every email step of the library's sequences, in folder cards with In use, Drafts and Archived tabs. A/B variants, older wordings with dates, and drafts edited side by side with live. Refresh from Apollo is read only."],
-      ["Sequence Generator", "Start from a live prompt, a draft, a saved reference or blank, aim it at one or more areas, and tune From, Touch, Timing, Length and Close. Make it a sequence builds every later step from the first, each with its own areas, settings and A/B/C tests (tone and delivery), and Compare shows how the versions differ. Copy for Apollo lists each prompt to paste one by one. Saves to the Prompt library as drafts. Nothing is sent anywhere."],
-      ["Rules and Settings", "Turn rules on or off and tune them; pick sources and live call sequences."],
-      ["Documentation", "This page, plus the source as zips for a new Claude Code session."],
-      ["Layout", "Fold any card, Generator section or prompt box with its arrow, resize prompt boxes from their corner, drag the Generator's middle handle to widen either column, and collapse the left menu. All remembered in this browser."],
-    ];
     return `<div class="docs">
       <nav class="card doc-toc" aria-label="On this page"><div class="eyebrow">On this page</div>${toc.map(([id, l]) => `<a href="#doc-${id}" data-act="doc-jump" data-id="doc-${id}">${esc(l)}</a>`).join("")}</nav>
       <div class="doc-body">
       ${sec("what", "What it is", `<p>Sequence Control cleans live Apollo sequences. Pick a sequence and every live contact in it, and their company, is checked against Apollo, HubSpot, Echo, Switchboard, Outlook and Teams chats. Each person lands in a bucket with the reason, you decide Finish or Keep, and nothing is written to Apollo until you confirm a list naming every person affected.</p>
         <p>It also holds the prompt library for your sequences' AI emails, the Sequence Generator that aims those prompts at a product line or Wired CIO service and builds whole email sequences from them, and Follow-ups, which drafts call follow-ups from Trellus transcripts.</p>
         <ul class="doc-facts"><li><strong>0</strong><span>Apollo credits used</span></li><li><strong>${R.RULES.length}</strong><span>rules (${R.RULES.length - disabled.size} on)</span></li><li><strong>${C.MANIFEST.length}</strong><span>connected sources</span></li><li><strong>Private</strong><span>to your claude.ai account</span></li></ul>`)}
-      ${sec("screens", "Screens", `<dl class="doc-dl">${screens.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>`)}
+      ${sec("screens", "Screens", `<dl class="doc-dl">${DOC_SCREENS.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>`)}
       ${sec("check", "How a check runs", `<p>Apollo allows about 400 calls an hour per tool, shared across the whole account, so a check is built around that.</p><ol class="doc-ol">${PHASES.slice(0, -1).map(([, l]) => `<li>${esc(l)}</li>`).join("")}</ol>
         <p class="muted">If Apollo's hourly limit is hit, the check still finishes into Review. People still waiting are marked, and are rechecked on their own when the limit resets. A stopped check resumes where it left off. Picking steps on Run a check skips everyone else before any per-person lookup.</p>`)}
       ${sec("buckets", "Buckets", `<dl class="doc-dl">${BUCKETS.map((b) => `<dt><span class="doc-b b-${b}"></span>${esc(BUCKET_INFO[b].title)}</dt><dd>${esc(BUCKET_INFO[b].help)}</dd>`).join("")}</dl>`)}

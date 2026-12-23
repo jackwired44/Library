@@ -50,7 +50,12 @@ Artifact's database under the viewer's private path.
   sources read live, prompts, safety, data, not built yet, changelog). Test: `test/e2e/docs.js`.
 - **Download the build (Documentation)**: three zips (whole build, Cleaner only, Prompts only) of the
   source embedded in the page by `build.js` (`<script id="sh-source">`), each with a START-HERE.md for a
-  new Claude Code session. Only the whole build rebuilds alone. Zips include the prompt wording (keep
+  new Claude Code session. Since v75 the whole build is every project file, 1:1 with what git tracks
+  (`scripts/sourceFiles.js` walks the folder, skipping node_modules, dist and .git; `test/zip.test.js`
+  fails if the two ever differ), including the generated `src/followups.bundle.js`, so it rebuilds and
+  passes `npm test` straight from the unzipped folder. Its START-HERE.md is generated from the live code:
+  the workflows (check phases, buckets, every screen), every source with its tools, all rules, and the
+  exact capabilities JSON for a publish. Only the whole build rebuilds alone. Zips include the prompt wording (keep
   private), never prospect data, CLAUDE.md or dist/. Zip writer: `src/zip.js`, test `test/zip.test.js`.
 - **Already out of the sequence (Review)**: people Apollo had already finished, removed or failed before
   the check aren't checked, but Review lists them with their Apollo status, step, date and Apollo's own
@@ -222,7 +227,8 @@ rules 13 and 14 (shown on the Run a check screen).
 - `src/generator.js` / `test/generator.test.js`: the Sequence Generator model and its tests (focus block, area rewording, follow-on steps, per-step settings, A/B/C variants and tone, benchmarks).
 - `src/references.js`: saved reference prompts listed in Start from.
 - `scripts/benchmark.js`: runs every seed and angle through the Generator and checks the house rules; part of `npm test`.
-- `src/seqbuild.js` / `test/seqbuild.test.js`: the Sequence builder model (presets, touchpoints, the Apollo payload and its checks).
+- `src/seqbuild.js` / `test/seqbuild.test.js`: the Sequence builder model (presets, touchpoints, the Apollo payload and its checks). Unreachable since v75 (tab removed); kept with its tests.
+- `scripts/sourceFiles.js`: the file list `build.js` embeds for the Documentation zips (every project file, 1:1 with git).
 - `test/rules.test.js`: unit tests, one per rule and per source, including the traps. Made-up data only.
 - `test/e2e/*.js`: browser tests. Each serves the built page with a fake `window.claude` (made-up data
   only) and drives it in headless Chromium: checks, apply, skip steps, clean by rules, queue, step and

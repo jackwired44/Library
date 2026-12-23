@@ -123,11 +123,12 @@ const mock = () => {
   for (const bk of ["REMOVE", "REVIEW", "KEEP", "CONFLICTS"]) { await pg.click(`.bucket.b-${bk}`); after.push(...await pg.$$eval("table.grid tbody button.person", (e) => e.map((x) => x.textContent))); }
   ok(after.length === 0, `everyone finished is out of the buckets (${after})`);
   ok(await pg.isVisible("summary:has-text('Finished or out of the sequence: 4')"), "all 4 now in Finished or out");
+  await pg.waitForFunction(() => !document.querySelector(".apply-prog, [data-applying]") && /Taken out/.test(document.body.innerText), null, { timeout: 5000 }).catch(() => {});
   await pg.reload();
   await pg.waitForSelector("button:has-text('Open')", { timeout: 5000 });
   await pg.click("button:has-text('Open')");
   await pg.waitForSelector(".buckets");
-  ok(await pg.isVisible("summary:has-text('Finished or out of the sequence: 4')"), "they stay there after a reload");
+  ok(await pg.waitForSelector("summary:has-text('Finished or out of the sequence: 4')", { timeout: 5000 }).then(() => true, () => false), `they stay there after a reload (${await pg.$$eval('summary', (e) => e.map((x) => x.textContent.slice(0, 60)).join(' / '))})`);
   ok(errors.length === 0, "no page errors " + errors.join(" | "));
   await b.close(); server.close();
 })();

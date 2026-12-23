@@ -93,7 +93,13 @@ const mock = () => {
     const f = px.join(fsx.mkdtempSync(px.join(osx.tmpdir(), "shdoc-")), z.filename); fsx.writeFileSync(f, Buffer.from(z.bytes));
     const r = spawnSync("python3", ["-I", "-c", "import sys,zipfile,json;z=zipfile.ZipFile(sys.argv[1]);assert z.testzip() is None;print(json.dumps(z.namelist()))", f], { encoding: "utf8" });
     names[z.filename.split("-")[2]] = r.status === 0 ? JSON.parse(r.stdout) : [];
+    if (process.env.ZIP_OUT && z.filename.includes("-whole-")) fsx.copyFileSync(f, process.env.ZIP_OUT);
+    if (z.filename.includes("-whole-")) {
+      const sh = spawnSync("python3", ["-I", "-c", "import sys,zipfile;print(zipfile.ZipFile(sys.argv[1]).read('START-HERE.md').decode())", f], { encoding: "utf8" }).stdout;
+      ok(/switched off \(PUSH_ENABLED = false/.test(sh) && /\| Trellus \|/.test(sh) && /Teams/.test(sh) && /## Workflows/.test(sh) && /"downloads":true/.test(sh) && !/NOT built/.test(sh), "START-HERE covers workflows, every source and the capabilities, and says Push is built and off");
+    }
   }
+  ok(["src/followups.bundle.js", "scripts/benchmark.js", "scripts/sourceFiles.js", "followups/vite.config.ts", "followups/index.html", "followups/package-lock.json", ".gitignore"].every((f) => names.whole.includes(f)), "whole build zip has every project file, the Follow-ups bundle included");
   ok(names.whole.includes("START-HERE.md") && names.whole.includes("src/app.js") && names.whole.includes("build.js") && names.whole.includes("test/zip.test.js"), `whole build zip opens and has everything (${names.whole.length} files)`);
   ok(names.cleaner.includes("src/rules.js") && !names.cleaner.includes("src/promptSeeds.js"), "Cleaner zip has the rules, not the prompts");
   ok(names.prompts.includes("src/promptSeeds.js") && !names.prompts.includes("src/rules.js"), "Prompts zip has the prompts, not the rules");
