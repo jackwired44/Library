@@ -1,7 +1,7 @@
 import { parseTrellusSession, trellusSessionId, sameDisposition } from "../../src/lib/trellus";
 import { spokeOnCall, newestCallByContact, closeInstruction, priorOutlookEmail } from "../../src/lib/followups";
-import { outlookResultItems } from "../../src/lib/apolloCalls";
-import { defaultFollowUpDue, followUpDueOf, followUpOverdue, parseDetails, applyDetails, detailSources, needsDetailsRead, detailsSignature, nextFollowUpDue, type FollowUp } from "../../src/lib/followups";
+import { outlookResultItems, isOurSentEmail, missingMailScopes } from "../../src/lib/apolloCalls";
+import { defaultFollowUpDue, followUpDueOf, followUpOverdue, parseDetails, applyDetails, detailSources, needsDetailsRead, detailsSignature, nextFollowUpDue, storedFollowUp, MAX_TRANSCRIPT_CHARS, type FollowUp } from "../../src/lib/followups";
 import {
   parseTrellusNote, resolveRange, filterCalls, latestCallPerContact, toFollowUp, mergeFollowUp,
   findBannedPhrases, checkDraft, templateDraft, buildDraftPrompt, parseDraftJson, findOutcomeByName,
@@ -445,6 +445,52 @@ console.log("\nFollow-up due time and details");
   chk("a hand-set next follow-up is kept", manual.nextFollowUpAt === "2027-02-01");
   chk("next follow-up due on the day", nextFollowUpDue(applied, new Date("2026-12-22T08:00:00-06:00")) && !nextFollowUpDue(applied, new Date("2026-12-21T08:00:00-06:00")));
   chk("JSON as text is read too", parseDetails('ok {"next_follow_up": null, "details": []}', src).details.length === 0);
+}
+
+console.log("\nv79 fixes");
+{
+  const base = { callId: "v1", callAt: "2026-12-15T15:10:00-06:00", status: "sent", sentAt: "2026-12-15T16:00:00-06:00", name: "Dana Reed", pastedNotes: "Our renewal is on the 15th of March and we want to plan ahead." } as unknown as FollowUp;
+  const src = detailSources(base);
+  // Quote check: whole words, at least 3.
+  const partial = parseDetails({ next_follow_up: null, details: [{ what: "Renewal", date: "2027-03-01", source: "call", quote: "on the 1" }] }, src);
+  chk("a quote that only matches part of a word is dropped", partial.details.length === 0, JSON.stringify(partial.details));
+  const two = parseDetails({ next_follow_up: null, details: [{ what: "Renewal", source: "call", quote: "renewal is" }] }, src);
+  chk("a 2-word quote is dropped (prompt asks for 3 to 25)", two.details.length === 0, JSON.stringify(two.details));
+  const whole = parseDetails({ next_follow_up: null, details: [{ what: "Renewal", date: "2027-03-15", source: "call", quote: "on the 15th of March" }] }, src);
+  chk("a whole-word quote is kept", whole.details.length === 1);
+  // An empty or failed read keeps the stored details and can be retried.
+  const kept = { ...base, keyDetails: [{ what: "Renewal", quote: "on the 15th of March", source: "call", date: "2027-03-15" }], detailsSig: "old" } as FollowUp;
+  const junk = applyDetails(kept, parseDetails("not json", src), "new-sig");
+  chk("a read with no JSON keeps the stored details", junk.keyDetails?.length === 1, JSON.stringify(junk.keyDetails));
+  chk("a read with no JSON isn't stamped as read", junk.detailsSig === "old" && needsDetailsRead({ ...junk, detailsSig: "old" }));
+  const allBad = applyDetails(kept, parseDetails({ next_follow_up: null, details: [{ what: "X", source: "call", quote: "nothing like this was said" }] }, src), "new-sig");
+  chk("a read whose quotes all fail keeps the stored details", allBad.keyDetails?.length === 1 && allBad.detailsSig === "old");
+  chk("parseDetails says whether JSON came back", parseDetails("nope", src).parsed === false && parseDetails("{}", src).parsed === true);
+  const firstRead = applyDetails({ ...base } as FollowUp, parseDetails({ next_follow_up: null, details: [] }, src), "s1");
+  chk("an empty read with nothing stored is still stamped", firstRead.detailsSig === "s1" && (firstRead.keyDetails || []).length === 0);
+  // The sent source is the email that went out.
+  const viaOutlook = { ...base, sentVia: "outlook", sentSubject: "s", draftBody: "DRAFT TEXT never sent", sentSummary: "Actual email: let's talk Jan 12" } as FollowUp;
+  const sentSrc = detailSources(viaOutlook).find((x) => x.source === "sent");
+  chk("the sent source is the Outlook email, not the local draft", !!sentSrc && /Jan 12/.test(sentSrc.text) && !/DRAFT TEXT/.test(sentSrc.text), sentSrc?.text);
+  const manualOnly = { ...base, sentVia: "manual", sentSubject: "s", draftBody: "The draft we sent by hand" } as FollowUp;
+  chk("a manual Sent with no Outlook copy reads the draft", /sent by hand/.test(detailSources(manualOnly).find((x) => x.source === "sent")?.text || ""));
+  // Outlook drafts never count as a sent email.
+  const msg = { sender: "jack@wiredcio.test", receivedDateTime: "2026-12-16T10:00:00Z", subject: "Following up" };
+  chk("a plain sent email counts", isOurSentEmail(msg, "dana@acme.test"));
+  chk("an isDraft email doesn't count", !isOurSentEmail({ ...msg, isDraft: true }, "dana@acme.test"));
+  chk("an email in Drafts doesn't count", !isOurSentEmail({ ...msg, parentFolder: { displayName: "Drafts" } }, "dana@acme.test") && !isOurSentEmail({ ...msg, folder: "Drafts" }, "dana@acme.test"));
+  chk("the row's own Outlook draft doesn't count", !isOurSentEmail({ ...msg, id: "draft-1" }, "dana@acme.test", ["draft-1"]));
+  chk("their own email doesn't count", !isOurSentEmail({ ...msg, sender: "Dana@Acme.test" }, "dana@acme.test"));
+  // Mail scopes.
+  chk("Mail.ReadWrite alone is enough", missingMailScopes(["Mail.ReadWrite"]).length === 0);
+  chk("fully qualified scopes are read", missingMailScopes(["https://graph.microsoft.com/Mail.ReadWrite"]).length === 0);
+  chk("Mail.Read alone still needs Mail.ReadWrite", missingMailScopes(["Mail.Read"]).join() === "Mail.ReadWrite");
+  chk("no mail scopes lists both", missingMailScopes([]).join() === "Mail.Read,Mail.ReadWrite");
+  // Stored transcript is capped.
+  const longT = "PROSPECT: " + "word ".repeat(20000);
+  const stored = storedFollowUp({ ...base, trellusTranscript: longT } as FollowUp);
+  chk("a stored transcript is capped at what a draft reads", (stored.trellusTranscript || "").length === MAX_TRANSCRIPT_CHARS);
+  chk("a short transcript is stored whole", storedFollowUp({ ...base, trellusTranscript: "PROSPECT: hi" } as FollowUp).trellusTranscript === "PROSPECT: hi");
 }
 
 console.log(bad ? `\n${bad} FAILED` : "\nAll follow-up checks passed");
