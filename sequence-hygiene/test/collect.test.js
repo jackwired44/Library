@@ -192,3 +192,68 @@ test("follow-ups tab: its extra tools spend no Apollo credits and include no sen
   }
   assert.ok(all.some(([s, t]) => s === "Trellus" && t === "trellus_get_session"));
 });
+
+test("HubSpot contacts are looked up 100 to a search, and a person is matched from that batch", async () => {
+  const calls = [];
+  const col = { cfg, call: async (key, tool, input) => {
+    calls.push(input);
+    if (input.objectType === "CONTACT") {
+      const vals = input.filterGroups[0].filters[0].values;
+      assert.equal(input.filterGroups[0].filters[0].operator, "IN");
+      assert.ok(vals.length <= 100);
+      const results = vals.filter((v) => v === "pat@acme.example").map(() => ({ id: 5, properties: { email: "Pat@Acme.example", lifecyclestage: "customer", num_associated_deals: "0" } }));
+      return { payload: { urlTemplate: "https://hs.example/c/{id}", results, total: results.length } };
+    }
+    return { payload: {} };
+  } };
+  const emails = Array.from({ length: 250 }, (_, i) => `p${i}@co.example`).concat(["PAT@acme.example", "pat@acme.example"]);
+  const pre = await C.hubspotContactsByEmail(col, emails);
+  assert.equal(calls.length, 3, "251 distinct emails take 3 searches");
+  const p = person();
+  await C.hubspotPerson(col, p, pre);
+  assert.equal(calls.length, 3, "no extra search for the person");
+  assert.ok(p.clientFlags.some((f) => /Customer/.test(f.reason)), "the customer found in the batch is flagged");
+  const q = { ...person(), email: "nobody@else.example", clientFlags: [] };
+  await C.hubspotPerson(col, q, pre);
+  assert.equal(calls.length, 3); assert.equal(q.clientFlags.length, 0, "someone not in HubSpot gets no search and no flag");
+});
+
+test("a HubSpot batch cut short is refused, so the check falls back to one search per person", async () => {
+  const col = { cfg, call: async () => ({ payload: { results: [{ id: 1, properties: { email: "a@x.example" } }], total: 5 } }) };
+  await assert.rejects(C.hubspotContactsByEmail(col, ["a@x.example", "b@x.example"]), /part of a batch/);
+});
+
+test("Teams searches run in their own lane, apart from Outlook mail and calendar", async () => {
+  const live = { mail: 0, chat: 0, maxMail: 0, maxChat: 0 };
+  const mcp = { callTool: async (server, tool) => {
+    const k = tool === "chat_message_search" ? "chat" : "mail";
+    live[k]++; live[k === "chat" ? "maxChat" : "maxMail"] = Math.max(live[k === "chat" ? "maxChat" : "maxMail"], live[k]);
+    await new Promise((r) => setTimeout(r, 15)); live[k]--;
+    return { content: [{ type: "text", text: "{}" }], payload: {} };
+  } };
+  const col = new C.Collector({ mcp, store: { get: async () => null, set: async () => {} }, cfg });
+  await Promise.all([...Array(6)].map(() => col.call("m365", "outlook_email_search", { query: "*" })).concat([...Array(6)].map(() => col.call("m365", "chat_message_search", { query: "*" }))));
+  assert.equal(live.maxMail, 2); assert.equal(live.maxChat, 2);
+});
+
+test("Teams is searched once per company domain, and only people at that domain count", async () => {
+  const asked = [];
+  const col = { cfg, call: async (key, tool, input) => {
+    if (tool === "chat_message_search") {
+      asked.push(input.sender);
+      return { payload: {}, blocks: [
+        { id: "m1", from: { email: "lee@acme.example", displayName: "Lee" }, summary: "Can you send the quote?", createdDateTime: "2026-12-01T00:00:00Z" },
+        { id: "m2", from: { email: "sam@other.example", displayName: "Sam" }, summary: "Not them", createdDateTime: "2026-12-01T00:00:00Z" }] };
+    }
+    return { payload: {}, blocks: [] };
+  } };
+  const company = { key: "acme works", name: "Acme Works", domain: "acme.example", emails: new Set(["pat@acme.example", "lee@acme.example", "kim@acme.example"]), people: [] };
+  const f = await C.companySources(col, company, cfg, {}, {});
+  assert.deepEqual(asked, ["acme.example"], "one search for three people");
+  const teams = f.sources.filter((s) => s.source === "Teams");
+  assert.equal(teams.length, 1); assert.match(teams[0].reason, /Lee messaged us on Teams/);
+  asked.length = 0;
+  const free = { key: "gmail person", name: "Solo", domain: "gmail.com", emails: new Set(["a@gmail.com", "b@gmail.com"]), people: [] };
+  await C.companySources(col, free, cfg, {}, {});
+  assert.deepEqual(asked, ["a@gmail.com", "b@gmail.com"], "a personal domain is searched person by person");
+});

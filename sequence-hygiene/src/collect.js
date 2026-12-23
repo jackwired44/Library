@@ -93,8 +93,10 @@
       this.inflight = {}; this.waiters = {};
     }
     // Per-source cap on calls in flight. Outlook (Microsoft Graph) throttles hard, so it gets 2.
+    // Teams chat search is a separate Microsoft service, so it has its own lane of 2 and stops
+    // queuing behind Outlook mail and calendar reads.
     async slot(key) {
-      const cap = key === "m365" ? 2 : 4;
+      const cap = key === "m365" || key === "m365chat" ? 2 : 4;
       this.inflight[key] = this.inflight[key] || 0;
       while (this.inflight[key] >= cap) {
         if (this.stopFlag) throw new Stopped();
@@ -161,10 +163,11 @@
         if (until && until > Date.now()) throw new BudgetHit(tool, until);
         try { this.spend(tool); } catch (e) { if (e instanceof BudgetHit) this.noteLimit(e); throw e; }
       }
-      await this.slot(key);
+      const lane = key === "m365" && tool === "chat_message_search" ? "m365chat" : key;
+      await this.slot(lane);
       try { return await this.callInner(key, server, tool, input, write); }
       catch (e) { if (e instanceof BudgetHit) this.noteLimit(e); throw e; }
-      finally { this.free(key); }
+      finally { this.free(lane); }
     }
     // Reads get a time limit and stop with the Stop button. Writes never do: a cancelled write has an unknown outcome.
     readOpts() {
@@ -502,11 +505,15 @@
     // Teams: any chat message sent by someone at this company.
     if (light) found.checks.Teams = { state: "checked", skipped: true };
     else try {
-      for (const sender of [...company.emails].filter(Boolean)) {
-        const { blocks: bl } = await col.call("m365", "chat_message_search", { query: "*", sender, limit: 10, offset: 0 });
+      // One search for the whole company domain (Teams' sender filter takes a domain), instead of one per person.
+      // A personal domain (gmail and the like) is searched person by person, so strangers there never count.
+      const senders = !freeDomain && company.domain ? [company.domain] : [...company.emails].filter(Boolean);
+      for (const sender of senders) {
+        const byDomain = sender === company.domain && !freeDomain;
+        const { blocks: bl } = await col.call("m365", "chat_message_search", { query: "*", sender, limit: byDomain ? 25 : 10, offset: 0 });
         for (const raw of bl.filter((b) => b && b.id && b.from)) {
           const m = R.adaptTeamsMessage(raw);
-          if (m.from !== sender) continue;
+          if (byDomain ? !(m.from || "").endsWith("@" + company.domain) : m.from !== sender) continue;
           found.sources.push({ companyKey: company.key, domain: freeDomain ? null : company.domain, kind: "contact", reason: `${m.fromName || m.from} messaged us on Teams: "${m.text.slice(0, 120)}"`, source: "Teams", at: m.at, link: m.link });
         }
       }
@@ -659,12 +666,40 @@
     return ((payload && payload.results) || []).map((rd) => R.adaptHubspotDeal(rd, payload.urlTemplate));
   }
   // HubSpot contact record: client lifecycle or deals on the person.
-  async function hubspotPerson(col, p) {
+  // HubSpot contacts for many emails at once: 100 to a search (HubSpot's IN filter) instead of one search
+  // per person. Returns email -> [{ raw, urlTemplate }]. Throws if any search fails or comes back cut
+  // short, so the caller falls back to one search per person rather than missing a contact.
+  const HS_IN_MAX = 100;
+  async function hubspotContactsByEmail(col, emails) {
+    const list = [...new Set(emails.map(R.normEmail).filter(Boolean))];
+    const found = new Map();
+    const chunks = [];
+    for (let i = 0; i < list.length; i += HS_IN_MAX) chunks.push(list.slice(i, i + HS_IN_MAX));
+    await pool(chunks, 2, async (chunk) => {
+      const { payload } = await col.call("hubspot", "search_crm_objects", { objectType: "CONTACT", limit: 200,
+        filterGroups: [{ filters: [{ propertyName: "email", operator: "IN", values: chunk }] }],
+        properties: ["email", "lifecyclestage", "num_associated_deals"], chatInsights: { userIntent: "Check whether contacts are clients or have deals", satisfaction: "NEUTRAL" } });
+      const results = (payload && payload.results) || [];
+      if (payload && payload.total != null && payload.total > results.length) throw new Error("HubSpot returned part of a batch");
+      for (const raw of results) {
+        const e = R.normEmail(raw && raw.properties && raw.properties.email);
+        if (e) found.set(e, (found.get(e) || []).concat({ raw, urlTemplate: payload.urlTemplate }));
+      }
+    });
+    return found;
+  }
+  // pre: the result of hubspotContactsByEmail for this run; without it, the person is searched on their own.
+  async function hubspotPerson(col, p, pre) {
     if (!p.email) return;
-    const { payload } = await col.call("hubspot", "search_crm_objects", { objectType: "CONTACT", query: p.email, limit: 5,
-      properties: ["email", "lifecyclestage", "num_associated_deals"], chatInsights: { userIntent: "Check whether a contact is a client or has deals", satisfaction: "NEUTRAL" } });
-    for (const raw of (payload && payload.results) || []) {
-      const hc = R.adaptHubspotContact(raw, payload.urlTemplate);
+    let hits;
+    if (pre) hits = pre.get(R.normEmail(p.email)) || [];
+    else {
+      const { payload } = await col.call("hubspot", "search_crm_objects", { objectType: "CONTACT", query: p.email, limit: 5,
+        properties: ["email", "lifecyclestage", "num_associated_deals"], chatInsights: { userIntent: "Check whether a contact is a client or has deals", satisfaction: "NEUTRAL" } });
+      hits = ((payload && payload.results) || []).map((raw) => ({ raw, urlTemplate: payload.urlTemplate }));
+    }
+    for (const { raw, urlTemplate } of hits) {
+      const hc = R.adaptHubspotContact(raw, urlTemplate);
       if (hc.email !== p.email) continue;
       if (hc.lifecycle === "customer") p.clientFlags = (p.clientFlags || []).concat({ reason: "HubSpot lifecycle stage is Customer", source: "HubSpot", link: hc.link });
       if (hc.numDeals > 0) {
@@ -773,6 +808,6 @@
 
   root.SH_COLLECT = {
     SERVERS, MANIFEST, FOLLOWUPS_MANIFEST, ALWAYS_UNAVAILABLE, OWN_DOMAINS, Collector, pool, SourceDown, BudgetHit, Stopped, blocks,
-    listSequences, sequenceContacts, apolloPerson, companySources, bulkEcho, bulkHubspot, bulkCalls, bulkCallsFromItems, bulkMessageFlags, bulkStageContacts, hubspotPerson, calendarIndex, removeOrStop, liveEnrollments, addToSequence, sequenceTasks, skipTask, completeTask, listUsers, sequenceDetail, CREDIT_TOOL_RE, APOLLO_ALLOWED, creditsSpent,
+    listSequences, sequenceContacts, apolloPerson, companySources, bulkEcho, bulkHubspot, bulkCalls, bulkCallsFromItems, bulkMessageFlags, bulkStageContacts, hubspotPerson, hubspotContactsByEmail, calendarIndex, removeOrStop, liveEnrollments, addToSequence, sequenceTasks, skipTask, completeTask, listUsers, sequenceDetail, CREDIT_TOOL_RE, APOLLO_ALLOWED, creditsSpent,
   };
 })(typeof window !== "undefined" ? window : globalThis);

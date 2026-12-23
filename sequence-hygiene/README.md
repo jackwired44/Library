@@ -197,8 +197,8 @@ sessions count too). The check is shaped around that:
 3. **People**: one Apollo call per person, returning their longest call plus a count of every outcome.
    Skipped for anyone with no activity on record. Each result is saved and reused until that person's
    Apollo activity changes. Older duplicate contact records are looked up only on lists of 150 or fewer.
-   HubSpot contact check alongside.
-4. **Companies**: Switchboard, Echo, HubSpot company and deals, Outlook mail and calendar, Teams chats, colleagues'
+   HubSpot contact check alongside (HubSpot contacts are read 100 to a search before the people phase; if that fails, one search per person).
+4. **Companies**: Switchboard, Echo, HubSpot company and deals, Outlook mail and calendar, Teams chats (one search per company domain; personal domains per person; Teams has its own lane of 2 apart from Outlook), colleagues'
    calls and stages (rule 18). Every deal (HubSpot, Switchboard, Apollo) is read one by one and shown as Open or
    Closed won / Closed lost with its date: the close date when closed, the date it opened when open (v57). HubSpot's
    expected close date on an open deal is never shown as a close. Buckets don't change on it; Jack decides.
