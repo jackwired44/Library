@@ -75,7 +75,7 @@
   const PACK_MIN = 2048;
   // Only the large lists: a check's people, call-sequence rosters, companies, statuses and calendar, plus
   // history and the shared caches. Prompts stay as they are: small, and saved on every keystroke.
-  const PACK_KINDS = new Set(["p", "c", "co", "o", "lv", "cal", "hist", "bulkc", "bulkf", "cc"]);
+  const PACK_KINDS = new Set(["p", "c", "co", "o", "lv", "cal", "hist", "bulkc", "bulkf", "cc", "dl"]);
   const CAN_PACK = typeof CompressionStream !== "undefined" && typeof DecompressionStream !== "undefined";
   async function gzip64(str) {
     const buf = new Uint8Array(await new Response(new Blob([str]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer());
@@ -200,6 +200,12 @@
   async function loadLive(runId, n) { return loadChunks("lv", runId, n); }
   const OUT_HERE = (st) => !!st && !["active", "paused"].includes(st);
 
+  // Closing or reloading the page mid-write would stop it partway: ask first.
+  window.addEventListener("beforeunload", (e) => {
+    if (!S.applying && !(S.skip && S.skip.running)) return;
+    e.preventDefault(); e.returnValue = "Sequence Control is still writing to Apollo.";
+  });
+
   // ---------- boot ----------
   async function boot() {
     render();
@@ -299,7 +305,7 @@
   // Keeps the tool's database small without losing anything: it compresses every saved check that isn't
   // compressed yet, and deletes leftover chunks nothing reads. It runs on load, after each check, and when a
   // save fails because storage is full. Deleting a whole check stays your call (Delete on Past checks).
-  const RUN_PREFIXES = ["p", "c", "co", "o", "lv", "cal"];
+  const RUN_PREFIXES = ["p", "c", "co", "o", "lv", "cal", "dl"];
   const runDocIds = (r) => [...RUN_PREFIXES.flatMap((pf) => Array.from({ length: (r.chunks || {})[pf] || 0 }, (_, i) => `${pf}__${r.id}__${i}`)), `seq__${r.id}`, `dec__${r.id}`];
   const docBytes = (d) => (d ? JSON.stringify(d).length : 0);
   function storageLog(t) { S.storage.log = S.storage.log.concat(`${new Date().toLocaleTimeString()}  ${t}`).slice(-40); }
@@ -464,8 +470,14 @@
 
   // ----- history: every write this tool makes, kept across checks -----
   const HIST_PER = 400, HIST_MAX = 6000;
-  async function loadHistory() {
-    if (S.history || S.demo || !S.store) { if (!S.history) S.history = []; return; }
+  // One load at a time: two writes finishing together share it, so neither overwrites the other's history.
+  let histLoading = null;
+  function loadHistory() {
+    if (S.history || S.demo || !S.store) { if (!S.history) S.history = []; return Promise.resolve(); }
+    if (!histLoading) histLoading = loadHistoryNow().finally(() => { histLoading = null; });
+    return histLoading;
+  }
+  async function loadHistoryNow() {
     let items = [];
     try { const m = await S.store.get("histmeta"); if (m && m.n) items = await loadList("hist", m.n); } catch { /* first visit */ }
     // Writes made before history existed live only in each check's own log; fold them in once.
@@ -473,16 +485,23 @@
     for (const r of S.runs || []) {
       try {
         const dec = await S.store.get(`dec__${r.id}`);
-        for (const l of (dec && dec.log) || []) {
+        for (const l of await loadDecLog(r.id, dec)) {
           const k = `${l.at}|${l.contactId}|${l.action}`;
           if (seen.has(k)) continue; seen.add(k);
-          items.push({ at: l.at, name: l.name, contactId: l.contactId, action: l.action, ok: l.ok, msg: l.msg || "", reason: l.reason || "", sequenceId: r.targetId, sequenceName: r.targetName, runId: r.id, via: "Apply" });
+          items.push({ at: l.at, name: l.name, contactId: l.contactId, action: l.action, ok: l.ok, msg: l.msg || "", reason: l.reason || "", sent: l.sent || "", sequenceId: r.targetId, sequenceName: r.targetName, runId: r.id, via: "Apply" });
         }
       } catch { /* skip that check */ }
     }
     S.history = items.sort((a, b) => (b.at || "").localeCompare(a.at || ""));
   }
-  async function recordHistory(entries) {
+  // History writes go one after another, so two runs finishing together can't save over each other.
+  let histQueue = Promise.resolve();
+  function recordHistory(entries) {
+    const run = histQueue.then(() => recordHistoryNow(entries));
+    histQueue = run.catch(() => {});
+    return run;
+  }
+  async function recordHistoryNow(entries) {
     if (!entries.length || S.demo || !S.store) return;
     const by = S.actor ? S.actor.name : "";
     entries = entries.map((e) => ({ ...e, by: e.by || by, viewer: S.uid || null }));
@@ -494,6 +513,21 @@
     catch (e) { S.toast = `Written to Apollo, but the history couldn't be saved: ${e.message}`; }
   }
   const guessProduct = C.guessProduct;
+  // Saves a growing write log to History as it goes, not only at the end. Calls overlap safely: entries
+  // logged while a save is in flight go out in the next one, so a reload loses at most the newest few.
+  function historyFlusher(log, start, toHist) {
+    let flushed = start, flushing = null;
+    const flush = () => {
+      if (flushing) return flushing;
+      flushing = (async () => {
+        while (flushed < log.length) { const fresh = log.slice(flushed); flushed = log.length; await recordHistory(fresh.map(toHist)); }
+      })().catch(() => {}).finally(() => { flushing = null; if (flushed < log.length) flush(); });
+      return flushing;
+    };
+    // Waits for everything logged so far to be saved.
+    flush.all = async () => { while (flushing || flushed < log.length) await flush(); };
+    return flush;
+  }
   // The product a sequence is aimed at: what you set for it, else a guess from its name.
   const productFor = (seq) => (seq && (S.cfg.seqProducts || {})[seq.id]) || (seq ? guessProduct(seq.name) : "");
   const PRODUCT_LABEL = { dynamics: "Dynamics 365", m365: "M365 / Azure", both: "Dynamics 365 + M365 / Azure" };
@@ -629,6 +663,7 @@
   }
   // background: start without replacing the check on screen (the next sequence checks while you review).
   async function startRunInner(seq, nr = S.newRun, background = false) {
+    if (S.applying && !background) { S.toast = WRITING_WAIT; render(); return; }
     if (!(await S.store.lease(`start__${seq.id}`, TAB_ID, 15000))) { S.toast = "A check of this sequence is starting in another tab or window."; return; }
     await refreshRuns();
     if (S.runs.some((r) => r.targetId === seq.id && liveElsewhere(r))) { S.toast = "A check of this sequence is already running in another tab or window."; render(); return; }
@@ -680,7 +715,7 @@
     for (const it of coItems) if (it) companyFound[it.id] = it.found;
     const entry = {
       data: { meta, sequences: (seqDoc && seqDoc.sequences) || S.sequences || {}, people, colleagues, companyFound, alreadyOut, live: liveItems.length ? Object.fromEntries(liveItems) : null },
-      decisions: (dec && dec.decisions) || {}, actionLog: (dec && dec.log) || [],
+      decisions: (dec && dec.decisions) || {}, actionLog: await loadDecLog(id, dec),
     };
     // Only finished checks are kept: a running one changes underneath.
     if (meta.status === "done") { RUN_CACHE.set(id, entry); trimRunCache(); }
@@ -692,8 +727,11 @@
     const ids = S.runs.filter((r) => r.groupId === meta.groupId && r.id !== meta.id && r.status === "done" && !RUN_CACHE.has(r.id)).map((r) => r.id);
     (async () => { for (const id of ids) { try { await loadRun(id); } catch { /* opened normally later */ } } })();
   }
+  const WRITING_WAIT = "Writing to Apollo for this check. Open another check once it finishes.";
   async function openRun(id) {
     if (S.data && S.data.meta && S.data.meta.id === id && S.view === "review" && S.result) return;
+    // A write in progress records into the open check: it stays open until the write ends.
+    if (S.applying && !(S.data && S.data.meta && S.data.meta.id === id)) { S.toast = WRITING_WAIT; render(); return; }
     cacheCurrent();
     // The check running right now is opened as the live object the pipeline is filling in.
     const live = S.runningData && S.runningData.meta.id === id ? RUN_CACHE.get(id) || { data: S.runningData, decisions: {}, actionLog: [] } : null;
@@ -1169,24 +1207,27 @@
   // READ ONLY, 0 credits: one contacts search per 100 people.
   async function checkLive() {
     if (!S.data || S.live) return;
-    const meta = S.data.meta;
+    // Bound to the check it started in, in case another check is opened while it reads.
+    const data = S.data, meta = data.meta;
     if (S.demo) { S.toast = "This is example data. Live status reads your real Apollo account."; render(); return; }
-    const ids = S.data.people.flatMap((p) => (p.apolloIds && p.apolloIds.length ? p.apolloIds : [p.apolloId]));
+    const ids = data.people.flatMap((p) => (p.apolloIds && p.apolloIds.length ? p.apolloIds : [p.apolloId]));
     S.live = `Reading ${plural(ids.length, "contact")} from Apollo…`; render();
     const col = new C.Collector({ mcp: S.mcp, store: S.store, cfg: S.cfg });
     try {
       await col.loadBudget();
       const map = await C.liveEnrollments(col, ids, (n, t) => { S.live = `Read ${n} of ${t} from Apollo…`; const el = $("#live-prog"); if (el) el.textContent = S.live; });
       await col.saveBudget();
-      S.data.live = map;
+      data.live = map;
       meta.liveAt = new Date().toISOString();
       meta.chunks = meta.chunks || {};
       meta.chunks.lv = await saveLive(meta.id, Object.entries(map));
       await S.store.set(`run__${meta.id}`, meta);
       await refreshRuns();
-      evaluate();
-      const out = S.result.people.filter((p) => OUT_HERE(p.targetStatus)).length;
-      S.toast = `Live from Apollo: ${peopleN(S.result.people.length - out)} still active or paused here, ${peopleN(out)} already finished or out.`;
+      if (S.data === data) {
+        evaluate();
+        const out = S.result.people.filter((p) => OUT_HERE(p.targetStatus)).length;
+        S.toast = `Live from Apollo: ${peopleN(S.result.people.length - out)} still active or paused here, ${peopleN(out)} already finished or out.`;
+      } else S.toast = `Live status saved for “${meta.targetName}”.`;
     } catch (e) {
       S.toast = e instanceof C.BudgetHit ? `Apollo's hourly limit is used up. Try again after ${new Date(e.resumeAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.` : `Couldn't read live status: ${e.message || e}`;
     }
@@ -1198,10 +1239,31 @@
     return cid.slice(2) === p.companyKey && (R.isFree(p.domain, S.cfg) || !p.domain);
   }
   function defaultAction(p) { return p.bucket === "REMOVE" || p.bucket === "CONFLICTS" ? "remove" : p.bucket === "KEEP" ? "keep" : "skip"; }
-  async function saveDecisions() {
-    if (!S.data || S.demo) return;
-    try { await S.store.set(`dec__${S.data.meta.id}`, { kind: "dec", decisions: S.decisions, log: S.actionLog.slice(-2000) }); }
-    catch (e) { S.toast = `Couldn't save your choices: ${e.message}`; render(); }
+  // The check a write belongs to, fixed when the write starts. Opening another check meanwhile can't move its results.
+  function writeCtx() { return { id: S.data.meta.id, meta: S.data.meta, data: S.data, decisions: S.decisions, log: S.actionLog, people: S.result ? S.result.people : [] }; }
+  const openCtx = () => (S.data && S.data.meta ? { id: S.data.meta.id, meta: S.data.meta, decisions: S.decisions, log: S.actionLog } : null);
+  // The written log says who was finished, so every write that went through is kept. Past LOG_INLINE entries
+  // the oldest failures go first, and the log is saved in parts of LOG_PER (dl__<run>__<i>) beside the choices.
+  const LOG_INLINE = 2000, LOG_PER = 500, LOG_FAILED_KEEP = 500;
+  function keepLog(log) {
+    if (log.length <= LOG_INLINE) return log;
+    let drop = log.filter((l) => !l.ok).length - LOG_FAILED_KEEP;
+    return drop > 0 ? log.filter((l) => l.ok || drop-- <= 0) : log;
+  }
+  async function loadDecLog(id, dec) {
+    if (dec && dec.logN) return loadChunks("dl", id, dec.logN);
+    return (dec && dec.log) || [];
+  }
+  async function saveDecisions(ctx = openCtx()) {
+    if (!ctx || S.demo) return;
+    try {
+      const log = keepLog(ctx.log);
+      const n = log.length > LOG_INLINE ? Math.ceil(log.length / LOG_PER) : 0;
+      for (let i = 0; i < n; i++) await S.store.set(`dl__${ctx.id}__${i}`, { kind: "dl", items: log.slice(i * LOG_PER, (i + 1) * LOG_PER) });
+      await S.store.set(`dec__${ctx.id}`, { kind: "dec", decisions: ctx.decisions, log: n ? [] : log, logN: n });
+      const chunks = ctx.meta.chunks = ctx.meta.chunks || {}, had = chunks.dl || 0;
+      if (had !== n) { chunks.dl = n; await S.store.set(`run__${ctx.id}`, ctx.meta); if (had > n) await trimTail(`dl__${ctx.id}`, n); }
+    } catch (e) { S.toast = `Couldn't save your choices: ${e.message}`; render(); }
   }
 
   // ---------- filtering ----------
@@ -1316,15 +1378,15 @@
   const otherLabel = (x) => `${x.mode === "remove" ? "removed from" : "finished in"} ${seqName(x.sequenceId)}`;
   const modeWord = (m) => (m === "remove" ? "Remove" : "Finish");
   // Removed from the checked sequence, and not re-added since.
-  function isRemoved(uid) {
-    const last = S.actionLog.filter((l) => l.ok && l.uid === uid && (l.action.startsWith("removed (") || l.action === "re-added")).pop();
+  function isRemoved(uid, log = S.actionLog) {
+    const last = log.filter((l) => l.ok && l.uid === uid && (l.action.startsWith("removed (") || l.action === "re-added")).pop();
     return !!last && last.action.startsWith("removed (");
   }
   // Out of the checked sequence: Apollo shows them finished/removed (live status), or this tool finished or removed them.
   // They leave the four buckets and stay in the "Finished or out" list.
   // The latest write from here wins: brought back (re-added) means in, whatever Apollo said at the check.
-  function broughtBack(uid) {
-    const last = S.actionLog.filter((l) => l.ok && l.uid === uid && (l.action.startsWith("removed (") || l.action === "re-added")).pop();
+  function broughtBack(uid, log = S.actionLog) {
+    const last = log.filter((l) => l.ok && l.uid === uid && (l.action.startsWith("removed (") || l.action === "re-added")).pop();
     return !!last && last.action === "re-added";
   }
   const isOut = (p) => !broughtBack(p.uid) && (OUT_HERE(p.targetStatus) || isRemoved(p.uid));
@@ -1361,91 +1423,128 @@
     S.applying.done += n;
     const el = $("#apply-run"); if (el) el.textContent = `${S.applying.label} ${Math.min(S.applying.done, S.applying.total)} of ${S.applying.total}…`;
   }
+  const DEFAULT_FINISH_REASON = "Sequence Control: contact already made or blocked";
+  const batchesOf = (arr, n) => { const out = []; for (let i = 0; i < arr.length; i += n) out.push(arr.slice(i, i + n)); return out; };
+  // Splits items into groups that share one Apollo call, keeping first-seen order.
+  const groupBy = (items, keyOf) => { const m = new Map(); for (const it of items) { const k = keyOf(it); if (!m.has(k)) m.set(k, []); m.get(k).push(it); } return [...m.entries()]; };
   async function execute(kind) {
     if (S.demo) { S.toast = "This is example data. Nothing was written."; S.confirm = null; render(); return; }
-    const meta = S.data.meta, pl = plan();
+    if (S.applying) return;
+    const ctx = writeCtx(), meta = ctx.meta, log = ctx.log, people = ctx.people, pl = plan();
+    // Deleting an enrollment always needs the tick on the confirm screen.
+    const deleting = (kind === "removeHere" ? pl.removeHere : kind === "finishElsewhere" ? pl.finishElsewhere : []).some((x) => x.mode === "remove");
+    if (deleting && !S.confirmAck) { render(); return; }
     const col = new C.Collector({ mcp: S.mcp, store: S.store, cfg: S.cfg });
     const total = { removeHere: pl.removeHere.length, finishElsewhere: pl.finishElsewhere.length, moveTo: pl.moveTo.length }[kind] || 0;
     const label = { removeHere: "Taking out", finishElsewhere: "Updating", moveTo: "Moving" }[kind] || "Working";
-    S.applying = { kind, done: 0, total, label }; S.confirm = null; render();
-    const logStart = S.actionLog.length;
+    S.applying = { kind, done: 0, total, label, runId: ctx.id }; S.confirm = null; S.confirmAck = false; render();
+    const logStart = log.length;
     const typed = S.applyReason.trim(); S.applyReason = "";
     const why = (it) => typed || it.note || it.reason || "";
-    const record = (items, action, ok, msg, extra = {}) => { for (const it of items) S.actionLog.push({ at: new Date().toISOString(), uid: it.uid, name: it.name, company: it.company, email: it.email, contactId: it.contactId, action, ok, msg, reason: why(it), ...extra }); };
-    const batches = (arr, n) => { const out = []; for (let i = 0; i < arr.length; i += n) out.push(arr.slice(i, i + n)); return out; };
+    // What Apollo gets as the finish reason. Batches share one reason, so Apollo and History always match.
+    const sentFor = (it, mode) => (mode !== "stop" ? "" : kind === "removeHere" ? typed || it.note || DEFAULT_FINISH_REASON : typed || it.reason || "Sequence Control");
+    const personOf = (uid) => people.find((x) => x.uid === uid);
+    const record = (items, action, ok, msg, extra = {}) => { for (const it of items) log.push({ at: new Date().toISOString(), uid: it.uid, name: it.name, company: it.company, email: it.email, contactId: it.contactId, action, ok, msg, reason: why(it), ...(typeof extra === "function" ? extra(it) : extra) }); };
+    const flush = historyFlusher(log, logStart, (l) => ({ at: l.at, name: l.name, company: l.company || "", email: l.email || "", contactId: l.contactId, action: l.action, ok: l.ok, msg: l.msg || "", reason: l.reason || "", sent: l.sent || "",
+      sequenceId: meta.targetId, sequenceName: meta.targetName, runId: meta.id, via: "Apply" }));
+    // After every batch: who was written is saved with the check and in History, so a reload can't lose it.
+    const persist = async () => { await saveDecisions(ctx); await flush.all(); };
     try {
       if (kind === "removeHere") {
         for (const mode of ["remove", "stop"]) {
-          for (const b of batches(pl.removeHere.filter((x) => x.mode === mode), 50)) {
-            try { await C.removeOrStop(col, b.map((x) => x.contactId), meta.targetId, mode, typed || "Sequence Control: contact already made or blocked"); record(b, `removed (${mode})`, true, ""); }
-            catch (e) { record(b, `removed (${mode})`, false, e.message); }
-            applyProgress(b.length);
+          for (const [sent, group] of groupBy(pl.removeHere.filter((x) => x.mode === mode), (x) => sentFor(x, mode))) {
+            for (const b of batchesOf(group, 50)) {
+              const extra = (it) => ({ mailbox: (personOf(it.uid) || {}).targetMailbox || null, sent });
+              try { await C.removeOrStop(col, b.map((x) => x.contactId), meta.targetId, mode, sent); record(b, `removed (${mode})`, true, "", extra); }
+              catch (e) { record(b, `removed (${mode})`, false, e.message, extra); }
+              applyProgress(b.length);
+              await persist();
+            }
           }
         }
-        for (const it of pl.removeHere) { const p = S.result.people.find((x) => x.uid === it.uid); const lg = S.actionLog.filter((l) => l.uid === it.uid && l.action.startsWith("removed (")).pop(); if (lg && p) lg.mailbox = p.targetMailbox; }
       }
       if (kind === "finishElsewhere") {
-        const groups = {};
-        for (const it of pl.finishElsewhere) (groups[`${it.sequenceId}|${it.mode}`] = groups[`${it.sequenceId}|${it.mode}`] || []).push(it);
-        for (const [k, items] of Object.entries(groups)) {
-          const [sid, mode] = k.split("|");
-          for (const b of batches(items, 50)) {
-            try { await C.removeOrStop(col, b.map((x) => x.contactId), sid, mode, typed || b[0].reason); record(b, otherLabel(b[0]), true, ""); }
-            catch (e) { record(b, otherLabel(b[0]), false, e.message); }
+        for (const [, items] of groupBy(pl.finishElsewhere, (it) => `${it.sequenceId}|${it.mode}|${sentFor(it, it.mode)}`)) {
+          const sid = items[0].sequenceId, mode = items[0].mode, sent = sentFor(items[0], mode);
+          for (const b of batchesOf(items, 50)) {
+            try { await C.removeOrStop(col, b.map((x) => x.contactId), sid, mode, sent); record(b, otherLabel(b[0]), true, "", { sent }); }
+            catch (e) { record(b, otherLabel(b[0]), false, e.message, { sent }); }
             applyProgress(b.length);
+            await persist();
           }
         }
       }
       if (kind === "moveTo") {
-        const removedOk = new Set(S.actionLog.filter((l) => l.ok && l.action.startsWith("removed (")).map((l) => l.uid));
-        const groups = {};
+        // Out of this sequence already: finished or removed by this tool (and not brought back since), or out in Apollo.
+        const outHere = (it) => { const p = personOf(it.uid); return isRemoved(it.uid, log) || (!!p && OUT_HERE(p.targetStatus) && !broughtBack(it.uid, log)); };
+        const ready = [];
         for (const it of pl.moveTo) {
-          if (!removedOk.has(it.uid)) { record([it], "move", false, "Not moved: remove them from this sequence first (step 1)"); continue; }
+          if (!outHere(it)) { record([it], "move", false, "Not moved: remove them from this sequence first (step 1)"); continue; }
           if (!it.mailbox || !it.sequenceId) { record([it], "move", false, "No sending mailbox on record for this contact"); continue; }
-          (groups[`${it.sequenceId}|${it.mailbox}`] = groups[`${it.sequenceId}|${it.mailbox}`] || []).push(it);
+          ready.push(it);
         }
-        for (const [k, items] of Object.entries(groups)) {
-          const [sid, mailbox] = k.split("|");
-          for (const b of batches(items, 50)) {
+        for (const [, items] of groupBy(ready, (it) => `${it.sequenceId}|${it.mailbox}`)) {
+          const sid = items[0].sequenceId, mailbox = items[0].mailbox;
+          for (const b of batchesOf(items, 50)) {
             try {
               const res = await C.addToSequence(col, b.map((x) => x.contactId), sid, mailbox, "active");
-              const skipped = new Set(((res.payload || {}).skipped_contact_ids) || []);
-              for (const it of b) record([it], `moved to ${seqName(sid)}`, !skipped.has(it.contactId), skipped.has(it.contactId) ? "Apollo skipped this contact (opt-out or enrollment rule)" : "");
+              const skipped = R.skippedContacts((res && res.payload) || {});
+              for (const it of b) record([it], `moved to ${seqName(sid)}`, !skipped.has(it.contactId), skipped.has(it.contactId) ? `Apollo skipped this contact: ${skipped.get(it.contactId)}` : "");
             } catch (e) { record(b, `moved to ${seqName(sid)}`, false, e.message); }
             applyProgress(b.length);
+            await persist();
           }
         }
       }
     } finally {
-      const fresh = S.actionLog.slice(logStart);
-      // Save the choices and the written log first: they hold who was finished, which a reload must not lose.
-      await saveDecisions();
-      await recordHistory(fresh.map((l) => ({ at: l.at, name: l.name, company: l.company || "", email: l.email || "", contactId: l.contactId, action: l.action, ok: l.ok, msg: l.msg || "", reason: l.reason || "",
-        sequenceId: meta.targetId, sequenceName: meta.targetName, runId: meta.id, via: "Apply" })));
+      await persist();
+      const fresh = log.slice(logStart);
       if (fresh.some((l) => l.ok)) S.lastApply = { at: new Date().toISOString(), runId: meta.id, name: meta.targetName };
       const okN = new Set(fresh.filter((l) => l.ok).map((l) => l.uid)).size, badN = new Set(fresh.filter((l) => !l.ok).map((l) => l.uid)).size;
       S.toast = `${{ removeHere: "Taken out", finishElsewhere: "Other sequences updated", moveTo: "Moved" }[kind] || "Done"}: ${peopleN(okN)}${badN ? ` · ${badN} failed (see below)` : ""}.`;
-      S.applying = false; await saveDecisions(); render();
+      S.applying = false; render();
     }
   }
+  // The latest removal of each person still out of the checked sequence: one row per person.
+  function reAddable(log = S.actionLog) {
+    const last = new Map();
+    for (const l of log) if (l.ok && l.action.startsWith("removed (")) last.set(l.uid, l);
+    return [...last.values()].filter((l) => isRemoved(l.uid, log));
+  }
   async function reAdd(uids) {
-    const meta = S.data.meta;
+    if (S.demo) { S.toast = "This is example data. Nothing was written."; S.confirm = null; render(); return; }
+    if (S.applying) return;
+    const ctx = writeCtx(), meta = ctx.meta, log = ctx.log;
     const col = new C.Collector({ mcp: S.mcp, store: S.store, cfg: S.cfg });
-    const statuses = S.result.people.map((p) => p.targetStatus).filter(Boolean);
+    const statuses = ctx.people.map((p) => p.targetStatus).filter(Boolean);
     const status = statuses.filter((s) => s === "active").length >= statuses.length / 2 ? "active" : "paused";
-    const logs = S.actionLog.filter((l) => l.ok && l.action.startsWith("removed (") && uids.includes(l.uid));
-    const groups = {};
-    for (const l of logs) (groups[l.mailbox || ""] = groups[l.mailbox || ""] || []).push(l);
-    S.applying = { kind: "reAdd", done: 0, total: logs.length, label: "Re-adding" }; S.confirm = null; render();
-    const push = (l, ok, msg) => S.actionLog.push({ at: new Date().toISOString(), uid: l.uid, name: l.name, contactId: l.contactId, action: "re-added", ok, msg });
-    for (const [mailbox, items] of Object.entries(groups)) {
-      if (!mailbox) { items.forEach((l) => push(l, false, "No original mailbox on record")); continue; }
-      try { await C.addToSequence(col, items.map((l) => l.contactId), meta.targetId, mailbox, status); items.forEach((l) => push(l, true, `Back in at step 1 (${status})`)); }
-      catch (e) { items.forEach((l) => push(l, false, e.message)); }
-      applyProgress(items.length);
+    const want = new Set(uids);
+    const logs = reAddable(log).filter((l) => want.has(l.uid));
+    S.applying = { kind: "reAdd", done: 0, total: logs.length, label: "Re-adding", runId: ctx.id }; S.confirm = null; render();
+    const logStart = log.length;
+    const push = (l, ok, msg) => log.push({ at: new Date().toISOString(), uid: l.uid, name: l.name, company: l.company || "", email: l.email || "", contactId: l.contactId, mailbox: l.mailbox || null, action: "re-added", ok, msg, reason: "Re-added after removal" });
+    const flush = historyFlusher(log, logStart, (l) => ({ at: l.at, name: l.name, company: l.company, email: l.email, contactId: l.contactId, action: "re-added", ok: l.ok, msg: l.msg || "", reason: l.reason, sequenceId: meta.targetId, sequenceName: meta.targetName, runId: meta.id, via: "Apply" }));
+    const persist = async () => { await saveDecisions(ctx); await flush.all(); };
+    try {
+      for (const [mailbox, items] of groupBy(logs, (l) => l.mailbox || "")) {
+        if (!mailbox) { items.forEach((l) => push(l, false, "No original mailbox on record")); continue; }
+        for (const b of batchesOf(items, 50)) {
+          try {
+            const res = await C.addToSequence(col, b.map((l) => l.contactId), meta.targetId, mailbox, status);
+            // Apollo can skip someone (opt-out, an enrollment rule): they stay out, and the log says why.
+            const skipped = R.skippedContacts((res && res.payload) || {});
+            for (const l of b) skipped.has(l.contactId) ? push(l, false, `Apollo didn't add them: ${skipped.get(l.contactId)}`) : push(l, true, `Back in at step 1 (${status})`);
+          } catch (e) { b.forEach((l) => push(l, false, e.message)); }
+          applyProgress(b.length);
+          await persist();
+        }
+      }
+    } finally {
+      await persist();
+      const fresh = log.slice(logStart), okN = fresh.filter((l) => l.ok).length;
+      S.toast = `Re-added: ${peopleN(okN)}${fresh.length - okN ? ` · ${fresh.length - okN} not added (see below)` : ""}.`;
+      S.applying = false; render();
     }
-    await recordHistory(S.actionLog.filter((l) => l.action === "re-added" && uids.includes(l.uid)).slice(-uids.length).map((l) => ({ at: l.at, name: l.name, contactId: l.contactId, action: "re-added", ok: l.ok, msg: l.msg || "", reason: "Re-added after removal", sequenceId: meta.targetId, sequenceName: meta.targetName, runId: meta.id, via: "Apply" })));
-    S.applying = false; await saveDecisions(); render();
   }
 
   // Bring people back into the checked sequence as active: anyone finished or taken out, by this tool or in Apollo.
@@ -1526,7 +1625,10 @@
   const uniqueBy = (arr, k) => { const seen = new Set(); return arr.filter((x) => (seen.has(x[k]) ? false : (seen.add(x[k]), true))); };
   async function runSkip(kind) {
     const sk = S.skip, items = skipSelected();
-    S.confirm = null;
+    if (sk.running) return;
+    // Deleting enrollments always needs the tick on the confirm screen.
+    if (kind === "skipRemove" && sk.mode === "remove" && !S.confirmAck) { render(); return; }
+    S.confirm = null; S.confirmAck = false;
     if (!items.length) { render(); return; }
     if (S.demo) { S.toast = "This is example data. Nothing was written."; render(); return; }
     const seq = (S.sequences || {})[sk.seqId] || { name: sk.seqId };
@@ -1534,7 +1636,9 @@
     const rules = skipRules();
     const reasonFor = (it) => sk.note.trim() || ((rules && rules.by.get(it.contactId)) || {}).reason || (kind === "skipRemove" ? "Removed from Sequence Control" : "");
     const logStart = sk.log.length;
-    const log = (it, action, ok, msg) => sk.log.push({ at: new Date().toISOString(), name: it.name, contactId: it.contactId, step: it.step, typeLabel: it.typeLabel, action, ok, msg: msg || "", reason: reasonFor(it) });
+    // Each write goes to History as it lands, not only when the whole run ends.
+    const flush = historyFlusher(sk.log, logStart, (l) => ({ at: l.at, name: l.name, contactId: l.contactId, action: l.action, ok: l.ok, msg: l.msg, reason: l.reason, step: l.step, sequenceId: sk.seqId, sequenceName: seq.name, via: "Skip steps" }));
+    const log = (it, action, ok, msg) => { sk.log.push({ at: new Date().toISOString(), name: it.name, contactId: it.contactId, step: it.step, typeLabel: it.typeLabel, action, ok, msg: msg || "", reason: reasonFor(it) }); flush(); };
     const doneIds = new Set();
     await col.loadBudget();
     const taskWrite = kind === "skipTasks" || kind === "completeTasks";
@@ -1557,9 +1661,11 @@
       };
       await Promise.all([worker(), worker(), worker()]);
     } else if (kind === "skipRemove") {
-      const people = uniqueBy(items, "contactId").filter((x) => x.contactId);
+      const people = uniqueBy(items.filter((x) => x.contactId), "contactId");
       const mode = sk.mode === "remove" ? "remove" : "stop";
       sk.running = { kind, done: 0, total: people.length, stop: false }; render();
+      // A task with no Apollo contact can't be taken out: say so for each one rather than dropping it.
+      for (const it of items.filter((x) => !x.contactId)) log(it, "Remove from sequence", false, "No Apollo contact on this task");
       for (let b = 0; b < people.length; b += 50) {
         const batch = people.slice(b, b + 50);
         try {
@@ -1585,7 +1691,7 @@
       }
     }
     await col.saveBudget().catch(() => {});
-    await recordHistory(sk.log.slice(logStart).map((l) => ({ at: l.at, name: l.name, contactId: l.contactId, action: l.action, ok: l.ok, msg: l.msg, reason: l.reason, step: l.step, sequenceId: sk.seqId, sequenceName: seq.name, via: "Skip steps" })));
+    await flush.all();
     sk.loaded.handled = (sk.loaded.handled || 0) + sk.loaded.tasks.filter((t) => doneIds.has(t.id)).length;
     sk.loaded.tasks = sk.loaded.tasks.filter((t) => !doneIds.has(t.id));
     for (const id of doneIds) sk.sel.delete(id);
@@ -2402,9 +2508,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
     const pl = plan(), meta = S.data.meta;
     const moveBySeq = {};
     for (const m of pl.moveTo) (moveBySeq[m.sequenceId] = moveBySeq[m.sequenceId] || []).push(m);
-    const removedOk = S.actionLog.filter((l) => l.ok && l.action.startsWith("removed ("));
-    const reAdded = new Set(S.actionLog.filter((l) => l.ok && l.action === "re-added").map((l) => l.uid));
-    const canReAdd = removedOk.filter((l) => !reAdded.has(l.uid));
+    const canReAdd = reAddable();
     const modeTag = (x) => (x.mode ? (x.mode === "remove" ? ` <span class="tag bad">Remove</span>` : ` <span class="tag">Finish</span>`) : "");
     const names = (items) => `<details class="names-wrap"><summary>Show ${plural(items.length, "contact")}</summary><ul class="names">${items.map((x) => `<li><span class="avatar sm">${esc(initials(x.name))}</span><div>${esc(x.name)}${modeTag(x)}<div class="sub">${esc(x.company)} · ${esc(x.email)}${x.sequenceId && x.mode ? ` · ${esc(seqName(x.sequenceId))}` : ""}${x.note ? ` · “${esc(x.note)}”` : ""}</div></div></li>`).join("")}</ul></details>`;
     const split = (items) => { const f = items.filter((x) => x.mode !== "remove").length, r = items.length - f; return [f ? `${f} finish (history kept)` : "", r ? `${r} remove (enrollment deleted)` : ""].filter(Boolean).join(" · "); };
@@ -2442,7 +2546,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
       <ul class="names scroll">${items.map((x) => `<li><span class="avatar sm">${esc(initials(x.name))}</span><div>${esc(x.name)}<div class="sub">${esc(x.company || "")} · ${esc(x.email || "")}${x.extra ? ` → ${esc(x.extra)}` : ""}</div>${x.note || x.reason ? `<div class="sub why-line">Why: ${esc(x.note || x.reason)}</div>` : ""}</div></li>`).join("")}</ul>
       ${removing ? `<label class="inline ack"><input type="checkbox" data-act="confirm-ack" ${S.confirmAck ? "checked" : ""}> I understand ${plural(removing, "enrollment")} will be <strong>deleted</strong> in Apollo, history included, and can't be undone.</label>` : ""}
       ${bringing ? `<label class="inline ack"><input type="checkbox" data-act="confirm-ack" ${S.confirmAck ? "checked" : ""}> I understand they go back in as <strong>active at step 1</strong>, from their original mailbox, and the sequence will contact them again.</label>` : ""}
-      ${k === "removeHere" || k === "finishElsewhere" ? `<label class="field"><span>Reason (optional, saved to History and sent to Apollo as the finish reason)</span><input class="input" type="text" data-act="apply-reason" value="${esc(S.applyReason)}" maxlength="200" placeholder="Leave blank to keep each person's own reason above"></label>` : ""}
+      ${k === "removeHere" || k === "finishElsewhere" ? `<label class="field"><span>Reason (optional). Typed here, it goes to Apollo as the finish reason for everyone and to History.</span><input class="input" type="text" data-act="apply-reason" value="${esc(S.applyReason)}" maxlength="200" placeholder="Blank: each person's note goes to Apollo, or a general note if they have none"></label>` : ""}
       <div class="card-foot"><button class="btn ghost" data-act="cancel-confirm">Cancel</button><button class="btn danger" data-act="do-confirm" ${(removing || bringing) && (!S.confirmAck || !items.length) ? "disabled" : ""}>${esc(verb)}</button></div></div>`;
   }
 
@@ -2509,16 +2613,19 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
   function skipConfirm() {
     const sk = S.skip, k = S.confirm, items = skipSelected();
     const seq = (S.sequences || {})[sk.seqId] || { name: "" };
-    const people = uniqueBy(items, "contactId");
+    const people = uniqueBy(items.filter((x) => x.contactId), "contactId"), noContact = items.filter((x) => !x.contactId).length;
     const completing = k === "completeTasks";
     const skipping = k === "skipTasks" || completing;
+    const removing = !skipping && sk.mode === "remove";
     const list = skipping ? items : people;
     const title = completing ? `Complete ${plural(items.length, "task")} in “${seq.name}”` : skipping ? `Skip ${plural(items.length, "task")} in “${seq.name}”` : `Take ${peopleN(people.length)} out of “${seq.name}”`;
     const what = completing ? "Only do this for steps you have really done. Each task is marked done and the person moves to the next step, and if that step is an automatic email Apollo can send it right away. Apollo can't reopen a completed task." : skipping ? "Each person moves past that step. Apollo can't reopen a skipped task." : sk.mode === "remove" ? "Apollo deletes their enrollment here, history included, and it can't be undone. Their open tasks here go too." : "Apollo finishes them here: their remaining steps stop and their history stays. Their open tasks here go too.";
     return `<div class="scrim" data-act="cancel-confirm"></div><div class="confirm" role="alertdialog" aria-modal="true" aria-label="${esc(title)}"><div class="confirm-ic">${icon("alert")}</div><h2>${esc(title)}</h2><p>This writes to your live Apollo account. ${esc(what)} Everyone affected:</p>
       <ul class="names scroll">${list.map((x) => `<li><span class="avatar sm">${esc(initials(x.name))}</span><div>${esc(x.name)}<div class="sub">${skipping ? `Step ${esc(x.step ?? "?")} · ${esc(x.typeLabel)} · due ${esc(fmtDate(x.dueDate))}` : esc(`${items.filter((t) => t.contactId === x.contactId).length} picked task(s)`)}</div></div></li>`).join("")}</ul>
       ${sk.note.trim() ? `<p class="muted">Note: “${esc(sk.note.trim())}”</p>` : ""}
-      <div class="card-foot"><button class="btn ghost" data-act="cancel-confirm">Cancel</button><button class="btn danger" data-act="do-confirm">${completing ? "Complete them" : skipping ? "Skip them" : sk.mode === "remove" ? "Remove them" : "Finish them"}</button></div></div>`;
+      ${!skipping && noContact ? `<p class="muted">${plural(noContact, "picked task")} with no Apollo contact ${noContact === 1 ? "is" : "are"} left as is.</p>` : ""}
+      ${removing ? `<label class="inline ack"><input type="checkbox" data-act="confirm-ack" ${S.confirmAck ? "checked" : ""}> I understand ${plural(people.length, "enrollment")} will be <strong>deleted</strong> in Apollo, history included, and can't be undone.</label>` : ""}
+      <div class="card-foot"><button class="btn ghost" data-act="cancel-confirm">Cancel</button><button class="btn danger" data-act="do-confirm" ${(removing && !S.confirmAck) || (!skipping && !people.length) ? "disabled" : ""}>${completing ? "Complete them" : skipping ? "Skip them" : sk.mode === "remove" ? "Remove them" : "Finish them"}</button></div></div>`;
   }
 
   // ----- History -----
@@ -2540,7 +2647,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
       <section class="card"><div class="card-head"><div><h2>Removed and other changes</h2><p class="muted">Everything this tool wrote to Apollo, with the reason recorded at the time.</p></div></div>
         <div class="row-gap hist-filters"><input id="hist-q" class="input" type="search" data-act="hist-q" value="${esc(S.historyQ)}" placeholder="Search name, company, email or reason" aria-label="Search history">
           <select class="input" data-act="hist-seq" aria-label="Sequence"><option value="">All sequences</option>${seqOpts.map(([id, n]) => `<option value="${esc(id)}" ${S.historySeq === id ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></div>
-        ${rows.length ? `<div class="table-wrap"><table class="mini hist-table"><thead><tr><th>When</th><th>Person</th><th>Sequence</th><th>What happened</th><th>Why</th><th>By</th><th>Result</th></tr></thead><tbody>${rows.slice(0, 1000).map((h) => `<tr><td class="nowrap">${esc(new Date(h.at).toLocaleString([], { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" }))}</td><td><strong>${esc(h.name || "")}</strong>${h.company ? `<div class="sub">${esc(h.company)}</div>` : ""}</td><td>${esc(h.sequenceName || "")}${h.step != null ? `<div class="sub">Step ${esc(h.step)}</div>` : ""}</td><td>${esc(actionLabel(h.action))}<div class="sub">${esc(h.via || "")}</div></td><td class="why">${h.reason ? esc(h.reason) : `<span class="muted">No reason recorded</span>`}</td><td>${esc(h.by || "—")}</td><td>${h.ok ? `<span class="tag ok">Done</span>` : `<span class="tag bad">Failed</span> ${esc(h.msg || "")}`}</td></tr>`).join("")}</tbody></table></div>${rows.length > 1000 ? `<p class="muted">Showing the newest 1,000. Search to narrow it.</p>` : ""}` : `<p class="muted">${S.history.length ? "Nothing matches." : "Nothing has been written to Apollo from this tool yet."}</p>`}</section>`;
+        ${rows.length ? `<div class="table-wrap"><table class="mini hist-table"><thead><tr><th>When</th><th>Person</th><th>Sequence</th><th>What happened</th><th>Why</th><th>By</th><th>Result</th></tr></thead><tbody>${rows.slice(0, 1000).map((h) => `<tr><td class="nowrap">${esc(new Date(h.at).toLocaleString([], { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" }))}</td><td><strong>${esc(h.name || "")}</strong>${h.company ? `<div class="sub">${esc(h.company)}</div>` : ""}</td><td>${esc(h.sequenceName || "")}${h.step != null ? `<div class="sub">Step ${esc(h.step)}</div>` : ""}</td><td>${esc(actionLabel(h.action))}<div class="sub">${esc(h.via || "")}</div></td><td class="why">${h.reason ? esc(h.reason) : `<span class="muted">No reason recorded</span>`}${h.sent && h.sent !== h.reason ? `<div class="sub">Sent to Apollo: ${esc(h.sent)}</div>` : ""}</td><td>${esc(h.by || "—")}</td><td>${h.ok ? `<span class="tag ok">Done</span>` : `<span class="tag bad">Failed</span> ${esc(h.msg || "")}`}</td></tr>`).join("")}</tbody></table></div>${rows.length > 1000 ? `<p class="muted">Showing the newest 1,000. Search to narrow it.</p>` : ""}` : `<p class="muted">${S.history.length ? "Nothing matches." : "Nothing has been written to Apollo from this tool yet."}</p>`}</section>`;
   }
 
   // ----- Prompts: read from Apollo, never written back -----
@@ -3977,7 +4084,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
     ["v37", "Dec 8, 2026", ["Generator: How it closes is a choice under Tune: Open statement, Statement + question, Question (the default), Soft offer, or Propose a call. The rules panel shows the exact wording each one adds.", "Generator: Length is defined in words. Short is 50 to 70 words in two short paragraphs, Standard is 70 to 90 words in three, and both replace any word count the starting prompt sets. As is keeps the starting prompt's own limit and shows it, read from the prompt itself."]],
     ["v36", "Dec 8, 2026", ["Generator: Copy system prompt and Copy full user prompt buttons on the generated version, alongside Copy all.", "Generator: the generated version now shows read only. Edit opens edit mode: the subject and system prompt as text, and the user prompt by paragraph (edit, swap, remove, add) or as one block. Hand edits are what Copy and Save as draft use, and what the Generation audit records. Changing the angle or Tune doesn't overwrite them; Rebuild from settings drops them."]],
     ["v35", "Dec 8, 2026", ["Generator: a Generation audit under the Generator. Every time a version is saved as a draft or copied, an entry is kept with the date and time, who made it, what it was aimed at (each angle and its wording at the time), the starting prompt, the Tune settings, the subject, and the exact system and user prompts. Filter by what it was aimed at. Entries can't be edited or deleted."]],
-    ["v79", "Dec 23, 2026", ["Rules: on a call logged No answer, Left voicemail or Gatekeeper, what we said or plan (the message offered pricing, Jack will send pricing) and what the gatekeeper said next (She said Mark handles IT) no longer count as the prospect engaging. An open Apollo deal's expected close date is no longer read as Closed. A colleague at Review + Email no longer makes the company engaged. A Switchboard room marked inactive, or a stage saying won't, no longer makes the company a client. People already finished or out of the sequence no longer make someone a duplicate or the one to skip at their company. The last call disposition says when some outcomes have no date, and reason dates use local time like the date lines.", "Sources: Outlook and Teams search each company domain once, then every address there on another domain (a personal email, or a second company domain) by exact sender, so their mail and messages count. Someone with a personal email and no company name still gets Outlook, Teams and the calendar checked. The storage agent leaves the open check alone and reads each saved check fresh, so a Check live status read is never deleted. A recheck reads HubSpot only for people it still has to check. Sequence names match products by whole word, so Enterprise is no longer read as Dynamics."]],
+    ["v79", "Dec 23, 2026", ["Rules: on a call logged No answer, Left voicemail or Gatekeeper, what we said or plan (the message offered pricing, Jack will send pricing) and what the gatekeeper said next (She said Mark handles IT) no longer count as the prospect engaging. An open Apollo deal's expected close date is no longer read as Closed. A colleague at Review + Email no longer makes the company engaged. A Switchboard room marked inactive, or a stage saying won't, no longer makes the company a client. People already finished or out of the sequence no longer make someone a duplicate or the one to skip at their company. The last call disposition says when some outcomes have no date, and reason dates use local time like the date lines.", "Sources: Outlook and Teams search each company domain once, then every address there on another domain (a personal email, or a second company domain) by exact sender, so their mail and messages count. Someone with a personal email and no company name still gets Outlook, Teams and the calendar checked. The storage agent leaves the open check alone and reads each saved check fresh, so a Check live status read is never deleted. A recheck reads HubSpot only for people it still has to check. Sequence names match products by whole word, so Enterprise is no longer read as Dynamics.", "Writes are safer: Apply, Re-add and Skip steps save who was written, with the check and in History, after every batch, and the page asks before closing mid-write. Another check can't be opened while Apply writes. Every finished or removed person stays in the saved log, however long it grows. Skip steps Remove needs the delete tick, and a task with no Apollo contact is reported instead of dropped. Re-add reports anyone Apollo skipped, offers someone again after a second removal, and Move works for anyone already out here. Apollo gets the same finish reason History shows."]],
     ["v78", "Dec 23, 2026", ["A guess never finishes a good lead: when the only reason to finish someone is a reading of a call summary, or a no-note call of middling length, they go to Review marked Check before finishing. Settings, rule 2, can switch this back to finishing them. A colleague's summary reading spreads to the company the same way.", "Call summaries that say something did not happen are no longer read as contact: No conversation with the prospect occurred, No meeting was booked, a call cut off before any conversation, someone other than the prospect picking up. Wrong number never finishes anyone, whatever the summary says.", "Bounce notices, address verifications and no-reply senders are never counted as someone writing to us.", "Recheck finished: the Finished or out list reruns today's rules over everyone this tool finished. Each row says Holds up, Check (it rests on a summary reading) or Wouldn't finish today, with the evidence date. Only ones to recheck and Newest evidence first narrow it, and Pick all to recheck feeds Bring back."]],
     ["v77", "Dec 23, 2026", ["Bring back to active: in the Finished or out list, pick anyone finished or taken out (by you here, or already in Apollo before the check) and bring them back into this sequence as active. Each person's panel has the same button. A confirm screen lists exactly who, and nothing is written until you tick that they go back in at step 1 from their original mailbox. Opt-outs, bounces and anyone with no mailbox on record can't be picked, and the row says why. Anyone who was in the check goes back to Review; History records each one.", "The Finished or out list shows the finished date, Apollo's reason and when each person was last contacted (with what it was, like a call or a meeting, when known)."]],
     ["v76", "Dec 23, 2026", ["Faster checks: HubSpot contacts are looked up 100 to a search instead of one search per person, and Teams is searched once per company domain instead of once per person (a personal domain like gmail is still searched person by person). Teams also stops queuing behind Outlook mail and calendar. In a timed test a 600-person check went from about 18 minutes to about 4. If a HubSpot batch fails, each person is searched on their own as before."]],
