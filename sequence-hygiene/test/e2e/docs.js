@@ -82,6 +82,7 @@ const mock = () => {
   await pg.click('.doc-toc a:has-text("What\'s changed")');
   await pg.waitForTimeout(600);
   ok(await pg.isVisible("#doc-changes >> text=v24"), "table of contents jumps to the changelog");
+  ok(await pg.isVisible("#doc-finishing >> text=A guess never finishes a lead") && await pg.isVisible(".doc-toc >> text=How a finish is protected"), "Documentation explains how a finish is protected (v76 to v79)");
   // Download the build: three zips, each a real zip that opens, with START-HERE.md and the source files
   ok(await pg.$$eval("#doc-build [data-act=zip-dl]", (b) => b.length) === 3, "three zip downloads offered");
   for (const v of ["whole", "cleaner", "prompts"]) await pg.click(`#doc-build [data-act=zip-dl][data-v=${v}]`);
@@ -96,7 +97,7 @@ const mock = () => {
     if (process.env.ZIP_OUT && z.filename.includes("-whole-")) fsx.copyFileSync(f, process.env.ZIP_OUT);
     if (z.filename.includes("-whole-")) {
       const sh = spawnSync("python3", ["-I", "-c", "import sys,zipfile;print(zipfile.ZipFile(sys.argv[1]).read('START-HERE.md').decode())", f], { encoding: "utf8" }).stdout;
-      ok(/switched off \(PUSH_ENABLED = false/.test(sh) && /\| Trellus \|/.test(sh) && /Teams/.test(sh) && /## Workflows/.test(sh) && /"downloads":true/.test(sh) && !/NOT built/.test(sh), "START-HERE covers workflows, every source and the capabilities, and says Push is built and off");
+      ok(/switched off \(PUSH_ENABLED = false/.test(sh) && /\| Trellus \|/.test(sh) && /Teams/.test(sh) && /## Workflows/.test(sh) && /"downloads":true/.test(sh) && !/NOT built/.test(sh) && /How a finish is protected/.test(sh) && /Bring back/.test(sh), "START-HERE covers workflows, every source and the capabilities, and says Push is built and off");
     }
   }
   ok(["src/followups.bundle.js", "scripts/benchmark.js", "scripts/sourceFiles.js", "followups/vite.config.ts", "followups/index.html", "followups/package-lock.json", ".gitignore"].every((f) => names.whole.includes(f)), "whole build zip has every project file, the Follow-ups bundle included");
