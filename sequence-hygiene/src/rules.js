@@ -25,7 +25,14 @@
     return v.replace(/[^a-z ]+/g, "").replace(/\s+/g, " ").trim();
   }
   function isFree(domain, cfg) { return !domain || (cfg.freeDomains || []).map(lc).includes(lc(domain)); }
-  const toMs = (s) => { if (!s) return null; const t = Date.parse(s); return Number.isNaN(t) ? null : t; };
+  // A date with no time ("2027-03-31") is that calendar day in local time, the same as every date shown on screen.
+  const DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+  const toMs = (s) => {
+    if (!s) return null;
+    const m = typeof s === "string" && DATE_ONLY_RE.exec(s.trim());
+    if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime();
+    const t = Date.parse(s); return Number.isNaN(t) ? null : t;
+  };
 
   // ---------- adapters (raw connector payload -> normalized) ----------
   function adaptApolloContact(raw) {
@@ -59,8 +66,9 @@
       })),
       deals: (raw.deals || []).map((d) => ({
         source: "Apollo", id: d.id, name: d.name || "Apollo deal", stage: d.stage_name || "",
-        closed: !!(d.is_closed || d.closed_date), won: !!d.is_won, at: d.closed_date || d.created_at || null,
-        closedAt: d.closed_date || null, openedAt: d.created_at || null,
+        // closed_date on an open Apollo deal is the expected close date, not something that happened.
+        closed: !!d.is_closed, won: !!d.is_won, at: (d.is_closed ? d.closed_date : null) || d.created_at || null,
+        closedAt: d.is_closed ? d.closed_date || null : null, openedAt: d.created_at || null,
         link: d.id ? `https://app.apollo.io/#/opportunities/${d.id}` : null,
       })),
       link: `https://app.apollo.io/#/contacts/${raw.id}`,
@@ -147,17 +155,23 @@
   }
   // Deal status in plain words: open or closed (won / lost), with the date it closed or opened.
   const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  function shortDate(s) { const t = toMs(s); if (!t) return ""; const d = new Date(t); return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}, ${d.getUTCFullYear()}`; }
+  // Local time, the same as the dates under Why and Last touch, so the reason and the date line agree.
+  function shortDate(s) { const t = toMs(s); if (!t) return ""; const d = new Date(t); return `${MONTHS[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`; }
   function dealState(d) { return d.won ? "Closed won" : d.closed ? (d.lost ? "Closed lost" : "Closed") : "Open"; }
   function dealReason(d) {
     const when = d.closed ? (d.closedAt ? ` ${shortDate(d.closedAt)}` : ", close date not recorded") : (d.openedAt ? `, opened ${shortDate(d.openedAt)}` : d.changedAt ? `, in this stage since ${shortDate(d.changedAt)}` : "");
     return `${d.source} deal "${d.name}": ${dealState(d)}${when}${d.stage ? ` (stage: ${d.stage})` : ""}`;
   }
+  // "won" (also "closedwon"), never "won't" ("Proposal - won't proceed yet" is an open deal).
+  const SB_WON_RE = /won(?![a-z'’])/i;
+  const SB_CLOSED_RE = /closed|lost|won(?![a-z'’])/i;
+  // A Switchboard client room counts only when its status is exactly active ("inactive" is not).
+  const isActiveRoom = (status) => /^\s*active\s*$/i.test(status || "");
   function adaptSwitchboardCompany(raw) {
     const deals = (raw.deals || []).map((d) => ({
       source: "Switchboard", id: d.id, name: d.name || raw.name || "Switchboard deal", stage: d.stage || "",
-      closed: !!d.closed_on || /closed|lost|won/i.test(d.stage || ""), won: /won/i.test(d.stage || ""), lost: /lost/i.test(d.stage || ""),
-      closedAt: d.closed_on || (/closed|lost|won/i.test(d.stage || "") ? d.stage_changed_at || null : null), openedAt: d.created_at || null, changedAt: d.stage_changed_at || null,
+      closed: !!d.closed_on || SB_CLOSED_RE.test(d.stage || ""), won: SB_WON_RE.test(d.stage || ""), lost: /lost/i.test(d.stage || ""),
+      closedAt: d.closed_on || (SB_CLOSED_RE.test(d.stage || "") ? d.stage_changed_at || null : null), openedAt: d.created_at || null, changedAt: d.stage_changed_at || null,
       at: d.closed_on || d.stage_changed_at || d.created_at || null, link: d.url || null,
       clientRoom: d.room_status || (d.room && d.room.status) || null,
     }));
@@ -210,11 +224,33 @@
   const NEGATED_RE = /\b(?:no|not|never|without|nor|before any|neither|unable to|could ?n[o']t|did ?n[o']t|was ?n[o']t|were ?n[o']t)\b(?:\s+\S+){0,4}?\s+(?:direct\s+)?(?:conversation|meeting|call|demo|discussion|contact|next steps?|follow[- ]?ups?|booked|scheduled|reached|spoke|speak|talk(?:ed)?|engag\w*|connect(?:ed|ion)?|interaction|decision[- ]maker)\b|\b(?:was|were) not (?:booked|scheduled|reached|set)\b/i;
   // Someone other than the prospect picked up: not a conversation with them.
   const OTHER_PERSON_RE = /\b(?:spoke|talked) (?:with|to) (?:an? )?(?:unknown|unidentified|another|different|random) (?:person|individual|man|woman|employee|staff member|colleague)\b|\bsomeone (?:else|who) (?:answered|asked|picked up)\b/i;
-  function analyzeCallSummary(text) {
+  // A person who answered for the prospect (not a voicemail or a missed call).
+  const GATE_PERSON_RE = /\b(gatekeeper|receptionist|front[- ]desk|front office|operator|secretary|assistant|someone (?:else|who) (?:answered|picked up))\b/i;
+  // A sentence whose subject is a bare pronoun ("She said Mark handles IT"). Right after a gatekeeper
+  // sentence it is still the gatekeeper talking, until a sentence names someone.
+  const PRONOUN_LEAD_RE = /^(?:then |and |also |so |but )?(?:she|he|they|it|this person|that person|the person)\b/i;
+  // A sentence about our side: our rep, or a subject-less line in a call note ("Mentioned we could
+  // set up a demo", "The message offered pricing", "Jack will send pricing"). On a call logged as No
+  // answer, Left voicemail or Gatekeeper it is what we said or plan, never the prospect engaging.
+  const OUR_SUBJECT_RE = /^(?:then |and |also |so |but )?(?:jack|carly|armin|the rep|our rep|the agent|the caller|the sales rep|wired cio|we|i|(?:the |a |his |her |our )?(?:message|voice ?mail|vm|recording)|mentioned|offered|introduced|explained|noted|said|asked|left|will|plans? to|going to|planning to|promised|followed up|following up|sent|send|sending|emailed|emailing)\b/i;
+  // Our rep had a real conversation ("Jack spoke with Pat"): kept even when the sentence starts with us.
+  const TALKED_RE = /\b(spoke (?:with|to)|talked (?:with|to)|conversation with|had a (?:\w+ )?(?:call|conversation|chat) with|connected with|reached (?:him|her|them))\b/i;
+  /** Reads a call summary. opts.unreached: the call was logged as No answer, Left voicemail or
+   * Gatekeeper, so only a sentence that shows the prospect speaking can override it. */
+  function analyzeCallSummary(text, opts) {
     const t = (text || "").trim();
     if (!t) return { kind: "none" };
+    const unreached = !!(opts && opts.unreached);
     const sentences = t.split(/(?<=[.!?])\s+|\n+/).map((s) => s.trim()).filter(Boolean);
-    const prospect = sentences.filter((s) => !GATE_RE.test(s) && !NOT_REACHED_RE.test(s) && !OUR_SIDE_RE.test(s) && !OTHER_PERSON_RE.test(s) && (DECLINE_RE.test(s) || !NEGATED_RE.test(s)));
+    let carry = false; // still the gatekeeper (or the voicemail) talking
+    const prospect = sentences.filter((s) => {
+      const gate = GATE_RE.test(s);
+      if (gate) { carry = unreached || GATE_PERSON_RE.test(s); return false; }
+      if (carry && PRONOUN_LEAD_RE.test(s)) return false;
+      carry = false;
+      if (unreached && OUR_SUBJECT_RE.test(s) && !TALKED_RE.test(s)) return false;
+      return !NOT_REACHED_RE.test(s) && !OUR_SIDE_RE.test(s) && !OTHER_PERSON_RE.test(s) && (DECLINE_RE.test(s) || !NEGATED_RE.test(s));
+    });
     const gateOnly = prospect.length < sentences.length;
     const body = prospect.join(" ");
     const quote = (re) => { const s = prospect.find((x) => re.test(x)); return s || ""; };
@@ -230,8 +266,8 @@
     const o = cfg.outcomes;
     const label = (cfg.outcomeLabels || {})[call.outcomeId] || (call.outcomeId ? "Unknown outcome" : "No disposition");
     const src = call.trellusUrl ? "Trellus summary (in Apollo call note)" : "Apollo call note";
-    const fromSummary = () => {
-      const a = analyzeCallSummary(call.summary);
+    const fromSummary = (opts) => {
+      const a = analyzeCallSummary(call.summary, opts);
       if (a.kind === "declined") return { inferred: true, effect: "remove", status: "closed", rule: 2, connected: true, reason: `Call logged "${label}" but the summary says they declined: "${a.quote}"`, source: src };
       if (a.kind === "meeting") return { inferred: true, effect: "remove", status: "live", rule: 2, connected: true, reason: `Call logged "${label}" but the summary shows a meeting or follow-up was set: "${a.quote}"`, source: src };
       if (a.kind === "engaged") return { inferred: true, effect: "remove", status: "live", rule: 2, connected: true, reason: `Call logged "${label}" but the summary shows they engaged: "${a.quote}"`, source: src };
@@ -248,7 +284,7 @@
       case o.wrongNumber:
         return { effect: "touch", status: "touched", rule: 1, connected: false, reason: "Call outcome: Wrong number (bad phone, not a conversation)", source: "Apollo calls" };
       case o.gatekeeper: case o.noAnswer: case o.leftVoicemail:
-        return fromSummary() || { effect: "touch", status: "touched", rule: 3, connected: false, reason: `Call: ${label}`, source: "Apollo calls" };
+        return fromSummary({ unreached: true }) || { effect: "touch", status: "touched", rule: 3, connected: false, reason: `Call: ${label}`, source: "Apollo calls" };
       case null: case undefined: case "": {
         if (call.durationSec >= cfg.longCallSec) return { effect: "remove", status: "contacted", rule: 2, connected: true, reason: `No-disposition call lasted ${fmtDur(call.durationSec)}`, source: "Apollo calls" };
         const s = fromSummary();
@@ -296,6 +332,10 @@
   }
 
   // ---------- evaluation ----------
+  // Rule 8 status for a finish stage. Only live or closed stages make a whole company count as engaged
+  // (isContactMade); the bulk stage read uses the same test (engagesCompany).
+  const stageStatus = (name) => (name === "Not Interested" ? "closed" : name === "Review + Email" ? "contacted" : "live");
+  const stageEngagesCompany = (name) => !!name && ["live", "closed"].includes(stageStatus(name));
   const STATUS_RANK = { never: 0, touched: 1, contacted: 2, live: 3, closed: 4 };
   const STATUS_LABEL = { never: "Never touched", touched: "Touched, no contact", contacted: "Contacted, went nowhere", live: "Live / next step pending", closed: "Closed" };
   const RULE_LABEL = {
@@ -324,7 +364,7 @@
     // Rule 8: stage
     if (p.stageId && cfg.removeStages[p.stageId]) {
       const name = cfg.removeStages[p.stageId];
-      const st = name === "Not Interested" ? "closed" : name === "Review + Email" ? "contacted" : "live";
+      const st = stageStatus(name);
       addF(p, { rule: 8, effect: "remove", status: st, reason: `Apollo stage: ${name}`, source: "Apollo contacts", link: p.link, scope: "person" }); bump(st);
     } else if (p.stageId && !cfg.okStages[p.stageId] && !(cfg.allStages || {})[p.stageId]) {
       addF(p, { rule: 8, effect: "review", status: null, reason: "Apollo stage not in the settings list", source: "Apollo contacts", link: p.link, scope: "person" });
@@ -484,9 +524,16 @@
       if (hit) addF(p, { rule: 14, effect: "conflict", status: null, reason: `Colleague ${hit.c.name} is active in call sequence "${hit.e.sequenceName}"`, source: "Apollo sequences", at: hit.e.addedAt, link: hit.c.link, scope: "company", sequenceId: hit.e.sequenceId });
     }
 
+    // Rules 15 and 16 compare people still in the sequence. Anyone already finished or out of it
+    // (Check live status, or taken out by Apply) is left out, so a finished copy never makes the live
+    // one a duplicate and a finished colleague is never the one to keep.
+    const isOutHere = typeof input.isOut === "function" ? input.isOut
+      : (p) => !!p.targetStatus && !["active", "paused"].includes(lc(p.targetStatus));
+    const stillIn = people.filter((p) => !isOutHere(p));
+
     // Rule 16: same person twice in this sequence -> keep one
     const groups16 = new Map();
-    for (const p of people) {
+    for (const p of stillIn) {
       const k = p.email ? `e:${p.email}` : `n:${nameKey(p.first, p.last, p.name)}|${p.companyKey}`;
       if (!groups16.has(k)) groups16.set(k, []);
       groups16.get(k).push(p);
@@ -500,7 +547,7 @@
     // Bucket + status, then rule 15 (needs to know who is still a KEEP)
     for (const p of people) finalize(p, ctx);
     const byCompany = new Map();
-    for (const p of people) {
+    for (const p of stillIn) {
       if (p.bucket === "REMOVE") continue;
       const k = !isFree(p.domain, cfg) ? `d:${p.domain}` : p.companyKey ? `n:${p.companyKey}` : null;
       if (!k) continue;
@@ -887,16 +934,28 @@
     }
   }
   const inWindow = (ms, w) => !!ms && ms >= w[0] && ms <= w[1];
-  /** The most recent call disposition logged for a person, No answer included: { label, at } or null. */
+  /** The most recent call disposition logged for a person, No answer included: { label, at } or null.
+   * A fast check only dates the longest call; other outcomes come as undated counts. When any outcome
+   * has no date, which was latest is unknown, so the label says so ("Left voicemail Jan 5, 2026 ·
+   * also logged, no date: Meeting booked") and carries undated: [labels]. No answer counts are not read in a
+   * fast check, so they never show there. */
   function lastDisposition(p, cfg) {
     const labels = (cfg && cfg.outcomeLabels) || {};
     let best = null;
+    const undated = [];
     for (const c of (p && p.calls) || []) {
       if (!c.outcomeId) continue;
-      const at = toMs(c.at) || 0;
-      if (!best || at > best.at) best = { label: labels[c.outcomeId] || "Unknown disposition", at };
+      const label = labels[c.outcomeId] || "Unknown disposition";
+      const at = toMs(c.at);
+      if (!at) { if (!undated.includes(label)) undated.push(label); continue; }
+      if (!best || at > best.at) best = { label, at };
     }
-    return best;
+    if (!undated.length) return best;
+    const also = undated.filter((l) => !best || l !== best.label);
+    if (!best) return { label: `Logged, no date: ${undated.join(", ")}`, at: 0, undated };
+    if (!also.length) return best;
+    // The date goes inside the label (at: 0), so it can't read as the date of the undated outcomes.
+    return { label: `${best.label} ${shortDate(new Date(best.at).toISOString())} · also logged, no date: ${also.join(", ")}`, at: 0, datedAt: best.at, undated: also };
   }
 
 
@@ -949,7 +1008,7 @@
 
   const api = {
     findBatches, inBatch,
-    followUpMarks, lastDisposition, whyLabel, whyKeys, dateWindow, inWindow,
+    followUpMarks, lastDisposition, stageStatus, stageEngagesCompany, isActiveRoom, whyLabel, whyKeys, dateWindow, inWindow,
     lc, normEmail, emailDomain, normDomain, companyKey, nameKey, isFree, toMs, fmtDur,
     bringBackBlock, skippedContacts, adaptApolloContact, adaptApolloCall, adaptApolloMessage, adaptOutlookMail, adaptTeamsMessage, adaptCalendarEvent, adaptEchoMeeting,
     adaptSwitchboardCompany, dealState, dealReason, shortDate, adaptHubspotCompany, adaptHubspotDeal, adaptHubspotContact, splitCallNote,

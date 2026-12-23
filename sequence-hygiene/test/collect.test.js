@@ -257,3 +257,33 @@ test("Teams is searched once per company domain, and only people at that domain 
   await C.companySources(col, free, cfg, {}, {});
   assert.deepEqual(asked, ["a@gmail.com", "b@gmail.com"], "a personal domain is searched person by person");
 });
+
+test("v79: the bulk stage read never counts a colleague at Review + Email as company engaged", async () => {
+  const asked = [];
+  const reviewId = Object.keys(cfg.removeStages).find((id) => cfg.removeStages[id] === "Review + Email");
+  const liveId = Object.keys(cfg.removeStages).find((id) => cfg.removeStages[id] !== "Review + Email");
+  const col = fakeCol((key, tool, input) => {
+    asked.push(...input.contact_stage_ids);
+    return { contacts: [
+      { id: "a1", name: "Alice", email: "alice@acme.example", organization_name: "Acme", contact_stage_id: reviewId, account: { name: "Acme", domain: "acme.example" } },
+      { id: "a2", name: "Al", email: "al@acme.example", organization_name: "Acme", contact_stage_id: liveId, account: { name: "Acme", domain: "acme.example" } }] };
+  });
+  const r = await C.bulkStageContacts(col, cfg);
+  assert.ok(!asked.includes(reviewId), "Review + Email is not asked for");
+  const hits = r.byDomain.get("acme.example") || [];
+  assert.deepEqual(hits.map((h) => h.fromPersonId), ["a2"]);
+});
+
+test("v79: a Switchboard room that is inactive, or a won't stage, does not make the company a client", async () => {
+  const col = { cfg, call: async (key, tool) => {
+    if (tool === "get_company") return { payload: { companies: [{ name: "Acme Works", domain: "acme.example", deals: [
+      { id: "s1", name: "Old room", stage: "Proposal", room_status: "inactive" },
+      { id: "s2", name: "Paused", stage: "Proposal - won't proceed yet" },
+      { id: "s3", name: "Live room", stage: "Onboarding", room_status: "active" }] }] } };
+    return { payload: {}, blocks: [] };
+  } };
+  const company = { key: "acme works", name: "Acme Works", domain: "acme.example", emails: new Set(["pat@acme.example"]), people: [] };
+  const f = await C.companySources(col, company, cfg, {}, {});
+  const sb = f.sources.filter((s) => s.source === "Switchboard");
+  assert.deepEqual(sb.map((s) => s.kind), ["contact", "contact", "client"]);
+});

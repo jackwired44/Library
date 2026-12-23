@@ -405,7 +405,7 @@
           const c = R.adaptSwitchboardCompany(raw);
           if (!sameCo(c.name, c.domain)) continue;
           for (const d of c.deals) {
-            const client = d.won || /active/i.test(d.clientRoom || "");
+            const client = d.won || R.isActiveRoom(d.clientRoom);
             found.sources.push({ companyKey: company.key, domain: freeDomain ? null : company.domain, kind: client ? "client" : "contact", reason: R.dealReason(d), source: "Switchboard", at: d.at, link: d.link, dealState: R.dealState(d) });
           }
         }
@@ -642,12 +642,15 @@
   async function bulkStageContacts(col, cfg) {
     const byKey = new Map(), byDomain = new Map();
     const add = (map, k, e) => { if (!k) return; if (!map.has(k)) map.set(k, []); map.get(k).push(e); };
-    const stageIds = Object.keys(cfg.removeStages || {});
+    // Only stages that make a company count as engaged (live or closed), the same as a colleague found
+    // one by one (rule 8 via isContactMade). Review + Email is "contacted" and never engages a company.
+    const stageIds = Object.keys(cfg.removeStages || {}).filter((id) => R.stageEngagesCompany(cfg.removeStages[id]));
     if (!stageIds.length) return { byKey, byDomain };
     for (let page = 1; page <= 20; page++) {
       const { payload } = await col.call("apollo", "apollo_contacts_search", { contact_stage_ids: stageIds, per_page: 100, page,
         fields: [{ contacts: ["id", "name", "title", "email", "organization_name", "contact_stage_id", { account: ["name", "domain"] }] }] });
       for (const c of (payload && payload.contacts) || []) {
+        if (!R.stageEngagesCompany(cfg.removeStages[c.contact_stage_id])) continue;
         const e = { fromPersonId: c.id, kind: "contact", source: "Apollo contacts", reason: `${c.name || "A colleague"} is at Apollo stage ${cfg.removeStages[c.contact_stage_id] || "?"}`, link: `https://app.apollo.io/#/contacts/${c.id}` };
         add(byKey, R.companyKey(c.organization_name || (c.account && c.account.name) || ""), e);
         add(byDomain, R.normDomain((c.account && c.account.domain) || "") || R.emailDomain(c.email || ""), e);

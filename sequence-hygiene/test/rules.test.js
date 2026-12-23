@@ -637,3 +637,89 @@ test("a colleague's call-summary reading spreads to the company only as a Check,
   const p = one(person(), { companySources: [{ companyKey: "acme works", domain: "acme.example", kind: "contact", source: "Trellus summary (in Apollo call note)", reason: "Ann Other (CFO): Call logged \"No answer\" but the summary shows they engaged: \"Ann said they are evaluating.\"", at: "2026-11-01T00:00:00Z" }] });
   assert.notEqual(p.bucket, "REMOVE");
 });
+
+// ---------- v79 (rules) fixes ----------
+test("v79: on a voicemail or no-answer call, what we said or plan is never the prospect engaging", () => {
+  const cases = [
+    [O.leftVoicemail, "Jack left a voicemail introducing Wired CIO. The message offered pricing for Business Central."],
+    [O.leftVoicemail, "Left a voicemail. Mentioned we could set up a demo next week."],
+    [O.noAnswer, "Rang out. Jack will send pricing by email."],
+  ];
+  for (const [outcomeId, summary] of cases) {
+    assert.equal(R.classifyCall({ outcomeId, summary, durationSec: 0 }, cfg).effect, "touch", summary);
+    const p = oneF(person({ calls: [call({ outcomeId, summary })] }));
+    assert.equal(p.bucket, "KEEP", summary);
+    assert.equal(p.status, "touched", summary);
+  }
+  // A sentence that shows the prospect talking still overrides the log.
+  assert.equal(R.classifyCall({ outcomeId: O.noAnswer, summary: "Jack spoke with Pat about Business Central.", durationSec: 0 }, cfg).effect, "remove");
+});
+test("v79: a gatekeeper's words in the next sentence are not the prospect speaking", () => {
+  for (const summary of ["Reached the front desk. She said Mark handles IT and to email him.", "The receptionist answered. She mentioned they are evaluating ERP options."]) {
+    assert.equal(R.analyzeCallSummary(summary).kind, "gatekeeper", summary);
+    for (const outcomeId of [O.gatekeeper, null]) {
+      const p = oneF(person({ calls: [call({ outcomeId, summary })] }));
+      assert.equal(p.bucket, "KEEP", `${outcomeId} ${summary}`);
+    }
+  }
+  // Once the summary names the prospect again, what they say counts.
+  assert.equal(R.analyzeCallSummary("The receptionist transferred Jack. Pat said they are evaluating ERP options.").kind, "engaged");
+});
+test("v79: an open Apollo deal's expected close date is not a close", () => {
+  const raw = { id: "c9", email: "pat@acme.example", deals: [{ id: "d1", name: "Acme BC", stage_name: "Discovery", is_closed: false, is_won: false, closed_date: "2027-03-31", created_at: "2026-10-01T15:00:00Z" }] };
+  const d = R.adaptApolloContact(raw).deals[0];
+  assert.equal(d.closed, false);
+  assert.equal(d.closedAt, null);
+  assert.equal(d.at, "2026-10-01T15:00:00Z");
+  assert.equal(R.dealState(d), "Open");
+  const p = one(person({ deals: [d] }));
+  assert.equal(p.status, "live");
+  const closed = R.adaptApolloContact({ ...raw, deals: [{ ...raw.deals[0], is_closed: true }] }).deals[0];
+  assert.equal(closed.closed, true);
+  assert.equal(closed.closedAt, "2027-03-31");
+});
+test("v79: a Switchboard stage with won't in it is an open deal", () => {
+  const sb = R.adaptSwitchboardCompany({ name: "Acme", deals: [{ id: "s1", stage: "Proposal - won't proceed yet" }, { id: "s2", stage: "Closed Won" }, { id: "s3", stage: "closedwon" }] });
+  assert.equal(sb.deals[0].won, false); assert.equal(sb.deals[0].closed, false);
+  assert.equal(sb.deals[1].won, true); assert.equal(sb.deals[2].won, true);
+  assert.equal(R.isActiveRoom("inactive"), false);
+  assert.equal(R.isActiveRoom("Active"), true);
+});
+test("v79: people already out of the sequence don't drive rules 15 and 16", () => {
+  const ann = person({ name: "Ann CFO", title: "CFO", email: "ann@initrode.example", company: "Initrode", targetStatus: "finished" });
+  const bob = person({ name: "Bob Manager", title: "Manager", email: "bob@initrode.example", company: "Initrode", targetStatus: "active" });
+  const [a, b] = run([ann, bob]);
+  assert.ok(!rules(b).includes(15), "Bob is the only one still in, so no company pick");
+  assert.ok(!a.companyPick);
+  const early = person({ email: "dup@initrode.example", company: "Initrode", addedAt: "2026-10-01T00:00:00Z", targetStatus: "finished" });
+  const later = person({ email: "dup@initrode.example", company: "Initrode", addedAt: "2026-11-01T00:00:00Z", targetStatus: "active" });
+  const [, l] = run([early, later]);
+  assert.ok(!rules(l).includes(16), "the live copy is not a duplicate of a finished one");
+  // An isOut predicate (people taken out by Apply) is honoured too.
+  const c1 = person({ email: "two@initrode.example", company: "Initrode", addedAt: "2026-10-01T00:00:00Z" });
+  const c2 = person({ email: "two@initrode.example", company: "Initrode", addedAt: "2026-11-01T00:00:00Z" });
+  const [, second] = run([c1, c2], { isOut: (p) => p.apolloId === c1.apolloId });
+  assert.ok(!rules(second).includes(16));
+  // Both still in: the later copy is still a duplicate.
+  const [, again] = run([person({ email: "three@initrode.example", addedAt: "2026-10-01T00:00:00Z" }), person({ email: "three@initrode.example", addedAt: "2026-11-01T00:00:00Z" })]);
+  assert.ok(rules(again).includes(16));
+});
+test("v79: with undated outcomes, the last disposition never claims to be the most recent", () => {
+  const c = { outcomeLabels: { a: "Left voicemail", m: "Meeting booked" }, outcomes: { noAnswer: "n" } };
+  const p = { calls: [{ outcomeId: "a", at: "2026-01-05T15:00:00Z" }, { outcomeId: "m" }] };
+  const ld = R.lastDisposition(p, c);
+  assert.match(ld.label, /^Left voicemail Jan 5, 2026 · also logged, no date: Meeting booked$/);
+  assert.equal(ld.at, 0);
+  assert.deepEqual(ld.undated, ["Meeting booked"]);
+  assert.equal(R.lastDisposition({ calls: [{ outcomeId: "m" }] }, c).label, "Logged, no date: Meeting booked");
+});
+test("v79: reason dates are local time, the same as the date lines", () => {
+  const was = process.env.TZ;
+  process.env.TZ = "America/Chicago";
+  try {
+    assert.equal(R.shortDate("2026-12-01T00:00:00Z"), "Nov 30, 2026");
+    assert.equal(R.shortDate("2027-03-31"), "Mar 31, 2027", "a date with no time stays that day");
+    const local = new Date(R.toMs("2026-12-01T00:00:00Z"));
+    assert.equal(local.getDate(), 30);
+  } finally { if (was === undefined) delete process.env.TZ; else process.env.TZ = was; }
+});
