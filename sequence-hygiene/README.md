@@ -275,3 +275,7 @@ The Follow-ups tools are listed in `FOLLOWUPS_MANIFEST` in `src/collect.js`.
 Leaving any of these out of a republish silently removes it.
 
 No prospect data belongs in this folder.
+
+### Inferred readings and Recheck finished (v78)
+A finish that rests only on an inferred reading (a call summary, or a 2 to 4 minute no-note call, or a colleague's summary spread to the company) goes to REVIEW marked "Check before finishing" (`inferredFinish: "review"` in config.js; Settings, rule 2, can switch it to "finish"). Summary sentences that say something did not happen are set aside (`NEGATED_RE`, `OTHER_PERSON_RE` in rules.js), Wrong number never reads the summary, and bounces, verifications and no-reply senders count as auto-replies (`SYSTEM_SENDER_RE`). The Finished or out list has a Recheck column: today's rules rerun over everyone this tool finished (Holds up / Check / Wouldn't finish today, with the evidence date), with Only ones to recheck, Newest evidence first and Pick all to recheck feeding Bring back.
+

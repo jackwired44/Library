@@ -41,6 +41,8 @@ function run(people, extra = {}) {
   return R.evaluateRun({ cfg, now: NOW, target: TARGET, sequences: SEQS, product: "dynamics", targetEmailOnly: true, people, ...extra }).people;
 }
 const one = (p, extra) => run([p], extra)[0];
+// With Settings allowing inferred readings (a call summary, a no-note call) to finish on their own.
+const oneF = (p) => one(p, { cfg: { ...cfg, inferredFinish: "finish" } });
 const rules = (p) => p.findings.map((f) => f.rule);
 
 // ---------- baseline ----------
@@ -84,12 +86,12 @@ test("trap: a 4-minute No Disposition call goes", () => {
   assert.equal(p.totals.callsConnected, 1);
 });
 test("rule 2: a 2-4 minute No Disposition call with no note goes; with a gatekeeper note it stays", () => {
-  assert.equal(one(person({ calls: [call({ durationSec: 150 })] })).bucket, "REMOVE");
+  assert.equal(oneF(person({ calls: [call({ durationSec: 150 })] })).bucket, "REMOVE");
   assert.equal(one(person({ calls: [call({ durationSec: 150, summary: "Receptionist took a message." })] })).bucket, "KEEP");
   assert.equal(one(person({ calls: [call({ durationSec: 90 })] })).bucket, "KEEP");
 });
 test("trap: a Trellus summary showing a conversation overrides a No Answer log", () => {
-  const p = one(person({ calls: [call({ outcomeId: O.noAnswer, trellusUrl: "https://app.trellus.ai/transcripts?id=fake", summary: "Jack spoke with Pat about Business Central. Pat said they are evaluating options and asked for pricing." })] }));
+  const p = oneF(person({ calls: [call({ outcomeId: O.noAnswer, trellusUrl: "https://app.trellus.ai/transcripts?id=fake", summary: "Jack spoke with Pat about Business Central. Pat said they are evaluating options and asked for pricing." })] }));
   assert.equal(p.bucket, "REMOVE");
   const f = p.findings.find((x) => x.rule === 2);
   assert.match(f.source, /Trellus/);
@@ -401,7 +403,41 @@ test("rule 2: someone else asking us to call back later is not a conversation", 
 });
 test("rule 2: a real conversation in the same note still counts", () => {
   const s = "The receptionist transferred Jack. Pat said they are evaluating Business Central for next year.";
-  assert.equal(one(person({ calls: [call({ outcomeId: O.noAnswer, summary: s })] })).bucket, "REMOVE");
+  assert.equal(oneF(person({ calls: [call({ outcomeId: O.noAnswer, summary: s })] })).bucket, "REMOVE");
+});
+
+// ---------- inferred readings never finish on their own (Dec 23, 2026) ----------
+test("a finish read only from a call summary goes to REVIEW by default, marked to check", () => {
+  const p = one(person({ calls: [call({ outcomeId: O.noAnswer, summary: "Pat said they are evaluating Business Central for next year." })] }));
+  assert.equal(p.bucket, "REVIEW");
+  assert.ok(p.inferredOnly);
+  assert.match(p.primaryReason, /^Check before finishing/);
+  const q = one(person({ calls: [call({ durationSec: 150 })] }));
+  assert.equal(q.bucket, "REVIEW", "a 2-4 minute no-note call is a guess too");
+});
+test("a logged outcome still finishes even when a summary is also there", () => {
+  const p = one(person({ calls: [call({ outcomeId: O.noAnswer, summary: "Pat said they are evaluating options." }), call({ id: "c2", outcomeId: O.notInterested })] }));
+  assert.equal(p.bucket, "REMOVE");
+  assert.ok(!p.inferredOnly);
+});
+test("negated summaries are never read as contact", () => {
+  for (const s of ["No conversation with the prospect occurred.", "No meeting was booked.", "No direct conversation with the prospect occurred and no next steps were established.",
+    "No specific next steps or meeting booked.", "The call was cut off right after the intro, before any conversation with a decision maker could occur.",
+    "Spoke with an unknown person who asked for my name.", "The agent declined and opted to call back at an unspecified later time."]) {
+    assert.ok(["none", "gatekeeper"].includes(R.analyzeCallSummary(s).kind), s);
+  }
+  assert.equal(R.analyzeCallSummary("Pat immediately stated they were not interested and ended the call.").kind, "declined");
+  assert.equal(R.analyzeCallSummary("We scheduled a meeting for Monday at 10:45 a.m.").kind, "meeting");
+});
+test("wrong number never finishes, whatever the summary says", () => {
+  const p = oneF(person({ calls: [call({ outcomeId: O.wrongNumber, summary: "Spoke with Pat about Business Central. Pat asked for pricing." })] }));
+  assert.equal(p.bucket, "KEEP");
+});
+test("bounces, verifications and no-reply senders are never someone writing to us", () => {
+  for (const [sender, subject] of [["postmaster@acme.example", "[Postmaster] Email Delivery Failure"], ["noreply@acme.example", "Hello"], ["pat@acme.example", "Address Verified - Thank you!"]]) {
+    assert.ok(R.adaptOutlookMail({ id: "m", sender, subject }).autoReply, sender);
+  }
+  assert.ok(!R.adaptOutlookMail({ id: "m", sender: "pat@acme.example", subject: "RE: Business Central" }).autoReply);
 });
 
 // ---------- Skip steps ----------
@@ -595,4 +631,9 @@ test("totals: the last touch says what it was", () => {
   assert.equal(p.totals.lastTouchKind, "Meeting");
   const q = one(person({ calls: [call({ outcomeId: O.noAnswer, at: "2026-11-20T15:00:00Z" })] }));
   assert.equal(q.totals.lastTouchKind, "Call");
+});
+
+test("a colleague's call-summary reading spreads to the company only as a Check, never a finish", () => {
+  const p = one(person(), { companySources: [{ companyKey: "acme works", domain: "acme.example", kind: "contact", source: "Trellus summary (in Apollo call note)", reason: "Ann Other (CFO): Call logged \"No answer\" but the summary shows they engaged: \"Ann said they are evaluating.\"", at: "2026-11-01T00:00:00Z" }] });
+  assert.notEqual(p.bucket, "REMOVE");
 });

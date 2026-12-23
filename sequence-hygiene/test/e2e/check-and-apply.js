@@ -50,6 +50,8 @@ const mock = () => {
   const deepFreeze = (o) => { if (o && typeof o === "object") { Object.values(o).forEach(deepFreeze); Object.freeze(o); } return o; };
   const docs = { _m: JSON.parse(sessionStorage.getItem("mockdb") || "{}"), has(k) { return k in this._m; }, get(k) { return this._m[k]; }, set(k, v) { this._m[k] = v; sessionStorage.setItem("mockdb", JSON.stringify(this._m)); }, delete(k) { delete this._m[k]; sessionStorage.setItem("mockdb", JSON.stringify(this._m)); }, entries() { return Object.entries(this._m); } };
   if (!sessionStorage.getItem("noActor") && !docs.has("data/users/u1/actor")) docs.set("data/users/u1/actor", { kind: "actor", id: "uJack", name: "Test Person" });
+  // This test was written when a call-summary reading finished people on its own; keep that setting here (the default now sends them to Review).
+  if (!docs.has("data/users/u1/settings")) docs.set("data/users/u1/settings", { kind: "settings", inferredFinish: "finish" });
   const db = { collection: (p) => ({
     doc: (id) => ({ get: async () => ({ exists: docs.has(`${p}/${id}`), data: () => deepFreeze(JSON.parse(JSON.stringify(docs.get(`${p}/${id}`)))) }), set: async (v) => { docs.set(`${p}/${id}`, JSON.parse(JSON.stringify(v))); }, delete: async () => { docs.delete(`${p}/${id}`); } }),
     where: (k, op, v) => ({ get: async () => ({ docs: [...docs.entries()].filter(([key, d]) => key.startsWith(p + "/") && d[k] === v).map(([, d]) => ({ data: () => deepFreeze(JSON.parse(JSON.stringify(d))) })) }) }),
@@ -147,6 +149,24 @@ const mock = () => {
   const persisted = await pg.waitForSelector("button:has-text('Open')", { timeout: 5000 }).then(() => true, () => false);
   if (!persisted) console.log("DEBUG", JSON.stringify(await pg.textContent('.content')).slice(0, 800), await pg.evaluate(() => Object.keys(JSON.parse(sessionStorage.getItem('mockdb') || '{}')).join(',')));
   ok(persisted, "check persisted across reload");
+  // Recheck finished: switch to today's default (a summary reading alone goes to Review), then look at who was finished.
+  await pg.evaluate(() => { const m = JSON.parse(sessionStorage.getItem("mockdb") || "{}"); m["data/users/u1/settings"] = { ...(m["data/users/u1/settings"] || {}), inferredFinish: "review" }; sessionStorage.setItem("mockdb", JSON.stringify(m)); });
+  await pg.reload();
+  await pg.waitForSelector("button:has-text('Open')", { timeout: 5000 });
+  await pg.click("button:has-text('Open')");
+  await pg.waitForSelector(".buckets");
+  if (!(await pg.isVisible(".recheck-bar"))) await pg.click("summary:has-text('Finished or out of the sequence')");
+  const bar = await pg.textContent(".recheck-bar").catch(() => "");
+  ok(/to look at again/.test(bar), `the Recheck bar counts who to look at again (${bar.replace(/\s+/g, " ").slice(0, 160)})`);
+  const checkRows = await pg.$$eval(".out-table tbody tr", (rs) => rs.filter((r) => /Check/.test(r.textContent)).map((r) => r.textContent));
+  ok(checkRows.length >= 1 && checkRows.some((t) => /Beta Test/.test(t) && /Evidence dated/.test(t)), `Beta, finished on a summary reading, is flagged Check with the evidence date (${checkRows.map((t) => t.slice(0, 60))})`);
+  ok(await pg.isVisible(".out-table >> text=Holds up"), "people finished on a logged outcome hold up");
+  await pg.click(".recheck-bar input[data-act='out-recheck']");
+  const shown = await pg.$$eval(".out-table tbody tr", (rs) => rs.map((r) => r.textContent));
+  ok(shown.length >= 1 && shown.every((t) => /Check|Wouldn't finish today/.test(t)), `Only ones to recheck hides the rest (${shown.length})`);
+  const pickAll = await pg.$("button[data-act='bring-pick-flagged']");
+  if (pickAll) { await pickAll.click(); ok(await pg.$eval("button[data-kind='bringBack']", (e) => !e.disabled), "Pick all to recheck picks them for Bring back"); }
+  ok((await pg.evaluate(() => window.__writes.filter((x) => x[0] === "add").length)) === 0, "nothing is brought back without the confirm");
   ok(errors.length === 0, `no page errors ${JSON.stringify(errors)}`);
   await b.close();
   server.close();

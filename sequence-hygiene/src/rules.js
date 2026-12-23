@@ -114,12 +114,15 @@
     };
   }
 
-  const AUTO_REPLY_RE = /\b(automatic reply|auto(?:matic)?[- ]?reply|autoreply|out of (?:the )?office|ooo|undeliverable|delivery status notification|mail delivery (?:failed|subsystem)|returned mail|away from the office|on vacation)\b/i;
+  const AUTO_REPLY_RE = /\b(automatic reply|auto(?:matic)?[- ]?reply|autoreply|out of (?:the )?office|ooo|undeliverable|delivery status notification|delivery (?:failure|failed|has failed)|failure notice|mail delivery (?:failed|subsystem)|returned mail|away from the office|on vacation|postmaster|address verified|verify your (?:email|address)|confirm your (?:email|address|subscription)|read receipt|read:)\b/i;
+  // Mail from a machine (bounces, verifications, no-reply senders) is never a person writing to us.
+  const SYSTEM_SENDER_RE = /^(?:postmaster|mailer[-_.]?daemon|no[-_.]?reply|do[-_.]?not[-_.]?reply|donotreply|bounce\w*|notifications?|autoresponder|auto[-_.]?reply|mailbot|system|alerts?)@/i;
   function adaptOutlookMail(raw, mailbox) {
+    const from = lc(raw.sender);
     return {
-      id: raw.id, from: lc(raw.sender), fromName: raw.senderName || "", subject: raw.subject || "",
+      id: raw.id, from, fromName: raw.senderName || "", subject: raw.subject || "",
       at: raw.receivedDateTime || raw.sentDateTime || null, link: raw.webLink || null,
-      mailbox: mailbox || "me", autoReply: AUTO_REPLY_RE.test(raw.subject || ""),
+      mailbox: mailbox || "me", autoReply: AUTO_REPLY_RE.test(raw.subject || "") || SYSTEM_SENDER_RE.test(from) || /^postmaster\b/i.test(raw.senderName || ""),
     };
   }
   function adaptTeamsMessage(raw) {
@@ -200,12 +203,18 @@
   // Sentences that say the prospect was NOT reached: someone else asked us to try again, our rep
   // chose not to hold, or the person is away. They are set aside like gatekeeper sentences.
   const NOT_REACHED_RE = /\b(call (?:him |her |them |back )?(?:back )?(?:later|tomorrow|next week|next time|another time|in the (?:morning|afternoon))|try (?:again|back|later)|to reach (?:him|her|them|[A-Z][a-z]+)|(?:wasn'?t|was not|is not|isn'?t) (?:in|there|available|at (?:his|her) desk)|declined to hold|chose not to hold|(?:is|was) on (?:california|pacific|eastern|central|mountain|east coast|west coast) time|(?:is|was) (?:out|away|travel+ing|on vacation|in a meeting))\b/i;
-  const OUR_SIDE_RE = /\b(the rep|our rep|jack|carly|armin|wired cio)\b[^.]*\b(declined|decided|opted|chose)\b/i;
+  const OUR_SIDE_RE = /\b(the rep|our rep|the agent|the caller|the sales rep|jack|carly|armin|wired cio)\b[^.]*\b(declined|decided|opted|chose)\b/i;
+  // Sentences that say something did NOT happen ("No conversation with the prospect occurred",
+  // "No meeting was booked", "cut off before any conversation") are set aside: they are evidence of
+  // no contact, never of contact (found misread on real checks, Dec 23, 2026).
+  const NEGATED_RE = /\b(?:no|not|never|without|nor|before any|neither|unable to|could ?n[o']t|did ?n[o']t|was ?n[o']t|were ?n[o']t)\b(?:\s+\S+){0,4}?\s+(?:direct\s+)?(?:conversation|meeting|call|demo|discussion|contact|next steps?|follow[- ]?ups?|booked|scheduled|reached|spoke|speak|talk(?:ed)?|engag\w*|connect(?:ed|ion)?|interaction|decision[- ]maker)\b|\b(?:was|were) not (?:booked|scheduled|reached|set)\b/i;
+  // Someone other than the prospect picked up: not a conversation with them.
+  const OTHER_PERSON_RE = /\b(?:spoke|talked) (?:with|to) (?:an? )?(?:unknown|unidentified|another|different|random) (?:person|individual|man|woman|employee|staff member|colleague)\b|\bsomeone (?:else|who) (?:answered|asked|picked up)\b/i;
   function analyzeCallSummary(text) {
     const t = (text || "").trim();
     if (!t) return { kind: "none" };
     const sentences = t.split(/(?<=[.!?])\s+|\n+/).map((s) => s.trim()).filter(Boolean);
-    const prospect = sentences.filter((s) => !GATE_RE.test(s) && !NOT_REACHED_RE.test(s) && !OUR_SIDE_RE.test(s));
+    const prospect = sentences.filter((s) => !GATE_RE.test(s) && !NOT_REACHED_RE.test(s) && !OUR_SIDE_RE.test(s) && !OTHER_PERSON_RE.test(s) && (DECLINE_RE.test(s) || !NEGATED_RE.test(s)));
     const gateOnly = prospect.length < sentences.length;
     const body = prospect.join(" ");
     const quote = (re) => { const s = prospect.find((x) => re.test(x)); return s || ""; };
@@ -223,10 +232,10 @@
     const src = call.trellusUrl ? "Trellus summary (in Apollo call note)" : "Apollo call note";
     const fromSummary = () => {
       const a = analyzeCallSummary(call.summary);
-      if (a.kind === "declined") return { effect: "remove", status: "closed", rule: 2, connected: true, reason: `Call logged "${label}" but the summary says they declined: "${a.quote}"`, source: src };
-      if (a.kind === "meeting") return { effect: "remove", status: "live", rule: 2, connected: true, reason: `Call logged "${label}" but the summary shows a meeting or follow-up was set: "${a.quote}"`, source: src };
-      if (a.kind === "engaged") return { effect: "remove", status: "live", rule: 2, connected: true, reason: `Call logged "${label}" but the summary shows they engaged: "${a.quote}"`, source: src };
-      if (a.kind === "spoke") return { effect: "remove", status: "contacted", rule: 2, connected: true, reason: `Call logged "${label}" but the summary says they spoke: "${a.quote}"`, source: src };
+      if (a.kind === "declined") return { inferred: true, effect: "remove", status: "closed", rule: 2, connected: true, reason: `Call logged "${label}" but the summary says they declined: "${a.quote}"`, source: src };
+      if (a.kind === "meeting") return { inferred: true, effect: "remove", status: "live", rule: 2, connected: true, reason: `Call logged "${label}" but the summary shows a meeting or follow-up was set: "${a.quote}"`, source: src };
+      if (a.kind === "engaged") return { inferred: true, effect: "remove", status: "live", rule: 2, connected: true, reason: `Call logged "${label}" but the summary shows they engaged: "${a.quote}"`, source: src };
+      if (a.kind === "spoke") return { inferred: true, effect: "remove", status: "contacted", rule: 2, connected: true, reason: `Call logged "${label}" but the summary says they spoke: "${a.quote}"`, source: src };
       return null;
     };
     switch (call.outcomeId) {
@@ -235,15 +244,16 @@
       case o.notInterested: case o.doNotContact:
         return { effect: "remove", status: "closed", rule: 1, connected: true, reason: `Call outcome: ${label}`, source: "Apollo calls" };
       // Wrong number is a bad phone, not a conversation: it never takes anyone out (Jack, Dec 10, 2026).
+      // The summary is never read for it either: a misread summary once finished wrong numbers.
       case o.wrongNumber:
-        return fromSummary() || { effect: "touch", status: "touched", rule: 1, connected: false, reason: "Call outcome: Wrong number (bad phone, not a conversation)", source: "Apollo calls" };
+        return { effect: "touch", status: "touched", rule: 1, connected: false, reason: "Call outcome: Wrong number (bad phone, not a conversation)", source: "Apollo calls" };
       case o.gatekeeper: case o.noAnswer: case o.leftVoicemail:
         return fromSummary() || { effect: "touch", status: "touched", rule: 3, connected: false, reason: `Call: ${label}`, source: "Apollo calls" };
       case null: case undefined: case "": {
         if (call.durationSec >= cfg.longCallSec) return { effect: "remove", status: "contacted", rule: 2, connected: true, reason: `No-disposition call lasted ${fmtDur(call.durationSec)}`, source: "Apollo calls" };
         const s = fromSummary();
         if (s) return s;
-        if (call.durationSec >= cfg.midCallSec && !call.summary) return { effect: "remove", status: "contacted", rule: 2, connected: true, reason: `No-disposition call lasted ${fmtDur(call.durationSec)} with no note`, source: "Apollo calls" };
+        if (call.durationSec >= cfg.midCallSec && !call.summary) return { inferred: true, effect: "remove", status: "contacted", rule: 2, connected: true, reason: `No-disposition call lasted ${fmtDur(call.durationSec)} with no note`, source: "Apollo calls" };
         return { effect: "touch", status: "touched", rule: 2, connected: false, reason: "Call: No disposition", source: "Apollo calls" };
       }
       default:
@@ -324,7 +334,7 @@
     p.callResults = (p.calls || []).map((c) => ({ call: c, cls: classifyCall(c, cfg) }));
     for (const { call, cls } of p.callResults) {
       bump(cls.status);
-      if (cls.effect !== "touch") addF(p, { rule: cls.rule, effect: cls.effect, status: cls.status, reason: cls.reason, source: cls.source, at: call.at, link: call.trellusUrl || call.link, scope: "person" });
+      if (cls.effect !== "touch") addF(p, { rule: cls.rule, effect: cls.effect, status: cls.status, reason: cls.reason, source: cls.source, at: call.at, link: call.trellusUrl || call.link, scope: "person", inferred: !!cls.inferred });
     }
 
     // Rules 4-5: Apollo email
@@ -397,19 +407,21 @@
   }
 
   // company index: key -> [{reason, source, at, link, fromPersonId}]
+  const INFERRED_TEXT_RE = /but the summary (?:says|shows)|call lasted [^:]* with no note/i;
   function buildCompanyIndex(people, companySources, cfg) {
     const idx = new Map();
     const put = (k, e) => { if (!k) return; if (!idx.has(k)) idx.set(k, []); idx.get(k).push(e); };
     for (const p of people) {
       for (const f of p.findings) {
         if (!isContactMade(f) || f.scope !== "person") continue;
-        const e = { reason: `${p.name || p.email}: ${f.reason}`, source: f.source, at: f.at, link: f.link, fromPersonId: p.uid, kind: f.rule === 10 ? "client" : "contact" };
+        const e = { reason: `${p.name || p.email}: ${f.reason}`, source: f.source, at: f.at, link: f.link, fromPersonId: p.uid, kind: f.rule === 10 ? "client" : "contact", inferred: !!f.inferred };
         if (!isFree(p.domain, cfg)) put(`d:${p.domain}`, e);
         put(`n:${p.companyKey}`, e);
       }
     }
     for (const c of companySources || []) {
-      const e = { reason: c.reason, source: c.source, at: c.at, link: c.link, fromPersonId: c.fromPersonId || null, kind: c.kind || "contact" };
+      // Checks saved before the inferred mark existed still carry the wording, so read it from there too.
+      const e = { reason: c.reason, source: c.source, at: c.at, link: c.link, fromPersonId: c.fromPersonId || null, kind: c.kind || "contact", inferred: !!c.inferred || INFERRED_TEXT_RE.test(c.reason || "") };
       if (c.domain && !isFree(c.domain, cfg)) put(`d:${normDomain(c.domain)}`, e);
       if (c.companyKey) put(`n:${c.companyKey}`, e);
     }
@@ -446,7 +458,7 @@
       if (p.companyKey) tryKey(`n:${p.companyKey}`, `company name "${p.company}"`);
       for (const h of hits) {
         const client = h.kind === "client";
-        addF(p, { rule: client ? 10 : 18, effect: "remove", status: client ? "closed" : null, reason: `${client ? "Company is a client" : "Company already engaged"}: ${h.reason}`, source: h.source, at: h.at, link: h.link, scope: "company", basis: h.basis });
+        addF(p, { rule: client ? 10 : 18, effect: "remove", status: client ? "closed" : null, reason: `${client ? "Company is a client" : "Company already engaged"}: ${h.reason}`, source: h.source, at: h.at, link: h.link, scope: "company", basis: h.basis, inferred: !!h.inferred && !client });
         if (client) p.statusEvidence.push("closed");
       }
     }
@@ -514,7 +526,20 @@
     return titleRank(p.title, cfg) * 100 + (p.emailStatus === "verified" ? 0 : 10) + STATUS_RANK[p.status] * 2;
   }
 
+  // A finish that rests only on an inferred reading (a call summary, or a no-note call of middling
+  // length) goes to REVIEW for a person to look at, unless Settings say inferred readings may finish.
+  // Jack, Dec 23, 2026: "make sure no ones slipping through to waste a quality lead".
+  const HELD = new WeakSet();
+  function holdInferred(p, ctx) {
+    const rem = p.findings.filter((x) => x.effect === "remove");
+    p.inferredOnly = false;
+    if (!rem.length || !rem.every((x) => x.inferred)) return;
+    if (((ctx && ctx.cfg) || {}).inferredFinish === "finish") { p.inferredOnly = true; return; }
+    p.inferredOnly = true;
+    for (const x of rem) { x.effect = "review"; x.held = true; x.reason = `Check before finishing (read from a summary, not logged): ${x.reason}`; }
+  }
   function finalize(p, ctx) {
+    if (!HELD.has(p)) { holdInferred(p, ctx); HELD.add(p); }
     const f = p.findings;
     p.bucket = f.some((x) => x.effect === "remove") ? "REMOVE"
       : f.some((x) => x.effect === "conflict") ? "CONFLICTS"
@@ -608,9 +633,9 @@
     { id: 1, group: "Phone", name: "Call outcome", effect: "remove", params: [],
       what: "Any logged outcome other than No Answer or Left Voicemail: Meeting Booked, Qualified / Pending Review, Info Requested, Call Back Scheduled, Not Interested, Do Not Contact.",
       why: "A disposition like that means someone already spoke with them." },
-    { id: 2, group: "Phone", name: "Hidden conversation", effect: "remove", params: ["longCallSec", "midCallSec"],
+    { id: 2, group: "Phone", name: "Hidden conversation", effect: "remove", params: ["longCallSec", "midCallSec", "inferredFinish"],
       what: "A No Disposition or No Answer call that was really a conversation: long enough, or the Trellus summary in the call note says they spoke, set a meeting, asked for a quote, are evaluating, or declined.",
-      why: "Trellus logs calls into Apollo with a duration of 0, so the summary is what usually catches these. Sentences about a gatekeeper or voicemail are ignored." },
+      why: "Trellus logs calls into Apollo with a duration of 0, so the summary is what usually catches these. Sentences about a gatekeeper or voicemail, and sentences that say something did not happen (\"No conversation occurred\", \"No meeting was booked\"), are ignored. By default a finish that rests only on a summary reading or a no-note call goes to Review marked Check before finishing, so a guess never finishes a good lead." },
     { id: 3, group: "Phone", name: "Opted out of calls", effect: "remove", params: [],
       what: "The contact is marked as opted out of calls. Gatekeeper-only calls and calls transferred to voicemail stay in.",
       why: "A hard block." },

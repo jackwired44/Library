@@ -594,7 +594,7 @@
           if (!(cls.connected || (cls.effect === "remove" && cls.status !== "touched"))) continue;
           const c = raw.contact || {}, acc = raw.account || {};
           const e = { fromPersonId: raw.contact_id, kind: "contact", source: r.call.trellusUrl ? "Trellus summary (in Apollo call note)" : "Apollo calls",
-            reason: `${c.name || "A colleague"} (${c.title || "contact"}): ${cls.reason}`, at: r.call.at, link: r.call.trellusUrl || r.call.link };
+            reason: `${c.name || "A colleague"} (${c.title || "contact"}): ${cls.reason}`, at: r.call.at, link: r.call.trellusUrl || r.call.link, inferred: !!cls.inferred };
           add(byKey, R.companyKey(c.organization_name || acc.name || ""), e);
           add(byDomain, R.normDomain(acc.domain || "") || R.emailDomain(c.email || ""), e);
           add(byContact, raw.contact_id, r.call);

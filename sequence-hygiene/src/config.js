@@ -59,6 +59,8 @@
     // Call duration thresholds for "No Disposition" calls (rule 2). Seconds.
     longCallSec: 240,
     midCallSec: 120,
+    // "review" (default): a finish read only from a call summary or a no-note call goes to Review. "finish": it finishes.
+    inferredFinish: "review",
     // Rule 11: end reasons that mean we made contact.
     contactEndReasons: ["talked on phone", "replied", "interested", "meeting", "appointment"],
     // Rule 17 keyword lists. A bare CRM/sales does not count without Dynamics/D365 beside it.
