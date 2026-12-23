@@ -72,6 +72,20 @@ test("a rename keeps the same version, matched by Apollo's touch id", () => {
   assert.ok(r.prompts.every((p) => p.sequence === "Renamed Seq"));
 });
 
+test("a new A/B variant listed first never retires the unchanged ones (v79)", () => {
+  const first = P.syncPromptsFromApollo([], P.promptsFromCampaign(campaign()), ["Test Dynamics Seq"], "2026-12-01T00:00:00.000Z").prompts;
+  const c = campaign();
+  c.emailer_touches = [{ id: "t2z", emailer_step_id: "s2", emailer_template_id: "e2z", status: "approved" }, ...c.emailer_touches];
+  c.emailer_templates = [{ id: "e2z", subject: "Hello Z", body_text: "", prompt_template: { system_instructions: "sys Z", instructions: "user Z" } }, ...c.emailer_templates];
+  const r = P.syncPromptsFromApollo(first, P.promptsFromCampaign(c), ["Test Dynamics Seq"], "2026-12-05T00:00:00.000Z");
+  assert.equal(r.replaced.length, 0, r.replaced.map((x) => `${x.old.userPrompt} -> ${x.now.userPrompt}`).join(", "));
+  assert.equal(r.added.length, 1); assert.equal(r.added[0].userPrompt, "user Z");
+  assert.equal(r.unchanged, 3); assert.equal(r.retired.length, 0);
+  const a = r.prompts.find((p) => p.userPrompt === "user A" && !p.retiredAt);
+  assert.equal(a.firstSeenAt, "2026-11-01T00:00:00Z");
+  assert.equal(r.prompts.filter((p) => p.retiredAt).length, 0);
+});
+
 test("a step gone from a sequence that was read is retired; an unread sequence is never touched", () => {
   const first = P.syncPromptsFromApollo([], P.promptsFromCampaign(campaign()), ["Test Dynamics Seq"], "2026-12-01T00:00:00.000Z").prompts;
   const c = campaign(); c.emailer_touches = c.emailer_touches.filter((t) => t.id !== "t3");

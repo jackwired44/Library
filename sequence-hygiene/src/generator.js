@@ -14,10 +14,10 @@
       outcomes: "One Microsoft platform for the parts of the business that matter most, set up around how the team already works",
       proof: "Wired CIO is a Microsoft Solutions Partner that implements and supports Dynamics 365, from Business Central to Sales",
       cta: "Ask whether Dynamics is on their radar now or down the road" },
-    { id: "ms-partner", line: "broad", name: "Microsoft partner (whole ecosystem)", audience: "Owners and IT leaders at small and midsize companies that run on Microsoft",
+    { id: "ms-partner", line: "broad", name: "Microsoft partner (all of Microsoft)", audience: "Owners and IT leaders at small and midsize companies that run on Microsoft",
       pains: "Several vendors for licensing, support and projects, and nobody looking at the Microsoft setup as a whole",
       outcomes: "One partner across Microsoft 365, Azure, business systems and licensing, from day to day support to bigger projects",
-      proof: "Wired CIO is a Microsoft Solutions Partner that covers the whole Microsoft ecosystem for small and midsize businesses",
+      proof: "Wired CIO is a Microsoft Solutions Partner that covers all of Microsoft for small and midsize businesses",
       cta: "Ask who they lean on for Microsoft today, in-house or a partner" },
     { id: "m365-support", line: "broad", name: "M365 ongoing support", audience: "Owners, office managers and IT leads at companies on Microsoft 365",
       pains: "Microsoft 365 questions, user changes and licensing handled by whoever has time; nobody owning the setup",
@@ -31,7 +31,7 @@
       cta: "Ask if a 15 minute look at how they close the month today is worth it" },
     { id: "crm", line: "dynamics365", name: "Dynamics 365 Sales / CRM", audience: "Sales leaders and owners at companies tracking deals in spreadsheets or a CRM the team ignores",
       pains: "Pipeline lives in spreadsheets and inboxes; reps don't update the CRM; forecasting is guesswork",
-      outcomes: "A CRM the team actually uses, tied into Outlook and Teams, with a forecast leadership trusts",
+      outcomes: "A CRM the team uses every day, tied into Outlook and Teams, with a forecast leadership trusts",
       proof: "Wired CIO sets Dynamics 365 Sales up around the real sales process, then trains the team on it",
       cta: "Ask how they track deals today" },
     { id: "fo", line: "dynamics365", name: "Finance & Operations / Supply Chain", audience: "Operations and finance leaders at multi-entity or distribution companies",
@@ -57,7 +57,7 @@
     { id: "lic", line: "m365Tenant", name: "M365 licensing review", audience: "IT managers, office managers and finance leads at companies paying for Microsoft 365, direct from Microsoft or through a reseller",
       pains: "Licenses still assigned to people who left; everyone on the same plan whatever their role; add-ons bought once and never checked; a renewal that arrives with no one reviewing it first",
       outcomes: "Each person on the plan their role needs, unused licenses taken off the bill, and a review before every renewal",
-      proof: "Wired CIO is a Microsoft partner and reviews licensing against how people actually work",
+      proof: "Wired CIO is a Microsoft partner and reviews licensing against how people work",
       cta: "Offer a no-cost license review of their current Microsoft 365 setup" },
     { id: "csp", line: "m365Tenant", name: "CSP transfer & billing", audience: "Companies buying Microsoft 365 or Azure direct from Microsoft, or through a reseller that only sends the invoice",
       pains: "A credit card on file with Microsoft; a monthly invoice with nobody to call when something changes; adding or removing a user turns into a support ticket with Microsoft",
@@ -66,7 +66,7 @@
       cta: "Ask who they buy their Microsoft licensing through today" },
     { id: "azure", line: "m365Tenant", name: "Azure migration & billing", audience: "IT leaders with servers on-site or in a data center, or with a large Azure bill",
       pains: "Aging servers; a data center lease or VMware renewal coming up; an Azure bill that keeps growing",
-      outcomes: "A planned move to Azure in stages; a bill that matches what is actually used",
+      outcomes: "A planned move to Azure in stages; a bill that matches what is used",
       proof: "Wired CIO plans the move workload by workload and stays on to manage it afterward",
       cta: "Ask what is still running on-site today" },
     { id: "g2m", line: "m365Tenant", name: "Google Workspace to Microsoft 365", audience: "Companies on Google Workspace that are moving or have moved key teams to Microsoft",
@@ -168,6 +168,10 @@
   // From = Jack, Carly or Both swaps the other rep's name in the starting prompt's own text, so the copy never says "I, Carly"
   // when Jack is sending. Pronouns are switched only inside a sentence that names the rep.
   const REP_PRONOUNS = { jack: { him: "him", his: "his", he: "he", her: "him", she: "he" }, carly: { him: "her", his: "her", he: "she", her: "her", she: "she" }, both: { him: "them", his: "their", he: "they", her: "them", she: "they" } };
+  // The word after "her": a noun or adjective makes it possessive. An object "her" is followed by
+  // punctuation, the end, a preposition, an article, a conjunction, an adverb or an -ing word ("her sending it").
+  const NOT_POSSESSIVE = /^(?:to|and|or|but|nor|so|in|on|at|for|with|by|from|about|of|into|over|up|back|again|directly|today|now|then|know|a|an|the|if|when|as|that|this|is|was|has|had|will|would|can|could|should|may|might|once|first|later|soon|too|also|here|there|how|what|why|whether|because|while|after|before|via)$/i;
+  const POSSESSIVE_NEXT = (rest) => { const m = /^\s+([A-Za-z']+)/.exec(rest); return !!m && !NOT_POSSESSIVE.test(m[1]) && !/ing$/i.test(m[1]); };
   function swapSender(text, sender) {
     const pro = REP_PRONOUNS[sender];
     if (!pro) return { text: String(text || ""), n: 0 };
@@ -176,8 +180,10 @@
     const out = String(text || "").split(/(?<=[.!?\n])/).map((sent) => {
       if (!/\b(?:Jack|Carly)\b/.test(sent)) return sent;
       let t = sent.replace(/\b(?:Jack|Carly)\b/g, (m) => { if (m !== name) n++; return name; });
-      t = t.replace(/\b(him|his|he|her|she)\b/gi, (m) => {
-        const r = pro[m.toLowerCase()];
+      t = t.replace(/\b(him|his|he|her|she)\b/gi, (m, w, at, all) => {
+        // "her" before a noun is possessive ("her own inbox"): his or their, never him or them.
+        const own = m.toLowerCase() === "her" && POSSESSIVE_NEXT(all.slice(at + m.length));
+        const r = own ? { jack: "his", carly: "her", both: "their" }[sender] : pro[m.toLowerCase()];
         if (!r || r === m.toLowerCase()) return m;
         n++;
         return m[0] === m[0].toUpperCase() ? r[0].toUpperCase() + r.slice(1) : r;
@@ -327,9 +333,9 @@
   //   close:  "End with a closing statement around ___" (a step that ends without a question)
   const MATERIAL = {
     "dyn-any": { later: "them planning for growth and wanting systems that can keep up, and how Dynamics grows with the business without starting over", next: "them using a few separate systems for finance, sales or operations and how bringing them onto one Dynamics platform cuts down the double entry", focus: "Microsoft Dynamics as a platform we implement and support with ongoing services", around: "Microsoft Platforms such as Microsoft Dynamics",
-      assume: "them being on systems today that may have some pain points and have they ever considered or heard of Microsoft Dynamics and what it is able to offer, as well as how it connects well with everything especially the Microsoft ecosystem",
+      assume: "them being on systems today that may have some pain points and have they ever considered or heard of Microsoft Dynamics and what it is able to offer, as well as how it connects well with everything else they use from Microsoft",
       ask: "what they are using today for business applications and platforms and let them know we tend to see clients and companies on Dynamics bring multiple systems into one well connected platform and find out if that is something they have ever thought about or may be pursuing",
-      close: "Dynamics working well with everything in the Microsoft Ecosystem as well as how it can bring multiple systems into one platform if they are ever looking to consolidate" },
+      close: "Dynamics working well with everything they use from Microsoft as well as how it can bring multiple systems into one platform if they are ever looking to consolidate" },
     "dyn-full": { later: "them having had a project that did not stick, and how training and support after go live is what makes a system get used", next: "them wanting a partner who does not hand the system off after go live, and how Wired CIO stays on to train the team and support it", focus: "Microsoft Dynamics, as one partner from the first project through go live with training and ongoing support after", around: "Microsoft Dynamics, from new projects to training and ongoing support",
       assume: "them either looking at a new system or already being on Dynamics, and how having one partner who runs the project and then stays on for training and ongoing support keeps things simple",
       ask: "what they are using today for business applications and if one Dynamics partner for a new project, or for training and support after go live, is something they have ever thought about or may be pursuing",
@@ -343,9 +349,9 @@
       ask: "what they are using today for business applications and if a Dynamics project is something they have ever thought about or may be pursuing",
       close: "planning and running a Dynamics project that brings their systems into one platform" },
     bc: { later: "them wanting reports without exporting to Excel, and how Business Central gives that from the same system", next: "them spending a lot of time on month end close across separate tools, and how Business Central puts finance and inventory in one system", focus: "Dynamics 365 Business Central as the ERP we implement and support with ongoing services", around: "ERP platforms such as Dynamics 365 Business Central",
-      assume: "them running finance and operations on accounting software or spreadsheets that may have some pain points today and have they ever considered or heard of Business Central and how it connects with the rest of the Microsoft ecosystem",
+      assume: "them running finance and operations on accounting software or spreadsheets that may have some pain points today and have they ever considered or heard of Business Central and how it connects with the rest of their Microsoft setup",
       ask: "what they are using today for accounting and ERP and if a platform like Business Central is something they have ever thought about or may be pursuing",
-      close: "Business Central bringing finance and operations into one ERP that works with everything in the Microsoft Ecosystem" },
+      close: "Business Central bringing finance and operations into one ERP that works with the rest of their Microsoft setup" },
     crm: { later: "them wanting a forecast leadership can trust, and how a CRM the team uses every day gets them there", next: "them keeping the pipeline in spreadsheets and inboxes, and how Dynamics 365 Sales gives the team one place to track deals inside Outlook", focus: "Dynamics 365 Sales as the CRM we implement and support with ongoing services", around: "CRM platforms such as Dynamics 365 Sales",
       assume: "them tracking customers and deals across a few tools today that may have some pain points and have they ever considered or heard of Dynamics 365 Sales and how it works inside Outlook and Teams",
       ask: "what they are using today to track customers and pipeline and if a CRM like Dynamics 365 Sales is something they have ever thought about or may be pursuing",
@@ -354,8 +360,8 @@
       assume: "them running more than one entity or location on systems that may have some pain points today and how Finance and Operations brings them onto one platform",
       ask: "how they manage finance and operations across entities today and if a platform like Finance and Operations is something they have ever thought about or may be pursuing",
       close: "Finance and Operations bringing their entities and locations onto one platform" },
-    "ms-partner": { later: "them having a project in mind but no one to run it, and how the same partner who supports them day to day can take it on", next: "them working with more than one vendor for Microsoft today, and how one partner for all of it keeps things simple", focus: "their Microsoft Ecosystem and to position ourselves as a Microsoft Solutions Partner, from day to day and ongoing support to handling projects or platform implementations", around: "their Microsoft Ecosystem",
-      assume: "them being in Microsoft today and state how a partner can handle ongoing day to day support to projects and implementations. State we tend to see companies using multiple partners where as we can typically cover the entire ecosystem as well as platform support in addition to licensing",
+    "ms-partner": { later: "them having a project in mind but no one to run it, and how the same partner who supports them day to day can take it on", next: "them working with more than one vendor for Microsoft today, and how one partner for all of it keeps things simple", focus: "their whole Microsoft setup and to position ourselves as a Microsoft Solutions Partner, from day to day and ongoing support to handling projects or platform implementations", around: "their whole Microsoft setup",
+      assume: "them being in Microsoft today and state how a partner can handle ongoing day to day support to projects and implementations. State we tend to see companies using multiple partners where as we can typically cover all of Microsoft as well as platform support in addition to licensing",
       ask: "what they do today for support, internal or a 3rd party, and if it ever makes sense to have a conversation to see if we might be someone worth partnering with",
       close: "having one Microsoft partner for everything from day to day support to projects" },
     "m365-support": { later: "them adding people or changing roles often, and how a support partner handles those changes so nothing gets missed", next: "them having Microsoft 365 questions and user changes handled by whoever has time, and how a support partner owns that so the team can focus on their work", focus: "their Microsoft 365 environment and the ongoing day to day support we provide for it", around: "their Microsoft 365 environment and ongoing support",
@@ -428,7 +434,8 @@
   const SECOND_RE = /^\s*in the (?:second|middle|next) paragraph\b/i;
   const END_RE = /^\s*(?:end with|close with|finish with|end on)\b/i;
   // The sentence that says where this email sits. Rewritten for a picked Touchpoint, in the same words.
-  const TOUCH_FRAME_RE = /^\s*(?:this (?:email )?is (?:a |the |an )?(?:cold|first|second|third|follow|last|final|initial)|this is the (?:first|second|third|last|final))/i;
+  const TOUCH_FRAME_RE = /^\s*(?:this (?:email )?is (?:a |the |an |my )?(?:cold|first|second|third|follow|last|final|initial)|this is the (?:first|second|third|last|final))/i;
+  const CLOSE_OUT_OPEN_RE = /don't want to be a pest|reached out a few times different ways/i;
   const TOUCH_SENTENCE = {
     first: (n) => `This email is a cold outreach following a few call attempts in the past, in which I, ${n}, was unable to reach the prospect by phone, and it is the first email they get from me.`,
     second: (n) => `This email is a follow up to my earlier email, after a few call attempts in the past in which I, ${n}, was unable to reach the prospect by phone.`,
@@ -461,6 +468,7 @@
     const assumeText = () => (many ? `whichever of these fits them best, ${mats.map((m) => short(m.assume)).join(", or ")}` : mats[0].assume);
     const tail = t && t.ask ? `, ${t.ask}` : "";
     const seen = { focus: false, mention: false, open: false, end: false, touch: false };
+    const notLast = !!o.touch && o.touch !== "final";
     let skipAssume = false;
     const paras = String(usr || "").split(/\n\s*\n/).map((para) => {
       if (/^\s*(?:\{\{#if|[A-Za-z ]{1,24}:\s*\{\{)/.test(para) || /^\s*writing rules|^\s*\(\d+\)/im.test(para) || /^\s*output only\b/i.test(para)) return para;
@@ -472,8 +480,14 @@
           if (TOUCH_FRAME_RE.test(sent)) { seen.touch = true; if (o.touch) return TOUCH_SENTENCE[o.touch](name); }
           if (LAST_FOCUS_RE.test(sent)) {
             seen.focus = true;
+            // A close out's focus started from, with a Touch that isn't the last email: a normal focus sentence.
+            if (notLast) {
+              const m = /dive in deeper around\s+(.+?)(?:,\s*and are always\b|\.(?:\s|$))/i.exec(sent);
+              const what = area ? `${join("focus")}${t && t.focus ? `, ${t.focus}` : ""}` : m ? m[1].replace(/[.\s]+$/, "") : "";
+              return what ? `For this email focus on our reason for reaching out to be around ${what}.` : sent.replace(/^(\s*)For this (?:last|final) email\b/i, "$1For this email");
+            }
             if (!area) return sent;
-            return `For this last email, keep it brief and high level, just let them know we are always here to dive in deeper around ${join("focus")}, and are always interested in having a conversation to see if it makes sense to go deeper${t && t.focus ? `, ${t.focus}` : ""}.`;
+            return `For this last email, keep it brief and high level, and let them know we are always here to dive in deeper around ${join("focus")}, and are always interested in having a conversation to see if it makes sense to go deeper${t && t.focus ? `, ${t.focus}` : ""}.`;
           }
           if (FOCUS_SENT_RE.test(sent)) {
             seen.focus = true;
@@ -485,14 +499,21 @@
           if (area && AROUND_RE.test(s)) s = s.replace(AROUND_RE, (m, lead) => `${lead}${mats[0].around}`);
           if (t && t.mention && /^\s*mention that/i.test(s) && s.includes(t.mention)) seen.mention = true;
           if (t && t.mention && MENTION_RE.test(s)) { seen.mention = true; s = s.replace(MENTION_RE, (m, lead) => `${lead}, and ${t.mention}, thought it was worth following up again`); }
-          if (OPEN_RE.test(s)) seen.open = true;
+          if (OPEN_RE.test(s)) {
+            seen.open = true;
+            // The close out's "I don't want to be a pest" open, on a step that isn't the last email.
+            if (notLast && CLOSE_OUT_OPEN_RE.test(s)) return o.touch === "first"
+              ? `Open with "Hi {{contact.first_name}}," then introduce yourself in the first sentence as ${name} from Wired CIO.`
+              : `Open with something similar to, ${laterOpen(o.touch === "third" ? 3 : 2)}, then introduce yourself in the first sentence as ${name} from Wired CIO.`;
+          }
+          if (notLast) s = s.replace(/,\s*without repeating the earlier emails?(?=[.,])/i, o.touch === "first" ? "" : "$&").replace(/\bto reach out once more\b/i, o.touch === "first" ? "to reach out" : "$&");
           if (area && ASSUME_RE.test(s)) {
             skipAssume = true;
             return `In the second paragraph, make a reasonable assumption about ${assumeText()}.`;
           }
           if (END_RE.test(s)) {
             seen.end = true;
-            if (area) return ASK_END_RE.test(s) ? `End with an open ending question around ${join("ask")}${tail}.` : `End with a closing statement around ${join("close")}, and to reach out if it is ever worth connecting${tail}.`;
+            if (area) return ASK_END_RE.test(s) && ctaAsks(o.cta) ? `End with an open ending question around ${join("ask")}${tail}.` : `End with a closing statement around ${join("close")}, and to reach out if it is ever worth connecting${tail}.${ASK_END_RE.test(s) ? " No question." : ""}`;
             return tail && ASK_END_RE.test(s) && !s.includes(t.ask) ? `${s.replace(/[.\s]+$/, "")}${tail}.` : s;
           }
           return s;
@@ -570,7 +591,7 @@
   // (Jack's follow-ups after calls, Carly's own example email and notes to Jack) plus their Apollo
   // emails that got replies, Sep to Dec 2026. Tone and habits only, nothing personal.
   const VOICE_JACK = "Jack's voice. Plain, direct and respectful, like a confident peer who already works in this space. Short paragraphs, one idea each, two or three sentences at most. Opens straight in with no warmup (\"Thanks for taking my call.\", \"Good talking with you earlier.\", \"Tried reaching you earlier this week.\"). Says what he knows about them in plain words (\"Sounds like you're all set on licensing\") and names the specific product, never a vague \"solutions\". When there is something to ask, asks one clear, specific question, the way he would say it out loud. Comfortable with a no and takes the pressure off in a sentence (\"No pressure on our end.\", \"Feel free to reach out whenever the timing makes sense.\"). A friendly last line like \"Have a great weekend\" is his style, with no name after it. Never gushing, never \"I'd love to\", never salesy.";
-  const VOICE_CARLY = "Carly's voice. Warm, kind and easy to read, like a helpful person you already like. Opens with a short, friendly line (\"Thanks for the chat today.\", \"Hope your week is going well.\"). Explains what Wired CIO does in everyday words, with a small reassuring detail where it fits (\"We can run all of your tech or simply back up your IT team while you keep control.\", \"your tenant always stays yours\"). Asks out of genuine curiosity (\"I'm curious what might be driving...\") rather than pushing. Closes softly and openly (\"If this sounds useful, I'd love to hear more about what's on your plate.\", \"Happy to chat whenever it makes sense for you.\"). Never pushy, never asks for a meeting outright, never sounds desperate.";
+  const VOICE_CARLY = "Carly's voice. Warm, kind and easy to read, like a helpful person you already like. Opens with a short, friendly line (\"Thanks for the chat today.\", \"Hope your week is going well.\"). Explains what Wired CIO does in everyday words, with a small reassuring detail where it fits (\"We can run all of your tech or back up your IT team while you keep control.\", \"your tenant always stays yours\"). Asks out of genuine curiosity (\"I'm curious what might be driving...\") rather than pushing. Closes softly and openly (\"If this sounds useful, I'd love to hear more about what's on your plate.\", \"Happy to chat whenever it makes sense for you.\"). Never pushy, never asks for a meeting outright, never sounds desperate.";
   // Where this email sits in the sequence. Apollo's AI can't see the earlier emails, so this tells it.
   const TOUCHES = {
     first: "Touchpoint: this is the first email in the sequence and an introduction. They have not had an email from us before, so do not refer to an earlier email or say you are following up. Introduce yourself and Wired CIO plainly in the first sentence, then say in one plain line why you are writing to them now.",
@@ -692,6 +713,8 @@
       const a1 = scrubDynamics(sysIn), a2 = scrubDynamics(usrIn);
       sysBase = a1.text; usrBase = a2.text; scrubbed = a1.n + a2.n;
     }
+    // A Close that doesn't ask: the starting prompt's closing question becomes a closing statement.
+    if (as.length && !ctaAsks(o.cta)) usrBase = closeAsStatement(usrBase, o.cta);
     let senderSwapped = 0;
     if (o.sender) {
       const s1 = swapSender(sysBase, o.sender), s2 = swapSender(usrBase, o.sender);
@@ -720,14 +743,21 @@
   // ("not sure if you saw my last email" / "I don't want to be a pest"), a new assumption, and the close.
   const ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"];
   // How a later step opens, in Jack's live wording, varied so a long sequence never repeats back to back.
-  const LATER_OPENS = ["not sure if you saw my last email, but, reaching back out", "I know I've reached out a couple of times now, but wanted to try you once more",
+  const LATER_OPENS = ["not sure if you saw my last email, but wanted to try you again", "I know I've reached out a couple of times now, but wanted to try you once more",
     "wanted to follow up on my earlier note", "I know my emails may have landed at a busy time, but wanted to share one more thought",
     "hope things are going well, wanted to share another way we help companies like theirs", "I wanted to pass along one more idea that might be useful"];
+  // Fresh sides of an area for the middle steps of a long sequence, once the angle's own points are used.
+  const SIDES = [(a) => `how ${a} fits the way their team works day to day`, (a) => `what getting started with ${a} looks like when a partner plans it with them`,
+    (a) => `how ${a} keeps up as the business grows`, (a) => `the time their team spends on manual work that ${a} could take on`,
+    (a) => `how a partner keeps ${a} working well after it is set up`, (a) => `the first questions companies like theirs tend to ask about ${a}`,
+    (a) => `how ${a} ties into the Microsoft tools they already use`, (a) => `what a short review of where they stand on ${a} could show them`];
   const laterOpen = (step) => LATER_OPENS[(Math.max(2, step) - 2) % LATER_OPENS.length];
   function followOn(firstUser, opts) {
     const o = opts || {};
     let text = nyWording(cleanOld(stripBlock(String(firstUser || ""), USER_START, "\n\n")));
-    if (o.timing === "none") text = stripTiming(text);
+    // A step with its own Timing drops the first email's timing words before its own go in.
+    const ownPlan = o.timing && o.timing !== "none" ? timingPlan(o) : null;
+    if (o.timing === "none" || (ownPlan && hasOtherTiming(text, ownPlan))) text = stripTiming(text);
     const step = Math.max(2, Number(o.step) || 2), final = !!o.final;
     const name = senderFirstName(o, text);
     const t = o.timing === "none" ? null : timingPlan(o) || (/going into the new year|year (?:is )?wrapping up/i.test(text) ? TIMING_PLAN.newYear : null);
@@ -762,7 +792,15 @@
     // A new assumption for each middle step: the next pain point of the picked area, or the direction given.
     // Each angle's next point first (step 2 takes the first angle's, step 3 the second's), then its main one.
     const pa = narrow || as, pool = pa.length ? [...pa.map((a) => materialOf(a).next), ...pa.map((a) => materialOf(a).later)].filter(Boolean) : [];
-    const pain = pool.length ? pool[(step - 2) % pool.length] : "";
+    // Once each angle's two points are used, its other pains, then a set of fresh sides of the area, so no two
+    // middle steps of a long sequence share an assumption.
+    const extraPains = pa.flatMap((a) => { const ps = String(a.pains || "").split(/;\s*/).map((x) => lowerFirst(clean(x).replace(/[.\s]+$/, ""))).filter(Boolean); return [...(MATERIAL[a.id] ? ps.slice(0, 1) : []), ...ps.slice(3)]; });
+    const sideOf = pa.length ? pa.map(proseName).join(" or ") : area;
+    const sides = SIDES.map((f) => f(sideOf));
+    const all = pool.length ? [...pool, ...extraPains.filter((x) => !pool.includes(x)), ...sides] : ["", ...extraPains, ...sides];
+    const k = step - 2;
+    // Step 2 of an angle with no points of its own keeps the plain "a different side" line.
+    const pain = !pa.length || (!pool.length && k === 0) ? "" : k < all.length ? all[k] : `${all[k % all.length]}, this time in email ${step}`;
     let skip = false;
     const seen = { touch: false, open: false, assume: false, end: false };
     const paras = text.split(/\n\s*\n/).map((para) => {
@@ -779,14 +817,16 @@
       return para.split("\n").map((line) => { skip = false; return line.split(/(?<=[.!?])\s+/).map(function one(sent) {
         if (skip && !PERSONAL_RE.test(sent) && !END_RE.test(sent)) return "";
         skip = false;
+        // The first email's own "No question." after its End line: the End line below sets the step's own ending.
+        if (seen.end && /^\s*No questions?\.\s*$/.test(sent)) return "";
         if (/^\s*this (?:email )?is (?:a |the |an |my )?(?:cold|first|second|third|follow|last|final|initial)|^\s*this is the (?:first|second|third|last|final)/i.test(sent))
           return (seen.touch = true) && final ? `This is my last email in this sequence, after a few calls and emails in which I, ${name}, was unable to reach the prospect.`
             : `This email is a follow up to ${earlier}, after a few call attempts in the past in which I, ${name}, was unable to reach the prospect by phone.`;
         if (FOCUS_SENT_RE.test(sent))
-          return final ? `For this last email, keep it brief and high level, just let them know we are always here to dive in deeper around ${dir || (sa ? (() => { const extra = fresh.map(proseName).filter((x) => !area.toLowerCase().includes(x.toLowerCase())); return extra.length ? `${area}, as well as ${extra.join(" and ")}` : area; })() : areaN || area)}, and are always interested in having a conversation to see if it makes sense to go deeper${tf}.`
+          return final ? `For this last email, keep it brief and high level, and let them know we are always here to dive in deeper around ${dir || (sa ? (() => { const extra = fresh.map(proseName).filter((x) => !area.toLowerCase().includes(x.toLowerCase())); return extra.length ? `${area}, as well as ${extra.join(" and ")}` : area; })() : areaN || area)}, and are always interested in having a conversation to see if it makes sense to go deeper${tf}.`
             : dir ? `For this email focus on our reason for reaching out to be around ${dir}${tf}.`
             : sm ? `For this email focus on our reason for reaching out to be around ${sm.focus}, as another way we help alongside ${area}${tf}.`
-            : `For this email focus on just seeing if they are considering ${area} at all now or in the future${tf}.`;
+            : `For this email focus on seeing if they are considering ${area} at all now or in the future${tf}.`;
         if (OPEN_RE.test(sent)) {
           seen.open = true;
           if (final) return `Open with a statement around, I, ${name}, have reached out a few times different ways now and I don't want to be a pest, then let them know I thought it was worth another shot to reach them.`;
@@ -803,7 +843,7 @@
           return `In the second paragraph, make a reasonable assumption about ${what}.${sm ? "" : ` Make it a new point the earlier email${step > 2 ? "s" : ""} did not make.`}`;
         }
         if (END_RE.test(sent))
-          return (seen.end = true) && final ? `End with a closing statement around how they can reach out if it is ever worth exploring ${dir || area}. The ending should be around feel free to reach out if it is worth connecting at any point${ny}. No questions.`
+          return (seen.end = true) && final ? `End with a closing statement around how they can reach out if it ever makes sense to talk about ${dir || area}. The ending should be around feel free to reach out if it is worth connecting at any point${ny}. No questions.`
             : `End with a short open ending question around ${sm ? sm.ask : askCore}${t && t.ask ? `, ${t.ask}` : ""}${sm ? "" : `, asked a different way than the earlier email${step > 2 ? "s" : ""}`}.`;
         return sent;
       }).filter(Boolean).join(" "); }).join("\n");
@@ -824,7 +864,7 @@
         const line = final ? `Keep the middle to one short line about ${dir || area}, without repeating the earlier emails.` : `Make a reasonable assumption about ${what}.`;
         paras[lastBody] = /\bend with\b/i.test(paras[lastBody]) ? paras[lastBody].replace(/(\s*)(End with)/i, `$1${line} $2`) : `${paras[lastBody]} ${line}`;
       }
-      if (!seen.end) paras[lastBody] = `${paras[lastBody]} ${final ? `End with a closing statement around how they can reach out if it is ever worth exploring ${dir || area}. The ending should be around feel free to reach out if it is worth connecting at any point${ny}. No questions.` : `End with a short open ending question around ${sm ? sm.ask : askCore}${t && t.ask ? `, ${t.ask}` : ""}.`}`;
+      if (!seen.end) paras[lastBody] = `${paras[lastBody]} ${final ? `End with a closing statement around how they can reach out if it ever makes sense to talk about ${dir || area}. The ending should be around feel free to reach out if it is worth connecting at any point${ny}. No questions.` : `End with a short open ending question around ${sm ? sm.ask : askCore}${t && t.ask ? `, ${t.ask}` : ""}.`}`;
     }
     return paras.join("\n\n");
   }
@@ -905,12 +945,28 @@
     for (const x of sents(a)) { const n = x.split(/\s+/).length; all += n; if (B.has(x)) keep += n; }
     return all ? keep / all : 1;
   }
-  /** Take timing wording out of a prompt (for a step set to no timing). */
+  /** Whether a prompt carries timing words from a plan other than `own`. */
+  function hasOtherTiming(text, own) {
+    const mine = new Set([own.focus, own.ask, own.mention, own.why].filter(Boolean));
+    const other = Object.values(TIMING_PLAN).filter((t) => t !== own).flatMap((t) => [t.focus, t.ask, t.mention]).filter((x) => x && !mine.has(x));
+    return other.some((x) => String(text || "").includes(x)) || (own !== TIMING_PLAN.newYear && / in the new year\b/.test(String(text || "")));
+  }
+  /** Take timing wording out of a prompt (for a step set to no timing, or to a different timing). */
   function stripTiming(text) {
     const tails = Object.values(TIMING_PLAN).flatMap((t) => [t.focus, t.ask, t.mention]).filter(Boolean);
-    let s = String(text || "").replace(/\s*After the introduction, say in a few plain words that going into the new year, [^.]*\./g, "");
+    let s = String(text || "").replace(/\s*After the introduction, [^.]*?you wanted to (?:get back in touch|introduce yourself)\./g, "");
     for (const x of new Set(tails)) s = s.split(`, and ${x}, thought`).join(" and thought").split(`, ${x}`).join("").split(` ${x}`).join("");
     return s.replace(/ in the new year\b/g, "").replace(/^Timing:[^\n]*\n?/m, "");
+  }
+  const ctaAsks = (cta) => !cta || !CTAS[cta] || cta === "question" || cta === "statementQuestion";
+  /** A user prompt's closing question, and the writing rules that allow it, turned into a closing statement for a Close that doesn't ask. */
+  function closeAsStatement(usr, cta) {
+    return String(usr || "").replace(/End with (?:a short |an? |one )?(?:short )?open ending question around (.+?)(?:, asked a different way than the earlier emails?)?\./, (m, x) => `End with a short closing statement around ${x.replace(/^whether (.+?) is something they have ever thought about(?: or may be pursuing)?/i, "$1, and that we are here if it is ever worth a conversation")}, leaving the door open${cta === "call" ? ", with a low pressure offer of a short call" : cta === "soft" ? ", with a soft offer to share more" : ""}. No question.`)
+      .replace(/one question max in the email/i, "end with a statement, not a question")
+      .replace(/, plus the question mark on the closing ask/i, "")
+      .replace(/followed by the one-line closing ask/i, "followed by a one-line closing statement")
+      .replace(/no rhetorical questions except the closing ask/i, "no questions at all")
+      .replace(/No question\.(?:\s+No questions?\.)+/g, "No question.");
   }
   /** One step's own settings, applied on top of what it was built from. Each key left empty keeps the
    * first email's: sender (jack/carly/both), timing (none or a timing), length ("short", "standard" or
@@ -919,8 +975,9 @@
     const o = set || {}, final = !!(opts && opts.final);
     let S_ = applyTone(sys, o.tone), U = String(usr || "");
     if (o.sender && SENDERS[o.sender]) {
-      S_ = /^Sender:[^\n]*$/m.test(S_) ? S_.replace(/^Sender:[^\n]*$/m, SENDERS[o.sender]) : S_.replace(/^### End of focus/m, `${SENDERS[o.sender]}\n### End of focus`);
+      // Swap names first, then set the Sender line, so the Both line keeps each rep's own voice by name.
       S_ = swapSender(S_, o.sender).text; U = swapSender(U, o.sender).text;
+      S_ = /^Sender:[^\n]*$/m.test(S_) ? S_.replace(/^Sender:[^\n]*$/m, SENDERS[o.sender]) : S_.replace(/^### End of focus/m, `${SENDERS[o.sender]}\n### End of focus`);
     }
     if (o.timing) {
       const line = o.timing === "none" ? "" : TIMINGS[o.timing] || "";
@@ -933,17 +990,14 @@
       S_ = S_.replace(/Every email is \d{2,3} words max/i, `Every email is ${r[1]} words max`);
       U = U.replace(/\(2\)\s*(?:\d{2,3} to \d{2,3}|under \d{2,3}) words total/i, `(2) ${r[0]} to ${r[1]} words total`);
     }
+    // "As step 1": a later step keeps the first email's Close, read from the system prompt it was built from.
+    const inherited = !o.cta && !final ? Object.keys(CTAS).find((k) => new RegExp(`^${CTAS[k].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "m").test(S_)) : "";
+    if (inherited && !ctaAsks(inherited)) U = closeAsStatement(U, inherited);
     if (o.cta && CTAS[o.cta]) {
       const ctaRe = new RegExp(`^(?:${Object.values(CTAS).map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")}|End with a short, warm closing statement that leaves the door open\\. No question\\.)$`, "m");
       S_ = ctaRe.test(S_) ? S_.replace(ctaRe, CTAS[o.cta]) : S_.replace(/^### End of focus/m, `${CTAS[o.cta]}\n### End of focus`);
       const asks = o.cta === "question" || o.cta === "statementQuestion";
-      if (!asks && !final) {
-        U = U.replace(/End with (?:a short |an )?open ending question around (.+?)(?:, asked a different way than the earlier emails?)?\./, (m, x) => `End with a short closing statement around ${x.replace(/^whether (.+?) is something they have ever thought about(?: or may be pursuing)?/i, "$1, and that we are here if it is ever worth a conversation")}, leaving the door open${o.cta === "call" ? ", with a low pressure offer of a short call" : o.cta === "soft" ? ", with a soft offer to share more" : ""}. No question.`)
-          .replace(/one question max in the email/i, "end with a statement, not a question")
-          .replace(/, plus the question mark on the closing ask/i, "")
-          .replace(/followed by the one-line closing ask/i, "followed by a one-line closing statement")
-          .replace(/no rhetorical questions except the closing ask/i, "no questions at all");
-      }
+      if (!asks && !final) U = closeAsStatement(U, o.cta);
       if (asks && final) {
         U = U.replace(/ No questions\./, " Then one short, open question that grows out of the email.")
           .replace(/end with a statement, not a question/i, "one question max, at the end")
@@ -986,6 +1040,7 @@
 
   // ----- Benchmarks: what a built user prompt must include, checked on every build -----
   // Each check names what it looks for, so a miss says exactly what is wrong.
+  const CLOSE_OUT_WORDS_RE = /This is my last email|For this (?:last|final) email|don't want to be a pest/i;
   function benchmark(base, angles, opts, out) {
     const o = opts || {}, as = list(angles), b = base || {}, res = [];
     const add = (id, label, ok, why) => res.push({ id, label, ok: !!ok, why: ok ? "" : why || "" });
@@ -1000,7 +1055,9 @@
       add("merge", "Merge fields kept word for word", merge.every((p) => u.includes(p.trim())), "a merge-field block changed");
       const rules = paras(src).find((p) => /^\s*writing rules/im.test(p));
       const nm = (x) => String(x).replace(/\b(?:Jack|Carly|\{\{sender_first_name\}\})\b/g, "NAME").replace(/\b(?:him|her|them|his|their|he|she|they)\b/g, "P");
-      if (rules) add("rules", "Writing rules kept", nm(u).includes(nm(rules.trim())), "the writing rules changed");
+      // A Close that doesn't ask changes the question rules, the same way a later step's Close does.
+      const want = rules && (as.length && !ctaAsks(o.cta) ? closeAsStatement(rules.trim(), o.cta) : rules.trim());
+      if (rules) add("rules", "Writing rules kept", nm(u).includes(nm(want)), "the writing rules changed");
     }
     if (as.length) {
       if (live) {
@@ -1021,6 +1078,7 @@
     const t = timingPlan(o);
     if (t && t.focus) add("timing", "Timing worked into its own lines", u.includes(t.focus) || u.includes(t.mention || "\u0000") || u.includes(t.open), "the timing never reaches the user prompt");
     if (!o.timing) add("no-timing", "No timing words when no Timing is picked", !/going into the new (?:year|quarter)|year (?:is )?wrapping up/i.test(u) || /going into the new (?:year|quarter)|year (?:is )?wrapping up/i.test(src), "timing words without a Timing");
+    if (o.touch && o.touch !== "final") add("touch-clean", "No close out wording", !CLOSE_OUT_WORDS_RE.test(u), (CLOSE_OUT_WORDS_RE.exec(u) || [""])[0]);
     if (o.touch && live) add("touch", "Touchpoint sentence matches", u.includes(TOUCH_SENTENCE[o.touch](senderFirstName(o, src))), "the call-attempts sentence wasn't set for the touchpoint");
     const name = { jack: "Jack", carly: "Carly" }[o.sender];
     if (name) add("sender", `Written as ${name}`, !new RegExp(`\\b${name === "Jack" ? "Carly" : "Jack"}\\b`).test(u), `the other rep's name is still in it`);
@@ -1030,7 +1088,7 @@
     if (as.length && (!o.cta || o.cta === "question")) {
       const closing = /\bend with (?:a |an )?closing\b/i.test(src);
       add("close", closing ? "Keeps its closing statement, about the area" : "Ends with a question about the area", closing ? /End with a closing statement around/.test(u) : /end with (?:an? |one )?(?:open(?: |-)?ending |short |open )?question/i.test(u) || !/\bend with\b/i.test(src), closing ? "the closing statement wasn't aimed" : "no closing question");
-    }
+    } else if (as.length && !ctaAsks(o.cta)) add("close", "Ends on a statement (its Close)", !/\bend with (?:an? |one )?(?:short )?(?:open(?: |-)?ending |short |open )?question\b/i.test(u), "the closing question was kept");
     return res;
   }
   /** Benchmarks for a whole sequence built from one first email: each step's own and how they connect. */
@@ -1045,14 +1103,16 @@
     steps.forEach((u, i) => {
       const m = (meta && meta[i]) || {};
       const s = i + 1, last = m.touch ? m.touch === "final" : i === n - 1 && n > 1;
-      const asks = m.cta ? m.cta === "question" || m.cta === "statementQuestion" : !last;
+      // A later step left on "As step 1" keeps the first email's Close.
+      const cta = m.cta || (i > 0 && !last && meta && meta[0] && meta[0].cta) || "";
+      const asks = cta ? ctaAsks(cta) : !last;
       add(s, "format", "Same paragraphs as step 1", paras(u) === paras(steps[0]), `${paras(steps[0])} vs ${paras(u)}`);
       if (area) add(s, "area", "Ties back to the sequence's area", u.includes(area), "doesn't name the sequence's area");
       if (i === 0) return;
       add(s, "touch", "Says which email this is", last ? /This is my last email/.test(u) : /This email is a follow up to my/.test(u), "the call-attempts sentence wasn't moved on");
       add(s, "open", "Opens differently from the step before", pick(u, /Open with[^.]*\./) !== pick(steps[i - 1], /Open with[^.]*\./), "same opening line as the previous step");
       if (!last) { const mine = pick(u, /make a reasonable assumption about[^.]*\./i); add(s, "new-point", "A new assumption, not the earlier ones", !!mine && steps.slice(0, i).every((p) => pick(p, /make a reasonable assumption about[^.]*\./i) !== mine), mine ? "repeats an earlier step's assumption" : "no assumption"); }
-      if (!asks) add(s, "close", last ? "Close out ends on a statement" : "Ends on a statement (its Close)", /No questions?\./.test(u) && /end with a statement, not a question/.test(u), "the step still asks a question");
+      if (!asks) add(s, "close", last ? "Close out ends on a statement" : "Ends on a statement (its Close)", /No questions?\./.test(u) && /end with a statement, not a question|no questions at all/.test(u), "the step still asks a question");
       else add(s, "question", "Ends with a question", /End with (?:a short |an |one short, )?(?:open ending |direct |curious |personal )?question\b|Then one short, open question/i.test(u), "no closing question");
     });
     return res;
@@ -1062,19 +1122,26 @@
   const BANNED = ["streamline", "streamlining", "synergy", "value proposition", "touch base", "game changer", "revolutionary",
     "transformative", "supercharge", "delve", "unparalleled", "groundbreaking", "cutting-edge", "cutting edge", "innovative",
     "seamless", "robust", "leverage", "utilize", "best-in-class", "holistic", "proactive", "cyber threats", "cybersecurity",
-    "hacked", "breach", "attacked", "vulnerability", "gaps", "critical", "urgent"];
+    "hacked", "breach", "attacked", "vulnerability", "gaps", "critical", "urgent",
+    // Rule (13) of the live prompts bans these too.
+    "cyber", "security risks", "cobbled", "risk", "danger"];
+  // Wired CIO's house list. Checked in the emails a mock draft writes; Jack's own live prompt wording is left as is.
+  const HOUSE = ["ecosystem", "just", "simply", "actually", "empower", "unlock", "harness", "elevate", "bespoke", "journey", "landscape", "shape"];
   const FEAR = ["act now", "don't miss", "last chance", "limited time", "before it's too late", "asap", "risk of", "exposed"];
   const esc = (w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const WORD_RE = new RegExp(`\\b(${BANNED.concat(FEAR).map(esc).join("|")})\\b`, "gi");
+  // Longest first, so "risk of" is matched before "risk".
+  const WORD_RE = new RegExp(`\\b(${BANNED.concat(FEAR).sort((a, b) => b.length - a.length).map(esc).join("|")})\\b`, "gi");
+  const HOUSE_RE = new RegExp(`\\b(${HOUSE.map(esc).join("|")})\\b`, "gi");
   // A line that lists words to avoid ("Never use: synergy, leverage") is a rule, not copy.
   const RULE_LINE_RE = /\b(never use|do not use|don't use|avoid|banned|forbidden|no words like|words to avoid)\b/i;
 
   /** Banned or fear words in text a reader would see, skipping lines that tell the AI what to avoid. */
-  function copyCheck(text) {
+  function copyCheck(text, opts) {
     const hits = new Map();
+    const res = opts && opts.house ? [WORD_RE, HOUSE_RE] : [WORD_RE];
     for (const line of String(text || "").split("\n")) {
       if (RULE_LINE_RE.test(line)) continue;
-      for (const m of line.matchAll(WORD_RE)) {
+      for (const m of res.flatMap((re) => [...line.matchAll(re)])) {
         const k = m[1].toLowerCase();
         hits.set(k, (hits.get(k) || 0) + 1);
       }
@@ -1105,8 +1172,10 @@
       "", "=== USER PROMPT ===", fillMerge(prompt.userPrompt, c, senderFirst),
     ].join("\n");
   }
+  // The wordings TIMINGS.newYear rules out: the year wrapping up, ending or closing, or the new year starting.
+  const NY_WRONG_RE = /\byear (?:is )?(?:wrapping|closing|ending|winding)\b|\bend of the year\b|\bnew one (?:is )?(?:starting|coming)\b|\bnew year (?:is )?(?:starting|coming up|begins|is here)\b|\bturn of the year\b/i;
   const TIMING_CHECK = {
-    newYear: { re: /new year|new one|year ahead|year (?:is )?(?:wrapping|closing|ending|winding)|end of the year|turn of the year/i, label: "Brings in the new year" },
+    newYear: { re: /new year/i, label: "Brings in the new year" },
     newQuarter: { re: /quarter/i, label: "Brings in the new quarter" },
     budget: { re: /budget|plans? for next year|planning/i, label: "Brings in budget planning" },
   };
@@ -1127,7 +1196,8 @@
     add(`Introduces ${sender} from Wired CIO near the top`, new RegExp(`\\b${sender}\\b[^.]{0,40}Wired CIO|Wired CIO[^.]{0,20}\\b${sender}\\b`).test(e.split(/\n\s*\n/).slice(0, 2).join(" ")));
     const tc = TIMING_CHECK[o.timing];
     if (tc) add(tc.label, tc.re.test(e));
-    if (o.timing === "newYear") add("Treats the new year as the reason for writing", /(?:new year|new one|year ahead)[^.?]*(?:wanted|reconnect|get back|introduce|thought)/i.test(e) || /(?:wanted|reconnect|get back|introduce)[^.?]*(?:new year|new one|year ahead)/i.test(e));
+    if (o.timing === "newYear") add("Says going into the new year, never the year ending or starting", !NY_WRONG_RE.test(e), (NY_WRONG_RE.exec(e) || [""])[0]);
+    if (o.timing === "newYear") add("Treats the new year as the reason for writing", /(?:new year|year ahead)[^.?]*(?:wanted|reconnect|get back|introduce|thought)/i.test(e) || /(?:wanted|reconnect|get back|introduce)[^.?]*(?:new year|new one|year ahead)/i.test(e));
     // Each picked angle on its own: a broad one (Microsoft partner) is met by the partner story.
     const per = f.angleAreas || (f.areas ? [f.areas] : []);
     if (per.length) {
@@ -1145,7 +1215,7 @@
     const range = lengthRange(o.length) || (() => { const l = wordLimitOf(built ? built.userPrompt : "") || wordLimitOf(built ? built.systemPrompt : ""); return l ? [l.min || 0, l.max] : null; })();
     if (range) add(`${range[0] ? `${range[0]} to ` : "Up to "}${range[1]} words`, words >= (range[0] || 0) - 5 && words <= range[1] + 5, `${words} words`);
     add("No dashes", !/[\u2014\u2013]|\s-\s/.test(e));
-    const banned = copyCheck(e);
+    const banned = copyCheck(e, { house: true });
     add("No banned or pressure words", !banned.length, banned.map((b) => b.word).join(", "));
     add("No signature or sign-off", !/\n\s*(?:best|thanks|thank you|regards|cheers|jack|carly)[,.!]?\s*$/i.test(e));
     add("No links", !/https?:\/\/|www\./i.test(e));
@@ -1169,7 +1239,7 @@
     return [...byId.values()];
   }
 
-  const api = { benchmark, benchmarkSequence, MATERIAL, followOn, retouchSystem, nyWording, adjustStep, stripTiming, TONES, applyTone, DELIVERIES, VARIANT_DEFAULTS, variantOf, sameAs, benchmarkVariant, MOCK_CONTACTS, fillMerge, mockRequest, scoreDraft, AREAS, AREA_LABELS, areasOf, focusText, TOPIC_START, TOPIC_END, TIMINGS, TIMING_LABELS, TIMING_TAIL, timingLine, swapSender, scrubDynamics, NO_DYNAMICS, isDynamicsAngle, TOUCHES, TOUCH_LABELS, LINES, DEFAULT_ANGLES, LENGTHS, LENGTH_RANGES, lengthRange, lengthLine, wordLimitOf, CTAS, CTA_LABELS, SENDERS, HUMAN, CLOSE_DEFAULT, BANNED, FEAR, ONE_AREA, MANY_AREAS, FOCUS_START, FOCUS_END, focusBlock, generate, nameOf, copyCheck, splitParts, newAngle, mergeAngles };
+  const api = { benchmark, benchmarkSequence, MATERIAL, followOn, retouchSystem, nyWording, adjustStep, stripTiming, TONES, applyTone, DELIVERIES, VARIANT_DEFAULTS, variantOf, sameAs, benchmarkVariant, MOCK_CONTACTS, fillMerge, mockRequest, scoreDraft, AREAS, AREA_LABELS, areasOf, focusText, TOPIC_START, TOPIC_END, TIMINGS, TIMING_LABELS, TIMING_TAIL, timingLine, swapSender, scrubDynamics, NO_DYNAMICS, isDynamicsAngle, TOUCHES, TOUCH_LABELS, LINES, DEFAULT_ANGLES, LENGTHS, LENGTH_RANGES, lengthRange, lengthLine, wordLimitOf, CTAS, CTA_LABELS, SENDERS, HUMAN, CLOSE_DEFAULT, BANNED, FEAR, HOUSE, ONE_AREA, MANY_AREAS, FOCUS_START, FOCUS_END, focusBlock, generate, nameOf, copyCheck, splitParts, newAngle, mergeAngles };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.SH_GEN = api;
 })(typeof window !== "undefined" ? window : globalThis);

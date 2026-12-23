@@ -140,15 +140,18 @@
     const changed = new Map(), added = [], replaced = [], retired = [];
     let unchanged = 0;
     const put = (p) => { byId.set(p.id, p); changed.set(p.id, p); };
-    const activeIn = (slot) => [...byId.values()].find((p) => slotOf(p) === slot && isActive(p));
     // Apollo's touch id survives a sequence rename or a step renumber, both of which change the slot key.
     const touchOf = (p) => p.apolloTouchId || "";
     const activeByTouch = (t) => (t ? [...byId.values()].find((p) => isActive(p) && touchOf(p) === t) : undefined);
+    // A version whose touch is still in this read belongs to that touch. It is never taken by slot for a
+    // new touch listed ahead of it (Z, X, Y after X, Y), or X and Y would be retired with unchanged wording.
+    const incomingTouches = new Set(incoming.map((a) => a.touchId).filter(Boolean));
+    const activeInFree = (slot) => [...byId.values()].find((p) => slotOf(p) === slot && isActive(p) && !(touchOf(p) && incomingTouches.has(touchOf(p))));
     const seen = new Set();
     for (const a of incoming) {
       const slot = slotKeyOf(a.sequence, a.step);
       seen.add(slot);
-      const live = activeByTouch(a.touchId) || activeIn(slot);
+      const live = activeByTouch(a.touchId) || activeInFree(slot);
       if (live) seen.add(slotOf(live));
       if (!live) { const v = versionFrom(a, now, a.apolloUpdatedAt || now); put(v); added.push(v); continue; }
       if (promptTextOf(live) === promptTextOf(a)) {
