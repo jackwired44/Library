@@ -304,6 +304,8 @@
   const docBytes = (d) => (d ? JSON.stringify(d).length : 0);
   function storageLog(t) { S.storage.log = S.storage.log.concat(`${new Date().toLocaleTimeString()}  ${t}`).slice(-40); }
   const busyRun = (r) => isLive(r) || liveElsewhere(r) || (S.collector && S.runningData && S.runningData.meta.id === r.id);
+  // The check open in Review can be saving at any moment (Check live status, Apply, Bring back), so the agent leaves it alone.
+  const heldRun = (r) => busyRun(r) || !!(S.data && S.data.meta && S.data.meta.id === r.id);
   async function withRetry(fn) {
     for (let a = 0; ; a++) {
       try { return await fn(); }
@@ -311,7 +313,11 @@
     }
   }
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  async function compactRun(r) {
+  async function compactRun(r0) {
+    // Read the saved record fresh: the list on screen can be older than a save that just added chunks.
+    const fresh = await withRetry(() => S.store.get(`run__${r0.id}`));
+    if (!fresh || heldRun(r0)) return null;
+    const r = { ...r0, chunks: fresh.chunks || {} };
     let before = 0, after = 0, packed = 0;
     await mapLimit(runDocIds(r), 3, async (id) => {
       if (S.storage.stop || S.storage.skip.has(r.id)) return;
@@ -325,14 +331,20 @@
       }
       after += b;
     });
-    if (S.storage.stop || S.storage.skip.has(r.id)) return null;
+    if (S.storage.stop || S.storage.skip.has(r.id) || heldRun(r)) return null;
+    // Only past a known count. Read again, so a chunk saved while this ran is never taken for a leftover.
+    const now = await withRetry(() => S.store.get(`run__${r.id}`));
+    if (!now || heldRun(r)) return null;
     let orphans = 0;
-    for (const pf of RUN_PREFIXES) orphans += await trimTail(`${pf}__${r.id}`, (r.chunks || {})[pf] || 0);
+    for (const pf of RUN_PREFIXES) {
+      const n = (now.chunks || {})[pf];
+      if (typeof n === "number") orphans += await trimTail(`${pf}__${r.id}`, n);
+    }
     return { before, after, packed, orphans };
   }
   async function storageAgent(reason) {
     if (S.demo || !S.persistent || !S.store || !S.store.getRaw || S.storage.busy) return;
-    const todo = S.runs.filter((r) => !busyRun(r) && !S.storage.skip.has(r.id) && r.status !== "running" && !(r.packed && r.packed.v === 1));
+    const todo = S.runs.filter((r) => !heldRun(r) && !S.storage.skip.has(r.id) && r.status !== "running" && !(r.packed && r.packed.v === 1));
     if (!todo.length) { if (reason === "quota") { S.storage.quota = "Every saved check is already compressed. Delete older checks you no longer need on Past checks to free more space."; render(); } return; }
     S.storage.busy = { done: 0, total: todo.length, reason }; S.storage.stop = false;
     storageLog(`Compressing ${plural(todo.length, "saved check")} (${reason})`);
@@ -344,7 +356,7 @@
         const res = await compactRun(r);
         if (!res) { if (S.storage.stop) break; S.storage.busy.done += 1; continue; }
         const meta = await S.store.get(`run__${r.id}`);
-        if (meta && !S.storage.skip.has(r.id)) { meta.packed = { v: 1, at: new Date().toISOString(), before: res.before, after: res.after }; await withRetry(() => S.store.set(`run__${r.id}`, meta)); }
+        if (meta && !S.storage.skip.has(r.id) && !heldRun(r)) { meta.packed = { v: 1, at: new Date().toISOString(), before: res.before, after: res.after }; await withRetry(() => S.store.set(`run__${r.id}`, meta)); }
         freed += Math.max(0, res.before - res.after); orph += res.orphans;
         storageLog(`${r.targetName}: ${mb(res.before)} → ${mb(res.after)}${res.orphans ? `, ${res.orphans} leftover chunks removed` : ""}`);
       } catch (e) { storageLog(`${r.targetName}: couldn't compress (${(e && e.message) || e})`); }
@@ -481,14 +493,7 @@
     try { const n = await saveList("hist", S.history, HIST_PER); await S.store.set("histmeta", { kind: "histmeta", n, at: Date.now() }); }
     catch (e) { S.toast = `Written to Apollo, but the history couldn't be saved: ${e.message}`; }
   }
-  function guessProduct(name) {
-    const n = name || "";
-    const dyn = /dynamics|d365|business central|erp|crm/i.test(n);
-    if (dyn && /m365|azure|licens|copilot|office/i.test(n)) return "both";
-    if (dyn) return "dynamics";
-    if (/m365|365|azure|licens|copilot|office/i.test(n)) return "m365";
-    return "";
-  }
+  const guessProduct = C.guessProduct;
   // The product a sequence is aimed at: what you set for it, else a guess from its name.
   const productFor = (seq) => (seq && (S.cfg.seqProducts || {})[seq.id]) || (seq ? guessProduct(seq.name) : "");
   const PRODUCT_LABEL = { dynamics: "Dynamics 365", m365: "M365 / Azure", both: "Dynamics 365 + M365 / Azure" };
@@ -730,19 +735,7 @@
     S.progress.log = (S.progress.log || []).concat(`${new Date().toLocaleTimeString()}  ${t}`).slice(-80);
     renderProgress();
   }
-  function companiesOf(people) {
-    const map = new Map();
-    for (const p of people) {
-      const free = R.isFree(p.domain, S.cfg);
-      const id = !free && p.domain ? `d:${p.domain}` : p.companyKey ? `n:${p.companyKey}` : null;
-      if (!id) continue;
-      if (!map.has(id)) map.set(id, { id, key: p.companyKey, name: p.company, domain: free ? "" : p.domain, emails: new Set(), people: [] });
-      const c = map.get(id);
-      if (p.email) c.emails.add(p.email);
-      c.people.push({ uid: p.apolloId, nameKey: R.nameKey(p.first, p.last, p.name), email: p.email });
-    }
-    return [...map.values()];
-  }
+  const companiesOf = (people) => C.companiesOf(people, S.cfg);
 
   async function runPipeline(d = S.data) {
     const meta = d.meta;
@@ -844,7 +837,7 @@
         d.callCacheOut = callCacheOut;
         // HubSpot contacts for everyone left to check, 100 to a search. If that fails, each person is searched on their own.
         let hsPre = null;
-        const hsTodo = (meta.retryList || ppl.map((_, k) => k)).slice(meta.retryList ? 0 : meta.cursor).map((k) => ppl[k] && ppl[k].email).filter(Boolean);
+        const hsTodo = C.peopleLeft(ppl.length, meta.retryList, meta.cursor).map((k) => ppl[k] && ppl[k].email).filter(Boolean);
         try { if (hsTodo.length) hsPre = await C.hubspotContactsByEmail(col, hsTodo); }
         catch (e) { if (e instanceof C.Stopped) throw e; hsPre = null; }
         const checkPerson = async (p) => {
@@ -1138,6 +1131,7 @@
       companySources.push(...(found.sources || []));
       for (const [uid, ms] of Object.entries(found.personMeetings || {})) (personExtra[uid] = personExtra[uid] || { meetings: [], mail: [] }).meetings.push(...ms);
       for (const [uid, ms] of Object.entries(found.personMail || {})) (personExtra[uid] = personExtra[uid] || { meetings: [], mail: [] }).mail.push(...ms);
+      for (const [uid, ms] of Object.entries(found.personTeams || {})) (personExtra[uid] = personExtra[uid] || { meetings: [], mail: [] }).teams = ((personExtra[uid].teams) || []).concat(ms);
     }
     if (d.companySources) companySources.push(...d.companySources);
     const unavailable = C.ALWAYS_UNAVAILABLE.concat(meta.notChecked || []);
@@ -1150,7 +1144,7 @@
         for (const [src, chk] of Object.entries(found.checks || {})) checks[src] = chk;
       }
       for (const u of meta.notChecked || []) checks[u.source] = { state: "error", reason: u.reason };
-      return { ...p, uid: p.apolloId, meetings: (p.meetings || []).concat(ex.meetings), outlookMail: (p.outlookMail || []).concat(ex.mail), sourceChecks: checks, notChecked: unavailable.map((u) => u.source) };
+      return { ...p, uid: p.apolloId, meetings: (p.meetings || []).concat(ex.meetings), outlookMail: (p.outlookMail || []).concat(ex.mail), teamsMessages: ex.teams || [], sourceChecks: checks, notChecked: unavailable.map((u) => u.source) };
     });
     // A check started before any call sequence was picked uses today's Settings, so rule 13 still applies
     // (it only needs history already collected). Rule 14 needs the call sequence's contacts, read at check time.
@@ -1189,6 +1183,7 @@
       meta.chunks = meta.chunks || {};
       meta.chunks.lv = await saveLive(meta.id, Object.entries(map));
       await S.store.set(`run__${meta.id}`, meta);
+      await refreshRuns();
       evaluate();
       const out = S.result.people.filter((p) => OUT_HERE(p.targetStatus)).length;
       S.toast = `Live from Apollo: ${peopleN(S.result.people.length - out)} still active or paused here, ${peopleN(out)} already finished or out.`;
@@ -1198,6 +1193,7 @@
     S.live = null; render();
   }
   function companyMatches(cid, p) {
+    if (cid.startsWith("e:")) return cid.slice(2) === p.email && !p.companyKey && (R.isFree(p.domain, S.cfg) || !p.domain);
     if (cid.startsWith("d:")) return cid.slice(2) === p.domain && !R.isFree(p.domain, S.cfg);
     return cid.slice(2) === p.companyKey && (R.isFree(p.domain, S.cfg) || !p.domain);
   }
@@ -1962,7 +1958,7 @@
     if (S.demo || !S.persistent) return "";
     const st = S.storage, saved = S.runs.reduce((a, r) => a + ((r.packed && r.packed.after) || 0), 0);
     const was = S.runs.reduce((a, r) => a + ((r.packed && r.packed.before) || 0), 0);
-    const left = S.runs.filter((r) => !busyRun(r) && r.status !== "running" && !(r.packed && r.packed.v === 1)).length;
+    const left = S.runs.filter((r) => !heldRun(r) && r.status !== "running" && !(r.packed && r.packed.v === 1)).length;
     const line = st.busy ? `Storage agent: compressing saved checks, ${st.busy.done} of ${st.busy.total}…`
       : left ? `Storage agent: ${plural(left, "saved check")} not compressed yet.`
       : saved ? `Storage agent: all saved checks compressed. ${mb(saved)} in use${was > saved ? `, down from ${mb(was)}` : ""}.` : "Storage agent: nothing to compress.";
@@ -3981,7 +3977,7 @@ ${nextStrip()}${staleNote()}${S.queue.length && !S.collector && !S.starting ? `<
     ["v37", "Dec 8, 2026", ["Generator: How it closes is a choice under Tune: Open statement, Statement + question, Question (the default), Soft offer, or Propose a call. The rules panel shows the exact wording each one adds.", "Generator: Length is defined in words. Short is 50 to 70 words in two short paragraphs, Standard is 70 to 90 words in three, and both replace any word count the starting prompt sets. As is keeps the starting prompt's own limit and shows it, read from the prompt itself."]],
     ["v36", "Dec 8, 2026", ["Generator: Copy system prompt and Copy full user prompt buttons on the generated version, alongside Copy all.", "Generator: the generated version now shows read only. Edit opens edit mode: the subject and system prompt as text, and the user prompt by paragraph (edit, swap, remove, add) or as one block. Hand edits are what Copy and Save as draft use, and what the Generation audit records. Changing the angle or Tune doesn't overwrite them; Rebuild from settings drops them."]],
     ["v35", "Dec 8, 2026", ["Generator: a Generation audit under the Generator. Every time a version is saved as a draft or copied, an entry is kept with the date and time, who made it, what it was aimed at (each angle and its wording at the time), the starting prompt, the Tune settings, the subject, and the exact system and user prompts. Filter by what it was aimed at. Entries can't be edited or deleted."]],
-    ["v79", "Dec 23, 2026", ["Rules: on a call logged No answer, Left voicemail or Gatekeeper, what we said or plan (the message offered pricing, Jack will send pricing) and what the gatekeeper said next (She said Mark handles IT) no longer count as the prospect engaging. An open Apollo deal's expected close date is no longer read as Closed. A colleague at Review + Email no longer makes the company engaged. A Switchboard room marked inactive, or a stage saying won't, no longer makes the company a client. People already finished or out of the sequence no longer make someone a duplicate or the one to skip at their company. The last call disposition says when some outcomes have no date, and reason dates use local time like the date lines."]],
+    ["v79", "Dec 23, 2026", ["Rules: on a call logged No answer, Left voicemail or Gatekeeper, what we said or plan (the message offered pricing, Jack will send pricing) and what the gatekeeper said next (She said Mark handles IT) no longer count as the prospect engaging. An open Apollo deal's expected close date is no longer read as Closed. A colleague at Review + Email no longer makes the company engaged. A Switchboard room marked inactive, or a stage saying won't, no longer makes the company a client. People already finished or out of the sequence no longer make someone a duplicate or the one to skip at their company. The last call disposition says when some outcomes have no date, and reason dates use local time like the date lines.", "Sources: Outlook and Teams search each company domain once, then every address there on another domain (a personal email, or a second company domain) by exact sender, so their mail and messages count. Someone with a personal email and no company name still gets Outlook, Teams and the calendar checked. The storage agent leaves the open check alone and reads each saved check fresh, so a Check live status read is never deleted. A recheck reads HubSpot only for people it still has to check. Sequence names match products by whole word, so Enterprise is no longer read as Dynamics."]],
     ["v78", "Dec 23, 2026", ["A guess never finishes a good lead: when the only reason to finish someone is a reading of a call summary, or a no-note call of middling length, they go to Review marked Check before finishing. Settings, rule 2, can switch this back to finishing them. A colleague's summary reading spreads to the company the same way.", "Call summaries that say something did not happen are no longer read as contact: No conversation with the prospect occurred, No meeting was booked, a call cut off before any conversation, someone other than the prospect picking up. Wrong number never finishes anyone, whatever the summary says.", "Bounce notices, address verifications and no-reply senders are never counted as someone writing to us.", "Recheck finished: the Finished or out list reruns today's rules over everyone this tool finished. Each row says Holds up, Check (it rests on a summary reading) or Wouldn't finish today, with the evidence date. Only ones to recheck and Newest evidence first narrow it, and Pick all to recheck feeds Bring back."]],
     ["v77", "Dec 23, 2026", ["Bring back to active: in the Finished or out list, pick anyone finished or taken out (by you here, or already in Apollo before the check) and bring them back into this sequence as active. Each person's panel has the same button. A confirm screen lists exactly who, and nothing is written until you tick that they go back in at step 1 from their original mailbox. Opt-outs, bounces and anyone with no mailbox on record can't be picked, and the row says why. Anyone who was in the check goes back to Review; History records each one.", "The Finished or out list shows the finished date, Apollo's reason and when each person was last contacted (with what it was, like a call or a meeting, when known)."]],
     ["v76", "Dec 23, 2026", ["Faster checks: HubSpot contacts are looked up 100 to a search instead of one search per person, and Teams is searched once per company domain instead of once per person (a personal domain like gmail is still searched person by person). Teams also stops queuing behind Outlook mail and calendar. In a timed test a 600-person check went from about 18 minutes to about 4. If a HubSpot batch fails, each person is searched on their own as before."]],

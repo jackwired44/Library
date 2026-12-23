@@ -391,6 +391,12 @@
       if (m.from === p.email) { addF(p, { rule: 6, effect: "remove", status: "contacted", reason: `Wrote to us: "${m.subject}"`, source: `Outlook (${m.mailbox})`, at: m.at, link: m.link, scope: "person" }); bump("contacted"); }
     }
 
+    // Rule 6: a Teams message from the person (one with no company to file it under)
+    for (const m of p.teamsMessages || []) {
+      if (m.from !== p.email) continue;
+      addF(p, { rule: 6, effect: "remove", status: "contacted", reason: `Messaged us on Teams: "${(m.text || "").slice(0, 120)}"`, source: "Teams", at: m.at, link: m.link, scope: "person" }); bump("contacted");
+    }
+
     // Rule 7: meetings with the person
     for (const m of p.meetings || []) {
       const future = toMs(m.at) && toMs(m.at) > ctx.now;
