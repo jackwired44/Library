@@ -286,6 +286,7 @@ test("v79: a Switchboard room that is inactive, or a won't stage, does not make 
   const f = await C.companySources(col, company, cfg, {}, {});
   const sb = f.sources.filter((s) => s.source === "Switchboard");
   assert.deepEqual(sb.map((s) => s.kind), ["contact", "contact", "client"]);
+});
 // ---------- v79 (sources) ----------
 const R = globalThis.SH_RULES;
 const teamsAndMailCol = (asked) => ({ cfg, call: async (key, tool, input) => {
@@ -367,4 +368,14 @@ test("HubSpot pre-batch on a resumed recheck pass starts at the cursor, same as 
   assert.deepEqual(C.peopleLeft(5, null, 2), [2, 3, 4]);
   assert.deepEqual(C.peopleLeft(5, [4, 1, 3], 2), [3], "people already rechecked are not read again");
   assert.deepEqual(C.peopleLeft(3, [2, 0], 0), [2, 0]);
+});
+
+test("v79 review: product names with no spaces still read as Dynamics", () => {
+  const C = globalThis.SH_COLLECT;
+  assert.equal(C.guessProduct("Dynamics365 Outbound"), "dynamics");
+  assert.equal(C.guessProduct("D365Sales"), "dynamics");
+  assert.equal(C.guessProduct("BusinessCentral Q1"), "dynamics");
+  assert.equal(C.guessProduct("ERPs and CRMs"), "dynamics");
+  assert.equal(C.guessProduct("Microsoft 365 Enterprise"), "m365");
+  assert.equal(C.guessProduct("Dynamics365+M365"), "both");
 });

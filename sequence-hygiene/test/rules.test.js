@@ -723,3 +723,25 @@ test("v79: reason dates are local time, the same as the date lines", () => {
     assert.equal(local.getDate(), 30);
   } finally { if (was === undefined) delete process.env.TZ; else process.env.TZ = was; }
 });
+
+test("v79 review: the prospect's own words after a voicemail or a transfer still count", () => {
+  const R = require("../src/rules.js");
+  const k = (t, o) => R.analyzeCallSummary(t, o).kind;
+  assert.equal(k("Left voicemail. Said they are evaluating Business Central and want a demo.", { unreached: true }) === "gatekeeper", false);
+  assert.equal(k("Voicemail. They called back and booked a meeting for Friday.", { unreached: true }), "meeting");
+  assert.equal(k("Gatekeeper put me through. He said they want a demo next week."), "meeting");
+  assert.equal(k("The receptionist transferred me. He said they want a demo next week."), "meeting");
+  assert.equal(k("Left a voicemail. Mentioned we could set up a demo next week.", { unreached: true }), "gatekeeper");
+  assert.equal(k("Receptionist answered. She said Mark handles IT and to call back.", {}), "gatekeeper");
+});
+test("v79 review: a Switchboard room status that starts with Active is a client, inactive is not", () => {
+  const R = require("../src/rules.js");
+  assert.equal(R.isActiveRoom("Active - onboarding"), true);
+  assert.equal(R.isActiveRoom("active client"), true);
+  assert.equal(R.isActiveRoom("Inactive"), false);
+});
+
+test("v79: a saved bounce notice from a company domain never makes the company engaged", () => {
+  const p = one(person(), { companySources: [{ companyKey: "acme works", domain: "acme.example", kind: "contact", source: "Outlook", reason: "Domain postMaster address wrote to us: \"[Postmaster] Email Delivery Failure\"", at: "2026-11-01T00:00:00Z" }] });
+  assert.notEqual(p.bucket, "REMOVE");
+});

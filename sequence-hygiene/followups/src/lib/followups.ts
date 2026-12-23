@@ -1407,7 +1407,9 @@ export function detailSources(r: FollowUp): DetailSourceText[] {
   if (r.status === "sent") {
     // The email that went out wins: the Outlook copy (sentSummary) when we
     // have it, the local draft only for a manual Sent with no Outlook copy.
-    const body = (r.sentSummary || "").trim() || r.draftBody;
+    const outlookCopy = (r.sentSummary || "").trim();
+    // The Outlook copy is a search preview cut at 400 characters: when it is cut, the full draft we sent reads better.
+    const body = outlookCopy && (outlookCopy.length < 400 || !r.draftBody) ? outlookCopy : r.draftBody;
     const sent = [r.sentSubject || r.draftSubject, body].filter(Boolean).join("\n").trim();
     if (sent) out.push({ source: "sent", at: r.sentAt || r.callAt, text: sent.slice(0, 6000) });
   }

@@ -846,8 +846,9 @@
   // "Interpreting". "Dynamics 365" on its own is not Microsoft 365.
   function guessProduct(name) {
     const n = name || "";
-    const dyn = /\b(?:dynamics|d365|business central|erp|crm)\b/i.test(n);
-    if (dyn && /\bm365\b|\b365\b|azure|licens|copilot|office/i.test(n.replace(/\b(?:dynamics|d)\s*365\b/gi, ""))) return "both";
+    // Whole words, but "Dynamics365", "D365Sales", "BusinessCentral" and "ERPs" still count.
+    const dyn = /dynamics|\bd\s*365|business\s*central|\berps?\b|\bcrms?\b/i.test(n);
+    if (dyn && /m365|\b365\b|azure|licens|copilot|office/i.test(n.replace(/(?:dynamics|\bd)\s*365/gi, ""))) return "both";
     if (dyn) return "dynamics";
     if (/m365|365|azure|licens|copilot|office/i.test(n)) return "m365";
     return "";

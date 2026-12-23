@@ -166,7 +166,7 @@
   const SB_WON_RE = /won(?![a-z'’])/i;
   const SB_CLOSED_RE = /closed|lost|won(?![a-z'’])/i;
   // A Switchboard client room counts only when its status is exactly active ("inactive" is not).
-  const isActiveRoom = (status) => /^\s*active\s*$/i.test(status || "");
+  const isActiveRoom = (status) => /^\s*active\b/i.test(status || "");
   function adaptSwitchboardCompany(raw) {
     const deals = (raw.deals || []).map((d) => ({
       source: "Switchboard", id: d.id, name: d.name || raw.name || "Switchboard deal", stage: d.stage || "",
@@ -228,11 +228,13 @@
   const GATE_PERSON_RE = /\b(gatekeeper|receptionist|front[- ]desk|front office|operator|secretary|assistant|someone (?:else|who) (?:answered|picked up))\b/i;
   // A sentence whose subject is a bare pronoun ("She said Mark handles IT"). Right after a gatekeeper
   // sentence it is still the gatekeeper talking, until a sentence names someone.
+  // The prospect came on the line: put through, transferred, or they called back.
+  const REACHED_RE = /\b(?:put (?:me |us |the call )?through|transferred (?:me|us|the call)?|connected me|patched (?:me )?through|called (?:me |us )?back|returned (?:my |our |the )?call|picked up)\b/i;
   const PRONOUN_LEAD_RE = /^(?:then |and |also |so |but )?(?:she|he|they|it|this person|that person|the person)\b/i;
   // A sentence about our side: our rep, or a subject-less line in a call note ("Mentioned we could
   // set up a demo", "The message offered pricing", "Jack will send pricing"). On a call logged as No
   // answer, Left voicemail or Gatekeeper it is what we said or plan, never the prospect engaging.
-  const OUR_SUBJECT_RE = /^(?:then |and |also |so |but )?(?:jack|carly|armin|the rep|our rep|the agent|the caller|the sales rep|wired cio|we|i|(?:the |a |his |her |our )?(?:message|voice ?mail|vm|recording)|mentioned|offered|introduced|explained|noted|said|asked|left|will|plans? to|going to|planning to|promised|followed up|following up|sent|send|sending|emailed|emailing)\b/i;
+  const OUR_SUBJECT_RE = /^(?:then |and |also |so |but )?(?:jack|carly|armin|the rep|our rep|the agent|the caller|the sales rep|wired cio|we|i|(?:the |a |his |her |our )?(?:message|voice ?mail|vm|recording)|offered|introduced (?:myself|ourselves|wired)|left (?:a |my |our )?(?:voice ?mail|vm|message)|plans? to|going to|planning to|promised|followed up|following up|sent|send|sending|emailed|emailing)\b|^(?:then |and |also |so |but )?(?:mentioned|explained|noted) (?:we|our|that we|wired|a demo|pricing|the)\b/i;
   // Our rep had a real conversation ("Jack spoke with Pat"): kept even when the sentence starts with us.
   const TALKED_RE = /\b(spoke (?:with|to)|talked (?:with|to)|conversation with|had a (?:\w+ )?(?:call|conversation|chat) with|connected with|reached (?:him|her|them))\b/i;
   /** Reads a call summary. opts.unreached: the call was logged as No answer, Left voicemail or
@@ -245,8 +247,9 @@
     let carry = false; // still the gatekeeper (or the voicemail) talking
     const prospect = sentences.filter((s) => {
       const gate = GATE_RE.test(s);
-      if (gate) { carry = unreached || GATE_PERSON_RE.test(s); return false; }
-      if (carry && PRONOUN_LEAD_RE.test(s)) return false;
+      if (gate && !REACHED_RE.test(s)) { carry = unreached || GATE_PERSON_RE.test(s); return false; }
+      if (gate) { carry = false; return false; }
+      if (carry && PRONOUN_LEAD_RE.test(s) && !REACHED_RE.test(s)) return false;
       carry = false;
       if (unreached && OUR_SUBJECT_RE.test(s) && !TALKED_RE.test(s)) return false;
       return !NOT_REACHED_RE.test(s) && !OUR_SIDE_RE.test(s) && !OTHER_PERSON_RE.test(s) && (DECLINE_RE.test(s) || !NEGATED_RE.test(s));
@@ -453,6 +456,7 @@
   }
 
   // company index: key -> [{reason, source, at, link, fromPersonId}]
+  const SAVED_BOUNCE_RE = /\b(?:postmaster|mailer[- ]daemon|no-?reply|do-?not-?reply|delivery (?:status notification|failure|has failed)|undeliverable|failure notice|returned mail)\b/i;
   const INFERRED_TEXT_RE = /but the summary (?:says|shows)|call lasted [^:]* with no note/i;
   function buildCompanyIndex(people, companySources, cfg) {
     const idx = new Map();
@@ -467,6 +471,8 @@
     }
     for (const c of companySources || []) {
       // Checks saved before the inferred mark existed still carry the wording, so read it from there too.
+      // Saved checks can hold a bounce or no-reply notice read as someone writing to us: never company contact.
+      if (SAVED_BOUNCE_RE.test(c.reason || "")) continue;
       const e = { reason: c.reason, source: c.source, at: c.at, link: c.link, fromPersonId: c.fromPersonId || null, kind: c.kind || "contact", inferred: !!c.inferred || INFERRED_TEXT_RE.test(c.reason || "") };
       if (c.domain && !isFree(c.domain, cfg)) put(`d:${normDomain(c.domain)}`, e);
       if (c.companyKey) put(`n:${c.companyKey}`, e);
